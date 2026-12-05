@@ -1,0 +1,7 @@
+/target/
+/.robotrun/
+/examples/demo/.robotrun/
+output.xml
+log.html
+report.html
+*.swp
