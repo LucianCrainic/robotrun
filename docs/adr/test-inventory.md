@@ -318,3 +318,34 @@ New tests:
 - `ui::keymap_tests::every_key_in_the_help_screen_has_a_case`
 - `ui::keymap_tests::every_shortcut_sends_its_commands_and_changes_only_its_view_state`
 - `ui::render_tests::every_view_pane_overlay_and_dialog_renders_its_key_text_at_every_size`
+
+## Gate 5 — robotrun-gui: 25 tests (23 at the GUI merge + 2 parity), 0 skipped
+
+The 253 tests outside the GUI are unchanged. The GUI crate is outside `default-members`;
+run it with `cargo test -p robotrun-gui`. Every GUI test:
+
+- `an_invalid_tag_expression_disables_apply_and_cancel_restores`
+- `cancel_during_a_run_asks_then_routes_cancel`
+- `clicking_a_checkbox_sends_toggle_selection`
+- `closing_an_idle_window_reaps_the_engine`
+- `closing_during_a_run_asks_first`
+- `fake::dropping_the_bridge_also_reaps_the_run`
+- `fake::shutdown_reaps_the_run_and_joins_the_runtime_thread`
+- `normalise_collapses_only_consecutive_edits_of_one_field`
+- `refresh_round_trips_through_the_runtime_thread`
+- `run_selected_shows_the_plan_and_confirm_starts_it`
+- `tests::flags_map_to_config_overrides`
+- `the_tree_renders_exactly_core_visible_rows`
+- `tui_and_gui_drive_the_core_identically`
+- `typing_a_search_filters_live`
+- `view_model::tests::apply_is_enabled_only_for_a_valid_expression`
+- `view_model::tests::cancel_tags_resyncs_the_inputs_from_the_restored_filter`
+- `view_model::tests::every_notice_has_gui_text`
+- `view_model::tests::every_ui_action_maps_to_its_commands`
+- `view_model::tests::focusing_the_tags_box_during_an_edit_sends_nothing`
+- `view_model::tests::progress_text_counts_and_times_the_run`
+- `view_model::tests::review_view_shows_the_plan_or_why_it_is_blocked`
+- `view_model::tests::route_view_switches_tabs_and_closes_on_exit`
+- `view_model::tests::status_roles_map_statuses_and_running`
+- `view_model::tests::tree_row_checkbox_is_all_some_or_none`
+- `view_model::tests::tree_rows_follow_core_visible_nodes_and_split_codes`

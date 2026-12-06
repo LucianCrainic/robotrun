@@ -532,6 +532,27 @@ output…" notice (overwritten in the same step, never displayed) is gone. Not c
 the differential check: flash/verdict fade timing, wall-clock elapsed and spinner frames,
 refresh completion, `StartFailed`, very deep trees.
 
+## 13. Phase 5 record (Gate 5)
+
+`robotrun-gui` (GPUI 0.2.2, §9) holds only view state (`GuiState`: tab, focused key, text
+of its inputs) and maps clicks and edits to `Command`s in `view_model::map_action`; the
+engine runs on a background Tokio runtime (§7). 25 tests: 11 view-model unit tests, 1 CLI
+test, 3 bridge tests, 8 headless `TestAppContext` tests and 2 parity tests.
+
+`tests/parity.rs` plays one scenario through both front-ends (TUI keys through
+`App::map_key`, GUI actions through `map_action`) on examples/demo with simulated engine
+events: tag filter `smoke OR unstable`, select two tests, review and run, one failure,
+rerun the failure. After collapsing consecutive `SetFilterField` edits of one field (the
+TUI types per key), the command sequences are identical, the `Start` plans are equal
+except the timestamped output directory, and a projection of the whole observable
+session state is equal after every step. A deliberately wrong GUI edit made it fail with
+both command lists printed.
+
+Manual smoke on macOS 26: `robotrun-gui examples/demo` opens a 1280×832 window with the
+header, filters, actions, the three-suite tree, the inspector tabs and the status bar; no
+stderr output. Not verified locally: Linux (CI `gui` job only) and Windows (unsupported
+by GPUI 0.2.2, no CI job).
+
 ## 10. Deviations from the brief
 
 - D2: Phase 1 and Phase 2 merged.
