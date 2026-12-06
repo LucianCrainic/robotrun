@@ -198,10 +198,15 @@ pub fn result(long_name: &str, status: Status) -> TestResult {
         line: None,
         status,
         message: String::new(),
+        start: None,
+        elapsed: None,
     }
 }
 pub fn results(tests: Vec<TestResult>) -> Result<RunResults, String> {
-    Ok(RunResults { tests })
+    Ok(RunResults {
+        tests,
+        ..Default::default()
+    })
 }
 pub fn finish(app: &mut App, results: Result<RunResults, String>) -> Vec<Effect> {
     event(

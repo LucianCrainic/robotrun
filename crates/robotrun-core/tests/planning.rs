@@ -1,6 +1,6 @@
 use robotrun_core::{
     config::Config,
-    execution::planner::{Scope, escape_selector, plan, validate_extra_args},
+    execution::planner::{PlanKind, Scope, escape_selector, plan, validate_extra_args},
     filter::Filter,
     model::{Project, Test},
 };
@@ -145,6 +145,22 @@ fn literal_wildcards_spaces_and_python_are_separate_arguments() {
         plan.command_display()
             .contains("'/path with spaces/python'")
     );
+}
+
+#[test]
+fn test_plans_are_runs_without_a_virtual_environment() {
+    let (_dir, project) = fixture(&[("Root", "One", &[])]);
+    let plan = plan(
+        &project,
+        &Config::default(),
+        &HashSet::new(),
+        &Filter::default().compile().unwrap(),
+        Scope::Project,
+    )
+    .unwrap();
+    assert_eq!(plan.kind, PlanKind::Run);
+    assert_eq!(PlanKind::default(), PlanKind::Run);
+    assert_eq!(plan.virtual_env, None);
 }
 
 #[test]

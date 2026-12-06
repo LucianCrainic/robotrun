@@ -199,6 +199,8 @@ impl App {
                     self.finished_at = Some(now);
                 }
                 Effect::ShowOutput => self.show_pane(Pane::Execution),
+                // The environment picker does not exist yet.
+                Effect::PromptEnvironment => {}
                 // Engine work and Exit belong to the loop.
                 effect => out.push(effect),
             }
@@ -656,6 +658,46 @@ pub fn notice_text(notice: &Notice) -> String {
         Notice::Refreshing => "Refreshing project…".into(),
         Notice::Refreshed { tests, elapsed } => format!("Refreshed {tests} tests in {elapsed:.0?}"),
         Notice::RefreshFailed { error } => format!("Refresh failed: {error}"),
+        Notice::EnvironmentSelected {
+            name,
+            robot: Some(robot),
+        } => format!("Using {name} · Robot Framework {robot}"),
+        Notice::EnvironmentSelected { name, robot: None } => format!("Using {name}"),
+        Notice::EnvironmentWithoutRobot { name } => {
+            format!("{name} has no Robot Framework installed")
+        }
+        Notice::EnvironmentLocked => {
+            "Wait for the active run before changing the environment".into()
+        }
+        Notice::EnvironmentsRefreshed { found } => {
+            format!("Found {found} environment{}", plural(*found))
+        }
+        Notice::ResultsReset => "Results reset · nothing was deleted".into(),
+        Notice::MergeNeedsTwoRuns => "Mark at least two readable runs to merge".into(),
+        Notice::RunUnavailable { id, reason } => format!("Run {id} is unavailable: {reason}"),
+        Notice::RunsDeleted {
+            count,
+            errors,
+            prune,
+        } => {
+            let verb = if *prune { "Pruned" } else { "Deleted" };
+            let mut text = format!("{verb} {count} run{}", plural(*count));
+            if let Some(error) = errors.first() {
+                text.push_str(&format!(" · {} failed: {error}", errors.len()));
+            }
+            text
+        }
+        Notice::RunPinned { pinned: true } => "Run pinned".into(),
+        Notice::RunPinned { pinned: false } => "Run unpinned".into(),
+        Notice::HistoryFailed { error } => format!("Cannot read the run history: {error}"),
+        Notice::StateUnreadable { error } => {
+            format!("Ignoring unreadable project state: {error}")
+        }
+        Notice::StateSaveFailed { error } => format!("Cannot save project state: {error}"),
+        Notice::ProjectConfigIgnored { path } => format!(
+            "{} is ignored · use --config or robotrun --init-config",
+            path.display()
+        ),
     }
 }
 

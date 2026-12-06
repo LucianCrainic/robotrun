@@ -810,9 +810,14 @@ mod tests {
                 line: None,
                 status,
                 message: String::new(),
+                start: None,
+                elapsed: None,
             })
             .collect();
-        let results = Ok(RunResults { tests });
+        let results = Ok(RunResults {
+            tests,
+            ..Default::default()
+        });
         let (code, cancelled, elapsed) = (Some(0), false, Duration::ZERO);
         event(
             &mut app,

@@ -391,6 +391,8 @@ fn run(project: &Project, outcomes: &[(&str, Status)]) -> Vec<CoreEvent> {
                 Status::Fail => "Expected 'denied' but was 'granted'".into(),
                 _ => String::new(),
             },
+            start: None,
+            elapsed: None,
         });
     }
     let failed = outcomes.iter().any(|(_, status)| *status == Status::Fail);
@@ -398,7 +400,10 @@ fn run(project: &Project, outcomes: &[(&str, Status)]) -> Vec<CoreEvent> {
         code: Some(i32::from(failed)),
         cancelled: false,
         elapsed: Duration::from_millis(1_500),
-        results: Ok(RunResults { tests: results }),
+        results: Ok(RunResults {
+            tests: results,
+            ..Default::default()
+        }),
     });
     events
 }

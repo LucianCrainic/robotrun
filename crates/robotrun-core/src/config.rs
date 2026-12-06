@@ -1,8 +1,16 @@
+//! The effective configuration: built-in defaults < configuration file < CLI flags.
+use crate::{dirs::Dirs, environments::EnvSource};
 use serde::Deserialize;
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     str::FromStr,
 };
+
+/// The commented default `config.toml` (`robotrun --init-config`).
+///
+/// Skeleton: empty until Phase 1a writes it.
+pub const DEFAULT_FILE: &str = "";
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -18,6 +26,58 @@ pub struct Config {
     pub icons: IconStyle,
     /// Color for focus, cursor and keys; `default` is the terminal foreground.
     pub accent: Accent,
+    /// `[environments]`.
+    #[serde(skip)]
+    pub environments: EnvironmentsConfig,
+    /// `history.keep`: runs kept when a run starts; 0 keeps every run.
+    #[serde(skip)]
+    pub history_keep: usize,
+    /// `--robot` or `--python` was given.
+    #[serde(skip)]
+    pub executable_override: bool,
+    /// Raw front-end sections (`[tui]`, `[gui]`), deserialized by their owners.
+    #[serde(skip)]
+    pub frontends: BTreeMap<String, toml::Table>,
+    /// The file that was loaded, so front-ends can report errors with line numbers.
+    #[serde(skip)]
+    pub file: Option<ConfigFile>,
+}
+
+/// A configuration file as it was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigFile {
+    pub path: PathBuf,
+    pub text: String,
+}
+
+/// `[environments]`: where to look for Python environments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnvironmentsConfig {
+    pub auto_detect: bool,
+    /// Extra environments or directories of environments; `~` expands.
+    pub search_paths: Vec<PathBuf>,
+    pub include: Vec<EnvSource>,
+    /// A name or path used when a project has no remembered choice; empty = none.
+    pub default: String,
+}
+impl Default for EnvironmentsConfig {
+    fn default() -> Self {
+        Self {
+            auto_detect: true,
+            search_paths: vec![],
+            include: vec![
+                EnvSource::Project,
+                EnvSource::Active,
+                EnvSource::Virtualenvwrapper,
+                EnvSource::Pyenv,
+                EnvSource::Poetry,
+                EnvSource::Pipenv,
+                EnvSource::Conda,
+                EnvSource::Hatch,
+            ],
+            default: String::new(),
+        }
+    }
 }
 
 /// `unicode` works in any modern terminal font; `nerd` needs a Nerd Font.
@@ -114,6 +174,11 @@ impl Default for Config {
             extra_args: vec![],
             icons: IconStyle::default(),
             accent: Accent::default(),
+            environments: EnvironmentsConfig::default(),
+            history_keep: 100,
+            executable_override: false,
+            frontends: BTreeMap::new(),
+            file: None,
         }
     }
 }
@@ -125,7 +190,20 @@ impl Config {
         config_path: Option<&Path>,
         overrides: &ConfigOverrides,
     ) -> anyhow::Result<Self> {
+        Self::load_with(input, config_path, &Dirs::from_env(), overrides)
+    }
+
+    /// `load` with explicit per-user directories (tests).
+    ///
+    /// Skeleton: still reads `<project>/robotrun.toml` and ignores `dirs` (Phase 1a).
+    pub fn load_with(
+        input: &Path,
+        config_path: Option<&Path>,
+        dirs: &Dirs,
+        overrides: &ConfigOverrides,
+    ) -> anyhow::Result<Self> {
         use anyhow::Context;
+        let _ = dirs;
         let explicit = config_path;
         let input = input
             .canonicalize()
@@ -139,16 +217,21 @@ impl Config {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| project_dir.join("robotrun.toml"));
         let mut config: Self = if config_path.exists() {
-            toml::from_str(
-                &std::fs::read_to_string(&config_path)
-                    .with_context(|| format!("Cannot read {}", config_path.display()))?,
-            )
-            .with_context(|| format!("Invalid configuration {}", config_path.display()))?
+            let text = std::fs::read_to_string(&config_path)
+                .with_context(|| format!("Cannot read {}", config_path.display()))?;
+            let mut config: Self = toml::from_str(&text)
+                .with_context(|| format!("Invalid configuration {}", config_path.display()))?;
+            config.file = Some(ConfigFile {
+                path: config_path.clone(),
+                text,
+            });
+            config
         } else if explicit.is_some() {
             anyhow::bail!("Configuration {} does not exist", config_path.display());
         } else {
             Self::default()
         };
+        config.executable_override = overrides.robot.is_some() || overrides.python.is_some();
         if let Some(robot) = &overrides.robot {
             config.robot = robot.clone();
             config.python = None;
@@ -203,5 +286,21 @@ impl Config {
             }
         }
         Ok(config)
+    }
+
+    /// The configuration file to read: `config_path` (`--config`), else
+    /// `<config_home>/robotrun/config.toml`.
+    pub fn resolve_path(config_path: Option<&Path>, dirs: &Dirs) -> PathBuf {
+        config_path
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| dirs.config_file())
+    }
+
+    /// TOML of the effective core sections and the raw front-end sections
+    /// (`robotrun --print-config`).
+    ///
+    /// Skeleton: empty (Phase 1a).
+    pub fn print_effective(&self) -> String {
+        String::new()
     }
 }

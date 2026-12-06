@@ -378,3 +378,72 @@ fn icon_style_and_accent_reject_unknown_values() {
         assert!(value.parse::<Accent>().is_err(), "{value}");
     }
 }
+#[test]
+fn global_configuration_fields_have_their_defaults() {
+    use robotrun_core::environments::EnvSource;
+    let config = Config::default();
+    assert_eq!(config.history_keep, 100);
+    assert!(!config.executable_override);
+    assert!(config.frontends.is_empty());
+    assert!(config.file.is_none());
+    assert!(config.environments.auto_detect);
+    assert!(config.environments.search_paths.is_empty());
+    assert_eq!(config.environments.default, "");
+    assert_eq!(
+        config.environments.include,
+        [
+            EnvSource::Project,
+            EnvSource::Active,
+            EnvSource::Virtualenvwrapper,
+            EnvSource::Pyenv,
+            EnvSource::Poetry,
+            EnvSource::Pipenv,
+            EnvSource::Conda,
+            EnvSource::Hatch,
+        ]
+    );
+    // The new fields are not keys of the project file.
+    assert!(toml::from_str::<Config>("history_keep = 3").is_err());
+    let parsed: Config = toml::from_str("robot = 'r'").unwrap();
+    assert_eq!(parsed.history_keep, 100);
+    assert!(parsed.environments.auto_detect);
+}
+#[test]
+fn executable_overrides_and_the_loaded_file_are_recorded() {
+    use robotrun_core::dirs::Dirs;
+    let temp = tempfile::tempdir().unwrap();
+    let none = load(temp.path(), &ConfigOverrides::default()).unwrap();
+    assert!(!none.executable_override);
+    assert!(none.file.is_none());
+    for overrides in [
+        ConfigOverrides {
+            robot: Some("robot".into()),
+            ..Default::default()
+        },
+        ConfigOverrides {
+            python: Some("python3".into()),
+            ..Default::default()
+        },
+    ] {
+        assert!(load(temp.path(), &overrides).unwrap().executable_override);
+    }
+    let file = temp.path().join("robotrun.toml");
+    write(&file, "robot = 'configured'\n");
+    let dirs = Dirs {
+        home: temp.path().into(),
+        config_home: temp.path().join("config"),
+        state_home: temp.path().join("state"),
+    };
+    let config = Config::load_with(temp.path(), None, &dirs, &ConfigOverrides::default()).unwrap();
+    let loaded = config.file.unwrap();
+    assert_eq!(loaded.text, "robot = 'configured'\n");
+    assert!(loaded.path.ends_with("robotrun.toml"));
+    assert_eq!(
+        Config::resolve_path(None, &dirs),
+        temp.path()
+            .join("config")
+            .join("robotrun")
+            .join("config.toml")
+    );
+    assert_eq!(Config::resolve_path(Some(&file), &dirs), file);
+}

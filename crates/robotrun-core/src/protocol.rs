@@ -1,12 +1,16 @@
 //! Messages between front-ends, the `Session` and the `Engine` (ADR 0001 §3).
 //! Front-ends send `Command`s; the session answers with `Effect`s; the engine
 //! carries out engine effects and reports `CoreEvent`s back to the session.
+//! ADR 0002 §3 adds environments, history and per-project state.
 use crate::{
+    environments::{DiscoveryInput, Environment, Probe},
     execution::{
         ExecutionPlan,
         results::{RunResults, Status},
     },
+    history::{HistoryEntry, RunMeta},
     model::Project,
+    state::{FrontendState, ProjectState},
 };
 use std::{path::PathBuf, time::Duration};
 
@@ -45,19 +49,33 @@ impl Operator {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     // Tree
-    ToggleExpanded { key: String },
-    SetExpanded { key: String, expanded: bool },
+    ToggleExpanded {
+        key: String,
+    },
+    SetExpanded {
+        key: String,
+        expanded: bool,
+    },
     ExpandAll,
     CollapseAll,
     // Selection and scope
-    ToggleSelection { key: String },
+    ToggleSelection {
+        key: String,
+    },
     SelectAllMatching,
     ClearSelection,
-    CycleScope { forward: bool },
+    CycleScope {
+        forward: bool,
+    },
     // Filters: edits are a live preview; Begin snapshots, Cancel restores, Apply commits.
     BeginFilterEdit,
-    SetFilterField { field: FilterField, value: String },
-    AddTag { tag: String },
+    SetFilterField {
+        field: FilterField,
+        value: String,
+    },
+    AddTag {
+        tag: String,
+    },
     AppendOperator(Operator),
     RemoveLastTerm,
     ClearFilter,
@@ -65,8 +83,12 @@ pub enum Command {
     CancelFilterEdit,
     // Review and run
     ReviewSelection,
-    ReviewNode { key: String },
-    ReviewResult { index: usize },
+    ReviewNode {
+        key: String,
+    },
+    ReviewResult {
+        index: usize,
+    },
     ReviewFailed,
     ReviewLastRun,
     CloseReview,
@@ -76,6 +98,46 @@ pub enum Command {
     DismissCancel,
     Quit,
     Refresh,
+    // Environments
+    /// Discover and probe again.
+    RefreshEnvironments,
+    SelectEnvironment {
+        interpreter: PathBuf,
+    },
+    /// Use `robot.command` on `PATH` instead of an environment.
+    SelectRobotCommand,
+    // History
+    /// Scan the history directory again.
+    RefreshHistory,
+    /// Show this run's statuses in the tree.
+    ViewRun {
+        id: String,
+    },
+    /// The run is focused in a list: load its results.
+    FocusRun {
+        id: String,
+    },
+    /// Show no run's statuses; deletes nothing.
+    ResetResults,
+    /// Review a `rebot --merge` of these runs.
+    MergeRuns {
+        ids: Vec<String>,
+    },
+    TogglePin {
+        id: String,
+    },
+    /// Ask to delete these runs (`Session::pending_delete`).
+    DeleteRuns {
+        ids: Vec<String>,
+    },
+    ConfirmDelete,
+    DismissDelete,
+    // State
+    /// Replace a front-end's state table.
+    SetFrontendState {
+        frontend: String,
+        state: FrontendState,
+    },
 }
 
 /// What the engine observed. Error details are `{:#}`-formatted.
@@ -109,6 +171,40 @@ pub enum CoreEvent {
     RefreshFailed {
         error: String,
     },
+    // History
+    HistoryScanned(Result<Vec<HistoryEntry>, String>),
+    RunLoaded {
+        id: String,
+        results: Result<RunResults, String>,
+    },
+    /// The sidecar of a finished run was written; the entry is final.
+    RunRecorded {
+        id: String,
+        result: Result<HistoryEntry, String>,
+    },
+    RunsDeleted {
+        ids: Vec<String>,
+        errors: Vec<String>,
+        prune: bool,
+    },
+    RunMetaUpdated {
+        id: String,
+        result: Result<RunMeta, String>,
+    },
+    // State
+    StateSaved {
+        result: Result<(), String>,
+    },
+    // Environments
+    EnvironmentsDiscovered(Vec<Environment>),
+    EnvironmentProbed {
+        interpreter: PathBuf,
+        probe: Probe,
+    },
+    /// The selected environment or command was checked; `None` = usable.
+    EnvironmentChecked {
+        warning: Option<String>,
+    },
 }
 
 /// Work requested by the session: engine effects and front-end directives,
@@ -121,6 +217,44 @@ pub enum Effect {
     Refresh {
         root: PathBuf,
         respect_gitignore: bool,
+    },
+    /// Answered by `HistoryScanned`.
+    ScanHistory {
+        dir: PathBuf,
+    },
+    /// Parse a run's `output.xml`; answered by `RunLoaded`.
+    LoadRun {
+        id: String,
+        output: PathBuf,
+    },
+    /// Stamp the wall-clock start and write the sidecar; answered by `RunRecorded`.
+    RecordRun {
+        dir: PathBuf,
+        meta: Box<RunMeta>,
+    },
+    /// Answered by `RunMetaUpdated`.
+    UpdateRunMeta {
+        dir: PathBuf,
+        meta: Box<RunMeta>,
+    },
+    /// `(id, dir)` pairs; answered by `RunsDeleted`.
+    DeleteRuns {
+        runs: Vec<(String, PathBuf)>,
+        prune: bool,
+    },
+    /// Write the project state atomically; answered by `StateSaved`.
+    SaveState {
+        path: PathBuf,
+        state: Box<ProjectState>,
+    },
+    /// Answered by `EnvironmentsDiscovered`.
+    DiscoverEnvironments(Box<DiscoveryInput>),
+    /// Answered by one `EnvironmentProbed` per interpreter.
+    ProbeEnvironments(Vec<PathBuf>),
+    /// Answered by `EnvironmentChecked`.
+    CheckEnvironment {
+        program: String,
+        python: bool,
     },
     // Front-end
     Notify(Notice),
@@ -139,11 +273,27 @@ pub enum Effect {
     ShowOutput,
     /// The front-end may close now.
     Exit,
+    /// Ask the user to pick an environment (first run with several candidates).
+    PromptEnvironment,
 }
 impl Effect {
     /// Whether the engine carries this effect out.
     pub fn is_engine(&self) -> bool {
-        matches!(self, Self::Start(_) | Self::Cancel | Self::Refresh { .. })
+        matches!(
+            self,
+            Self::Start(_)
+                | Self::Cancel
+                | Self::Refresh { .. }
+                | Self::ScanHistory { .. }
+                | Self::LoadRun { .. }
+                | Self::RecordRun { .. }
+                | Self::UpdateRunMeta { .. }
+                | Self::DeleteRuns { .. }
+                | Self::SaveState { .. }
+                | Self::DiscoverEnvironments(_)
+                | Self::ProbeEnvironments(_)
+                | Self::CheckEnvironment { .. }
+        )
     }
 }
 
@@ -213,6 +363,48 @@ pub enum Notice {
     RefreshFailed {
         error: String,
     },
+    // Environments
+    EnvironmentSelected {
+        name: String,
+        robot: Option<String>,
+    },
+    EnvironmentWithoutRobot {
+        name: String,
+    },
+    /// Selecting is refused while a run or merge is active.
+    EnvironmentLocked,
+    EnvironmentsRefreshed {
+        found: usize,
+    },
+    // History
+    ResultsReset,
+    MergeNeedsTwoRuns,
+    RunUnavailable {
+        id: String,
+        reason: String,
+    },
+    RunsDeleted {
+        count: usize,
+        errors: Vec<String>,
+        prune: bool,
+    },
+    RunPinned {
+        pinned: bool,
+    },
+    HistoryFailed {
+        error: String,
+    },
+    // State and configuration
+    StateUnreadable {
+        error: String,
+    },
+    StateSaveFailed {
+        error: String,
+    },
+    /// A `<project>/robotrun.toml` exists and is ignored.
+    ProjectConfigIgnored {
+        path: PathBuf,
+    },
 }
 
 #[cfg(test)]
@@ -237,6 +429,51 @@ mod tests {
         ] {
             assert!(!effect.is_engine(), "{effect:?}");
         }
+    }
+    #[test]
+    fn history_state_and_environment_work_is_engine_work_and_the_prompt_is_not() {
+        let meta = || Box::new(RunMeta::default());
+        for effect in [
+            Effect::ScanHistory {
+                dir: PathBuf::new(),
+            },
+            Effect::LoadRun {
+                id: "run".into(),
+                output: PathBuf::new(),
+            },
+            Effect::RecordRun {
+                dir: PathBuf::new(),
+                meta: meta(),
+            },
+            Effect::UpdateRunMeta {
+                dir: PathBuf::new(),
+                meta: meta(),
+            },
+            Effect::DeleteRuns {
+                runs: vec![],
+                prune: true,
+            },
+            Effect::SaveState {
+                path: PathBuf::new(),
+                state: Box::default(),
+            },
+            Effect::DiscoverEnvironments(Box::new(DiscoveryInput {
+                project: PathBuf::new(),
+                home: PathBuf::new(),
+                vars: Default::default(),
+                search_paths: vec![],
+                include: vec![],
+            })),
+            Effect::ProbeEnvironments(vec![]),
+            Effect::CheckEnvironment {
+                program: "robot".into(),
+                python: false,
+            },
+        ] {
+            assert!(effect.is_engine(), "{effect:?}");
+        }
+        assert!(!Effect::PromptEnvironment.is_engine());
+        assert!(!Effect::Notify(Notice::ResultsReset).is_engine());
     }
     #[test]
     fn operators_append_their_tokens() {

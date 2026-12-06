@@ -1,20 +1,31 @@
 //! The synchronous, deterministic product state machine (no I/O, no clock reads).
+//!
+//! Each ADR 0002 feature keeps its commands, events and reads in its own
+//! submodule (`environments`, `history`, `state`); this file dispatches to them.
 pub use crate::protocol::{Command, CoreEvent, Effect, FilterField, Notice, Operator, RunOutcome};
 use crate::{
     config::Config,
+    environments::{ActiveEnvironment, DiscoveryInput, Environment},
     execution::{
-        ExecutionPlan, Scope, plan,
+        ExecutionPlan, Scope,
         progress::{ConsoleTest, ProgressTracker},
         results::{RunResults, Status, TestResult},
     },
     filter::{CompiledFilter, Filter},
+    history::HistoryEntry,
     model::Project,
+    state::ProjectState,
     tree::{Node, TestTree},
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
     time::{Duration, Instant},
 };
+
+mod environments;
+mod history;
+mod state;
 
 /// A run of something other than the selection: one test, one node, or the
 /// failures of the last run. The selection is untouched.
@@ -134,6 +145,21 @@ impl RunState {
     }
 }
 
+/// What a front-end loaded before the session starts (ADR 0002 §3), passed
+/// once to `Session::restore`.
+#[derive(Clone, Debug, Default)]
+pub struct Restore {
+    /// Where `SaveState` writes; `None` never saves.
+    pub state_path: Option<PathBuf>,
+    pub state: ProjectState,
+    /// Why the state file could not be read.
+    pub state_warning: Option<String>,
+    /// Environment discovery to start; `None` discovers nothing.
+    pub discovery: Option<DiscoveryInput>,
+    /// Startup notices to show (e.g. `ProjectConfigIgnored`).
+    pub notices: Vec<Notice>,
+}
+
 /// The applied filter state restored when a filter edit is cancelled.
 #[derive(Debug)]
 struct FilterSnapshot {
@@ -161,6 +187,19 @@ pub struct Session {
     cancel_prompt: Option<CancelPrompt>,
     run: RunState,
     refreshing: bool,
+    // History (`history.rs`)
+    /// Newest first.
+    history: Vec<HistoryEntry>,
+    viewed: Option<history::ViewedRun>,
+    /// Run ids awaiting `ConfirmDelete`.
+    pending_delete: Option<Vec<String>>,
+    // Environments (`environments.rs`)
+    environments: Vec<Environment>,
+    environment: ActiveEnvironment,
+    environment_warning: Option<String>,
+    // State (`state.rs`)
+    state: ProjectState,
+    state_path: Option<PathBuf>,
 }
 
 impl Session {
@@ -183,6 +222,7 @@ impl Session {
         };
         let matching = compiled.matching(&project);
         let tree = TestTree::new(&project, &matching);
+        let environment = environments::initial_environment(&config);
         Self {
             project,
             config,
@@ -199,20 +239,54 @@ impl Session {
             cancel_prompt: None,
             run: RunState::idle(),
             refreshing: false,
+            history: vec![],
+            viewed: None,
+            pending_delete: None,
+            environments: vec![],
+            environment,
+            environment_warning: None,
+            state: ProjectState::default(),
+            state_path: None,
         }
+    }
+
+    /// Adopt what the front-end loaded; call once, right after `new`. Without
+    /// it the session behaves as in ADR 0001 (no history, no environments).
+    pub fn restore(&mut self, restore: Restore, now: Instant) -> Vec<Effect> {
+        let Restore {
+            state_path,
+            state,
+            state_warning,
+            discovery,
+            notices,
+        } = restore;
+        let mut effects = self.restore_state(state_path, state, state_warning, notices, now);
+        effects.extend(self.restore_environments(discovery, now));
+        effects.extend(self.restore_history(now));
+        effects
     }
 
     pub fn apply(&mut self, command: Command, now: Instant) -> Vec<Effect> {
         match command {
-            Command::ToggleExpanded { key } => self.tree.toggle_expanded(&key),
-            Command::SetExpanded { key, expanded } => self.tree.set_expanded(&key, expanded),
+            Command::ToggleExpanded { key } => {
+                self.tree.toggle_expanded(&key);
+                return self.expansion_changed();
+            }
+            Command::SetExpanded { key, expanded } => {
+                self.tree.set_expanded(&key, expanded);
+                return self.expansion_changed();
+            }
             Command::ExpandAll => {
                 self.tree.expand_all();
-                return notify(Notice::ExpandedAll);
+                let mut effects = notify(Notice::ExpandedAll);
+                effects.extend(self.expansion_changed());
+                return effects;
             }
             Command::CollapseAll => {
                 self.tree.collapse_all();
-                return notify(Notice::CollapsedAll);
+                let mut effects = notify(Notice::CollapsedAll);
+                effects.extend(self.expansion_changed());
+                return effects;
             }
             Command::ToggleSelection { key } => return self.toggle_selection(&key),
             Command::SelectAllMatching => {
@@ -302,7 +376,9 @@ impl Session {
             Command::DismissCancel => self.cancel_prompt = None,
             Command::Quit => {
                 if !self.run.active() {
-                    return vec![Effect::Exit];
+                    let mut effects = self.save_state();
+                    effects.push(Effect::Exit);
+                    return effects;
                 }
                 self.cancel_prompt = Some(CancelPrompt { quit: true });
             }
@@ -318,6 +394,19 @@ impl Session {
                     ];
                 }
             }
+            command @ (Command::RefreshEnvironments
+            | Command::SelectEnvironment { .. }
+            | Command::SelectRobotCommand) => return self.apply_environments(command, now),
+            command @ (Command::RefreshHistory
+            | Command::ViewRun { .. }
+            | Command::FocusRun { .. }
+            | Command::ResetResults
+            | Command::MergeRuns { .. }
+            | Command::TogglePin { .. }
+            | Command::DeleteRuns { .. }
+            | Command::ConfirmDelete
+            | Command::DismissDelete) => return self.apply_history(command, now),
+            command @ Command::SetFrontendState { .. } => return self.apply_state(command, now),
         }
         vec![]
     }
@@ -380,6 +469,15 @@ impl Session {
                 self.refreshing = false;
                 notify(Notice::RefreshFailed { error })
             }
+            event @ (CoreEvent::HistoryScanned(_)
+            | CoreEvent::RunLoaded { .. }
+            | CoreEvent::RunRecorded { .. }
+            | CoreEvent::RunsDeleted { .. }
+            | CoreEvent::RunMetaUpdated { .. }) => self.handle_history(event, now),
+            event @ (CoreEvent::EnvironmentsDiscovered(_)
+            | CoreEvent::EnvironmentProbed { .. }
+            | CoreEvent::EnvironmentChecked { .. }) => self.handle_environments(event, now),
+            event @ CoreEvent::StateSaved { .. } => self.handle_state(event, now),
         }
     }
 
@@ -610,7 +708,7 @@ impl Session {
                 Some(target) => (&target.ids, Scope::Selected),
                 None => (&self.selected, self.scope),
             };
-            match plan(&self.project, &self.config, selected, &self.compiled, scope) {
+            match self.plan_for(selected, scope) {
                 Ok(plan) => {
                     let tests = plan.test_ids.len();
                     (Ok(plan), Notice::Review { tests })
@@ -717,11 +815,10 @@ impl Session {
         match self.review.take() {
             Some(Review { plan: Ok(plan), .. }) => {
                 self.start_state(plan.clone(), now);
-                vec![
-                    Effect::RunStarted,
-                    Effect::Notify(Notice::Launching),
-                    Effect::Start(Box::new(plan)),
-                ]
+                let mut effects = vec![Effect::RunStarted, Effect::Notify(Notice::Launching)];
+                effects.extend(self.history_run_started(&plan));
+                effects.push(Effect::Start(Box::new(plan)));
+                effects
             }
             review => {
                 self.review = review;
@@ -832,10 +929,12 @@ impl Session {
         };
         effects.push(Effect::RunEnded);
         effects.push(Effect::Notify(Notice::RunFinished(outcome)));
+        effects.extend(self.history_run_finished());
         self.exit_after_cancel(effects)
     }
-    fn exit_after_cancel(&self, mut effects: Vec<Effect>) -> Vec<Effect> {
+    fn exit_after_cancel(&mut self, mut effects: Vec<Effect>) -> Vec<Effect> {
         if self.run.quit_after_cancel {
+            effects.extend(self.save_state());
             effects.push(Effect::Exit);
         }
         effects
