@@ -162,9 +162,15 @@ fn print_config_shows_the_file_and_the_effective_values() {
     );
     let table: toml::Table = toml::from_str(&stdout).unwrap();
     assert_eq!(table["history"]["keep"].as_integer(), Some(5));
-    assert_eq!(
-        table["history"]["dir"].as_str(),
-        Some(project.join("runs").join("empty").to_str().unwrap())
+    // `{project}` is the project's name and 8 hex digits of its path's hash.
+    let dir = table["history"]["dir"].as_str().unwrap();
+    let prefix = project.join("runs").join("empty-");
+    let hash = dir
+        .strip_prefix(prefix.to_str().unwrap())
+        .unwrap_or_default();
+    assert!(
+        hash.len() == 8 && hash.chars().all(|c| c.is_ascii_hexdigit()),
+        "{dir}"
     );
     assert_eq!(table["robot"]["variables"][0].as_str(), Some("A:1"));
     assert_eq!(table["tui"]["icons"].as_str(), Some("nerd"));

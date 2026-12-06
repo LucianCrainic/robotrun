@@ -325,6 +325,47 @@ mod probing {
     }
 
     #[tokio::test]
+    async fn the_probe_runs_in_the_interpreters_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let python = interpreter(
+            &dir,
+            "pwd -P > \"$(dirname \"$0\")/cwd\"\necho 3.12.3\necho 7.1.1",
+        );
+        assert!(matches!(
+            environments::probe(&python, environments::PROBE_TIMEOUT).await,
+            Probe::Ready { .. }
+        ));
+        let cwd = fs::read_to_string(dir.join("cwd")).unwrap();
+        assert_eq!(Path::new(cwd.trim()), dir);
+    }
+
+    #[tokio::test]
+    async fn a_robot_module_where_the_probe_runs_is_not_imported() {
+        let Ok(real) = std::env::var("ROBOTRUN_TEST_PYTHON") else {
+            eprintln!("skipped: set ROBOTRUN_TEST_PYTHON to a Robot Framework 7 Python");
+            return;
+        };
+        // A planted `robot.py` beside the interpreter, which is where the
+        // probe runs: `python -c` would import it from the current directory.
+        let temp = tempfile::tempdir().unwrap();
+        let planted = temp.path().join("robot.py");
+        fs::write(
+            &planted,
+            "open(__file__ + '.imported', 'w').close()\n__version__ = '0.0.0'\n",
+        )
+        .unwrap();
+        let python = interpreter(temp.path(), &format!("exec '{real}' \"$@\""));
+        match environments::probe(&python, TEST_PROBE_TIMEOUT).await {
+            Probe::Ready {
+                robot: Some(robot), ..
+            } => assert!(robot.starts_with("7."), "{robot}"),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(!temp.path().join("robot.py.imported").exists());
+    }
+
+    #[tokio::test]
     async fn an_interpreter_with_robot_reports_both_versions() {
         let temp = tempfile::tempdir().unwrap();
         let python = interpreter(temp.path(), "echo 3.12.3\necho 7.1.1");
@@ -442,13 +483,17 @@ mod probing {
     }
 }
 
+/// The real probe's timeout in tests: a cold `import robot` on a loaded CI
+/// machine can take longer than the product's `PROBE_TIMEOUT`.
+const TEST_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 #[tokio::test]
 async fn the_test_python_reports_robot_framework() {
     let Ok(python) = std::env::var("ROBOTRUN_TEST_PYTHON") else {
         eprintln!("skipped: set ROBOTRUN_TEST_PYTHON to a Robot Framework 7 Python");
         return;
     };
-    match environments::probe(Path::new(&python), environments::PROBE_TIMEOUT).await {
+    match environments::probe(Path::new(&python), TEST_PROBE_TIMEOUT).await {
         Probe::Ready {
             python,
             robot: Some(robot),
@@ -804,6 +849,58 @@ fn several_environments_with_robot_prompt_exactly_once() {
     }
 }
 
+#[test]
+fn a_default_or_remembered_choice_that_matches_nothing_does_not_stop_the_prompt() {
+    let fixture = Fixture::new();
+    let venvs = four_venvs(&fixture);
+    // Every environment has Robot: the prompt is due unless something decides.
+    let settle = |session: &mut Session| -> Vec<E> {
+        discovered(&fixture, session);
+        (venvs.iter())
+            .flat_map(|interpreter| probed(session, interpreter, ready(Some("7.1.1"))))
+            .filter(|effect| matches!(effect, E::Prompt | E::Notify(_)))
+            .collect()
+    };
+    // A default naming no discovered environment is unset, and reported once.
+    let mut config = Config::default();
+    config.environments.default = "py312".into();
+    let (mut session, _) = restored(&fixture, config, ProjectState::default(), None);
+    assert_eq!(
+        settle(&mut session),
+        [
+            E::Notify(Notice::EnvironmentDefaultNotFound {
+                default: "py312".into()
+            }),
+            E::Prompt
+        ]
+    );
+    assert_eq!(
+        session.environment(),
+        &picked(&venvs[0], EnvReason::Project),
+        "resolved as if no default were set"
+    );
+    // A remembered environment that is gone: it falls through (and is kept)
+    // and no longer stops the prompt.
+    let gone = fixture.home.join("gone/bin/python");
+    let state = ProjectState {
+        environment: Some(gone.clone()),
+        ..ProjectState::default()
+    };
+    let (mut session, _) = restored(&fixture, Config::default(), state, None);
+    assert_eq!(settle(&mut session), [E::Prompt]);
+    assert_eq!(session.state().environment, Some(gone));
+    // A default that matches still decides, silently.
+    let mut config = Config::default();
+    config.environments.default = "wrap2".into();
+    let (mut session, _) = restored(&fixture, config, ProjectState::default(), None);
+    assert!(settle(&mut session).is_empty());
+    // `--python`/`--robot` decide before any default: nothing is reported.
+    let mut config = Config::default();
+    config.environments.default = "py312".into();
+    config.executable_override = true;
+    let (mut session, _) = restored(&fixture, config, ProjectState::default(), None);
+    assert!(settle(&mut session).is_empty());
+}
 #[test]
 fn a_remembered_choice_a_default_or_one_candidate_does_not_prompt() {
     let fixture = Fixture::new();

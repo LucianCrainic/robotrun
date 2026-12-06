@@ -60,12 +60,23 @@ pub async fn check_environment(config: &Config, project: &mut Project) {
 /// any, and the startup notices (`ProjectConfigIgnored`).
 pub fn restore(project: &Project, config: &Config, dirs: &Dirs) -> Restore {
     let store = StateStore::for_project(dirs, &project.root);
-    let (state, state_warning) = store.load();
+    // Without a known home the state would land below the current directory.
+    let known = Dirs::known(store.path());
+    let (state, state_warning) = if known {
+        store.load()
+    } else {
+        let unread = if Dirs::known(&dirs.config_file()) {
+            ""
+        } else {
+            " and the configuration file is not read"
+        };
+        (Default::default(), Some(format!("{NO_HOME}{unread}")))
+    };
     let environments = &config.environments;
     let discovery = (environments.auto_detect || !environments.search_paths.is_empty())
         .then(|| DiscoveryInput::from_env(&project_dir(&project.root), environments, dirs));
     Restore {
-        state_path: Some(store.path().to_path_buf()),
+        state_path: known.then(|| store.path().to_path_buf()),
         state,
         state_warning,
         discovery,
@@ -76,6 +87,10 @@ pub fn restore(project: &Project, config: &Config, dirs: &Dirs) -> Restore {
         command_warning: None,
     }
 }
+
+/// The state warning when no absolute home directory is known.
+const NO_HOME: &str =
+    "no home directory is known (HOME is unset or relative): project state is not remembered";
 
 /// `ProjectConfigIgnored` when the project directory of `root` holds a
 /// `robotrun.toml` (no longer read, ADR 0002 D1) that was not passed as `--config`.

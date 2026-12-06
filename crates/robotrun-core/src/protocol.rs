@@ -376,6 +376,10 @@ pub enum Notice {
     EnvironmentsRefreshed {
         found: usize,
     },
+    /// `environments.default` names no discovered environment; it is ignored.
+    EnvironmentDefaultNotFound {
+        default: String,
+    },
     // History
     ResultsReset,
     MergeNeedsTwoRuns,

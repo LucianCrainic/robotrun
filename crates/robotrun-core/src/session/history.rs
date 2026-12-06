@@ -20,7 +20,7 @@ use crate::{
     protocol::{Command, CoreEvent, Effect, Notice},
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Instant, UNIX_EPOCH},
@@ -140,6 +140,9 @@ impl Session {
                 self.unrecorded.retain(|id| !deleted.contains(id));
                 if let Some(pending) = &mut self.pending_delete {
                     pending.retain(|id| !deleted.contains(id));
+                    if pending.is_empty() {
+                        self.pending_delete = None;
+                    }
                 }
                 if self
                     .viewed
@@ -155,17 +158,31 @@ impl Session {
                     prune,
                 })
             }
-            CoreEvent::RunMetaUpdated { id, result } => match result {
-                Ok(meta) => {
-                    if let Some(entry) = self.entry_mut(&id) {
-                        entry.counts = entry.counts.or(meta.counts);
-                        entry.meta = Some(meta);
+            CoreEvent::RunMetaUpdated { id, result } => {
+                // Sidecar writes land in request order, but their answers may
+                // not arrive in it: only a read-back with no later write
+                // pending, showing the last pin asked for, replaces the entry's.
+                let mut current = true;
+                if let Some((pending, pinned)) = self.meta_updates.get_mut(&id) {
+                    *pending = pending.saturating_sub(1);
+                    current =
+                        *pending == 0 && result.as_ref().is_ok_and(|meta| meta.pinned == *pinned);
+                    if *pending == 0 {
+                        self.meta_updates.remove(&id);
                     }
-                    fill_missing_sources(&mut self.history);
-                    vec![]
                 }
-                Err(error) => notify(Notice::HistoryFailed { error }),
-            },
+                match result {
+                    Ok(meta) => {
+                        if current && let Some(entry) = self.entry_mut(&id) {
+                            entry.counts = entry.counts.or(meta.counts);
+                            entry.meta = Some(meta);
+                        }
+                        fill_missing_sources(&mut self.history);
+                        vec![]
+                    }
+                    Err(error) => notify(Notice::HistoryFailed { error }),
+                }
+            }
             _ => vec![],
         }
     }
@@ -427,7 +444,7 @@ impl Session {
                 reason: "The run is not in the history".into(),
             });
         };
-        if entry.meta.is_none()
+        if history::record_unreadable(entry)
             && let Some(reason) = &entry.broken
         {
             // An unreadable sidecar is never replaced by a pin.
@@ -440,29 +457,33 @@ impl Session {
         meta.pinned = !meta.pinned;
         let pinned = meta.pinned;
         entry.meta = Some(meta.clone());
+        let dir = entry.dir.clone();
         let mut effects = vec![];
         // An unrecorded run's pin is written once it is recorded.
         if recorded {
-            effects.push(Effect::UpdateRunMeta {
-                dir: entry.dir.clone(),
-                meta: Box::new(meta),
-            });
+            effects.push(update_run_meta(&mut self.meta_updates, id, &dir, &meta));
         }
         effects.push(Effect::Notify(Notice::RunPinned { pinned }));
         effects
     }
 
-    /// `ids` that name history entries other than the active run's, once each.
+    /// `ids` that name history entries, once each, other than the active
+    /// run's and, while a merge is active, its sources.
     fn deletable(&self, ids: Vec<String>) -> Vec<String> {
         let active = (self.run.active())
-            .then(|| self.run.last_plan.as_ref().map(|plan| &plan.output_dir))
+            .then_some(self.run.last_plan.as_ref())
             .flatten();
+        let sources: &[String] = match active.map(|plan| &plan.kind) {
+            Some(PlanKind::Merge { sources }) => sources,
+            _ => &[],
+        };
         let mut seen = HashSet::new();
         ids.into_iter()
             .filter(|id| seen.insert(id.clone()))
+            .filter(|id| !sources.contains(id))
             .filter(|id| {
                 self.history_entry(id)
-                    .is_some_and(|entry| Some(&entry.dir) != active)
+                    .is_some_and(|entry| Some(&entry.dir) != active.map(|plan| &plan.output_dir))
             })
             .collect()
     }
@@ -565,10 +586,12 @@ impl Session {
                     && let Some(meta) = &mut entry.meta
                 {
                     meta.pinned = old.pinned();
-                    effects.push(Effect::UpdateRunMeta {
-                        dir: entry.dir.clone(),
-                        meta: Box::new(meta.clone()),
-                    });
+                    effects.push(update_run_meta(
+                        &mut self.meta_updates,
+                        id,
+                        &entry.dir,
+                        meta,
+                    ));
                 }
                 self.history[index] = entry;
             }
@@ -579,6 +602,23 @@ impl Session {
         }
         fill_missing_sources(&mut self.history);
         effects
+    }
+}
+
+/// `UpdateRunMeta` of `meta` for run `id`, counted in `updates` so that
+/// read-backs of earlier writes are ignored.
+fn update_run_meta(
+    updates: &mut HashMap<String, (usize, bool)>,
+    id: &str,
+    dir: &Path,
+    meta: &RunMeta,
+) -> Effect {
+    let (pending, pinned) = updates.entry(id.to_owned()).or_default();
+    *pending += 1;
+    *pinned = meta.pinned;
+    Effect::UpdateRunMeta {
+        dir: dir.to_owned(),
+        meta: Box::new(meta.clone()),
     }
 }
 

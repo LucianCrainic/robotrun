@@ -339,6 +339,14 @@ fn set_mtime(path: &Path, time: SystemTime) {
 
 #[test]
 fn scanning_lists_runs_newest_first_and_never_fails_because_of_one() {
+    // Robotrun's run names, and one of the runner before ADR 0002 (`PLAIN`).
+    const RUN_A: &str = "run-20260101-000100-0001";
+    const RUN_B: &str = "run-20260101-000300-0001";
+    const PLAIN: &str = "run-1767225720000000000-1";
+    const GARBLED: &str = "run-20260101-000000-0002";
+    const LOST: &str = "run-20260101-000000-0003";
+    const STOPPED: &str = "run-20260101-000000-0004";
+    const RUN_M: &str = "run-20260101-000400-0001";
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("results");
     assert!(
@@ -355,64 +363,58 @@ fn scanning_lists_runs_newest_first_and_never_fails_because_of_one() {
         }),
         ..RunMeta::default()
     };
-    write_run(&dir.join("run-a"), Some(&meta(1_000_000, "passed")), true);
-    write_run(&dir.join("run-b"), Some(&meta(3_000_000, "failed")), true);
+    write_run(&dir.join(RUN_A), Some(&meta(1_000_000, "passed")), true);
+    write_run(&dir.join(RUN_B), Some(&meta(3_000_000, "failed")), true);
     // No sidecar: ordered by output.xml's mtime.
-    write_run(&dir.join("plain"), None, true);
-    set_mtime(&dir.join("plain/output.xml"), at(2_000_000));
-    // Not runs: an empty directory and a file.
+    write_run(&dir.join(PLAIN), None, true);
+    set_mtime(&dir.join(PLAIN).join("output.xml"), at(2_000_000));
+    // Not runs: an empty directory, a file, and directories of Robot output
+    // that robotrun did not name (the user's own `robot -d results/nightly`).
     fs::create_dir_all(dir.join("notes")).unwrap();
     fs::write(dir.join("run-file"), "").unwrap();
+    for foreign in ["nightly", "run-nightly", "run-20260101-0000-0001"] {
+        write_run(&dir.join(foreign), Some(&meta(9_000_000, "passed")), true);
+    }
     // Broken: an unreadable sidecar, and a run without output.xml.
-    write_run(&dir.join("garbled"), None, true);
-    fs::write(dir.join("garbled").join(SIDECAR), "start_unix_ms = \"x\"").unwrap();
-    write_run(&dir.join("lost"), Some(&meta(500_000, "error")), false);
+    write_run(&dir.join(GARBLED), None, true);
+    fs::write(dir.join(GARBLED).join(SIDECAR), "start_unix_ms = \"x\"").unwrap();
+    write_run(&dir.join(LOST), Some(&meta(500_000, "error")), false);
     // A cancelled run may have no output.xml: listed, not broken, not loadable.
-    write_run(
-        &dir.join("stopped"),
-        Some(&meta(400_000, "cancelled")),
-        false,
-    );
+    write_run(&dir.join(STOPPED), Some(&meta(400_000, "cancelled")), false);
     // A merge of run-a and a deleted run.
     let mut merge = meta(4_000_000, "passed");
-    merge.merged_from = vec!["run-a".into(), "run-gone".into()];
-    write_run(&dir.join("run-m"), Some(&merge), true);
+    merge.merged_from = vec![RUN_A.into(), "run-20250101-000000-0001".into()];
+    write_run(&dir.join(RUN_M), Some(&merge), true);
 
     let entries = scan(&dir).unwrap();
     let ids: Vec<_> = entries.iter().map(|e| e.id.as_str()).collect();
     let readable: Vec<_> = (entries.iter())
-        .filter(|e| e.id != "garbled")
+        .filter(|e| e.id != GARBLED)
         .map(|e| e.id.as_str())
         .collect();
     assert_eq!(
         readable,
-        ["run-m", "run-b", "plain", "run-a", "lost", "stopped"],
+        [RUN_M, RUN_B, PLAIN, RUN_A, LOST, STOPPED],
         "{ids:?}"
     );
-    assert!(!ids.contains(&"notes") && !ids.contains(&"run-file"));
+    for foreign in ["notes", "run-file", "nightly", "run-nightly"] {
+        assert!(!ids.contains(&foreign), "{foreign}: {ids:?}");
+    }
+    assert_eq!(ids.len(), 7, "{ids:?}");
     let by_id = |id: &str| entries.iter().find(|e| e.id == id).unwrap();
-    assert_eq!(by_id("run-b").started, Some(at(3_000_000)));
-    assert_eq!(by_id("run-b").counts.unwrap().passed, 1);
-    assert!(by_id("plain").meta.is_none());
-    assert_eq!(by_id("plain").started, Some(at(2_000_000)));
-    assert_eq!(by_id("plain").counts, None);
-    assert!(by_id("garbled").broken.is_some());
-    assert!(
-        by_id("garbled").started.is_some(),
-        "falls back to file times"
-    );
-    assert!(
-        by_id("lost")
-            .broken
-            .as_ref()
-            .unwrap()
-            .contains("output.xml")
-    );
-    assert!(by_id("stopped").broken.is_none());
-    assert!(matches!(by_id("stopped").results, Loaded::Failed(_)));
-    assert!(matches!(by_id("run-a").results, Loaded::NotLoaded));
-    assert_eq!(by_id("run-m").missing_sources, ["run-gone"]);
-    assert!(by_id("run-a").missing_sources.is_empty());
+    assert_eq!(by_id(RUN_B).started, Some(at(3_000_000)));
+    assert_eq!(by_id(RUN_B).counts.unwrap().passed, 1);
+    assert!(by_id(PLAIN).meta.is_none());
+    assert_eq!(by_id(PLAIN).started, Some(at(2_000_000)));
+    assert_eq!(by_id(PLAIN).counts, None);
+    assert!(by_id(GARBLED).broken.is_some());
+    assert!(by_id(GARBLED).started.is_some(), "falls back to file times");
+    assert!(by_id(LOST).broken.as_ref().unwrap().contains("output.xml"));
+    assert!(by_id(STOPPED).broken.is_none());
+    assert!(matches!(by_id(STOPPED).results, Loaded::Failed(_)));
+    assert!(matches!(by_id(RUN_A).results, Loaded::NotLoaded));
+    assert_eq!(by_id(RUN_M).missing_sources, ["run-20250101-000000-0001"]);
+    assert!(by_id(RUN_A).missing_sources.is_empty());
 }
 
 #[test]
@@ -437,6 +439,136 @@ fn prune_candidates_spare_pinned_merged_and_source_runs() {
         "0 keeps every run"
     );
     assert!(prune_candidates(&[], 1).is_empty());
+}
+
+#[test]
+fn prune_candidates_spare_runs_without_a_readable_sidecar() {
+    let unreadable = |id: &str| format!("Unreadable run record /results/{id}/{SIDECAR}: bad");
+    // No sidecar (copied from elsewhere, or a run from before sidecars).
+    let mut plain = entry("plain", 1);
+    plain.meta = None;
+    // A sidecar that is not TOML, and one with a bad value (what still reads is kept).
+    let mut garbled = entry("garbled", 2);
+    garbled.meta = None;
+    garbled.broken = Some(unreadable("garbled"));
+    let mut bad_value = entry("bad-value", 3);
+    bad_value.broken = Some(unreadable("bad-value"));
+    // A recorded run whose output.xml is gone is still the user's to prune.
+    let mut lost = entry("lost", 4);
+    lost.broken = Some("/results/lost/output.xml is missing".into());
+    let entries = vec![entry("new", 9), lost, bad_value, garbled, plain];
+    assert_eq!(prune_candidates(&entries, 1), ["lost", "new"]);
+    assert_eq!(prune_candidates(&entries, 3), Vec::<String>::new());
+}
+
+#[test]
+fn a_pinned_run_whose_sidecar_has_one_bad_value_is_never_pruned() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("results");
+    let pinned_run = dir.join("run-20261201-120000-0001");
+    let merged_run = dir.join("run-20261201-120000-0002");
+    let source = dir.join("run-20261201-110000-0001");
+    let garbled = dir.join("run-20261201-100000-0001");
+    let newer = dir.join("run-20261206-120000-0001");
+    for run in [&pinned_run, &merged_run, &source, &garbled, &newer] {
+        write_run(run, None, true);
+    }
+    // Hand-edited or from a later format: one value has the wrong type.
+    fs::write(
+        pinned_run.join(SIDECAR),
+        "format = 1\npinned = true\nstart_unix_ms = 1000\nexit_code = \"1\"\n",
+    )
+    .unwrap();
+    fs::write(
+        merged_run.join(SIDECAR),
+        "merged_from = [\"run-20261201-110000-0001\"]\nstart_unix_ms = 3000\nverdict = 7\n",
+    )
+    .unwrap();
+    fs::write(garbled.join(SIDECAR), "pinned = [").unwrap();
+    for (run, ms) in [(&source, 2_000), (&newer, 9_000)] {
+        let meta = RunMeta {
+            start_unix_ms: ms,
+            ..RunMeta::default()
+        };
+        write_meta(run, &meta).unwrap();
+    }
+    let entries = scan(&dir).unwrap();
+    let by_id = |id: &str| entries.iter().find(|e| e.id == id).unwrap();
+    let pinned_entry = by_id("run-20261201-120000-0001");
+    assert!(pinned_entry.broken.is_some(), "still reported");
+    assert!(pinned_entry.pinned(), "the pin reads on its own");
+    assert_eq!(pinned_entry.started, Some(at(1_000)));
+    assert_eq!(
+        by_id("run-20261201-120000-0002").merged_from(),
+        ["run-20261201-110000-0001"]
+    );
+    assert!(by_id("run-20261201-100000-0001").broken.is_some());
+    // keep = 1: only the newest readable run is a candidate; the pinned run,
+    // the merge, its source and the run whose sidecar is not TOML stay.
+    assert_eq!(prune_candidates(&entries, 1), ["run-20261206-120000-0001"]);
+    // A pin never replaces the sidecar it could not read.
+    let (_directory, mut s) = restored();
+    ev(&mut s, CoreEvent::HistoryScanned(Ok(entries)));
+    let effects = cmd(
+        &mut s,
+        Command::TogglePin {
+            id: "run-20261201-120000-0001".into(),
+        },
+    );
+    assert!(
+        effects.len() == 1 && effects[0].starts_with("Notify(RunUnavailable"),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn sidecars_that_are_not_small_regular_files_are_not_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("results");
+    // Exactly the limit reads; one byte more does not.
+    let at_limit = dir.join("run-20261201-120000-0001");
+    let too_large = dir.join("run-20261201-120000-0002");
+    for (run, extra) in [(&at_limit, 0), (&too_large, 1)] {
+        write_run(run, None, true);
+        let mut text = "verdict = \"passed\"\n#".to_owned();
+        text.push_str(&"x".repeat(64 * 1024 - text.len() + extra));
+        fs::write(run.join(SIDECAR), text).unwrap();
+    }
+    assert_eq!(read_meta(&at_limit).unwrap().unwrap().verdict, "passed");
+    let error = format!("{:#}", read_meta(&too_large).unwrap_err());
+    assert!(error.contains("larger than 64 KiB"), "{error}");
+    #[cfg(unix)]
+    {
+        // A link to a valid sidecar elsewhere, and a FIFO no one writes to.
+        let linked = dir.join("run-20261201-120000-0003");
+        let fifo = dir.join("run-20261201-120000-0004");
+        write_run(&linked, None, true);
+        write_run(&fifo, None, true);
+        write_meta(temp.path(), &RunMeta::default()).unwrap();
+        std::os::unix::fs::symlink(temp.path().join(SIDECAR), linked.join(SIDECAR)).unwrap();
+        let status = std::process::Command::new("mkfifo")
+            .arg(fifo.join(SIDECAR))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let error = format!("{:#}", read_meta(&linked).unwrap_err());
+        assert!(error.contains("not a regular file"), "{error}");
+    }
+    // The scan answers and lists each as broken; none is a prune candidate.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let scanned = dir.clone();
+    std::thread::spawn(move || sender.send(scan(&scanned).unwrap()));
+    let entries = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the scan does not block on a FIFO");
+    let broken: Vec<_> = (entries.iter())
+        .filter(|e| e.broken.is_some())
+        .map(|e| e.id.as_str())
+        .collect();
+    let expected = if cfg!(unix) { 3 } else { 1 };
+    assert_eq!(broken.len(), expected, "{broken:?}");
+    assert!(!broken.contains(&"run-20261201-120000-0001"));
+    assert_eq!(prune_candidates(&entries, 1), ["run-20261201-120000-0001"]);
 }
 
 #[test]
@@ -1214,6 +1346,112 @@ fn a_rescan_keeps_runs_finished_but_not_yet_recorded() {
     assert_eq!(s.status_of(1), Some(Status::Pass));
 }
 
+#[test]
+fn pin_read_backs_that_arrive_out_of_order_are_ignored() {
+    let (_directory, mut s) = restored();
+    ev(
+        &mut s,
+        CoreEvent::HistoryScanned(Ok(vec![entry("run-a", 1)])),
+    );
+    let pin = Command::TogglePin { id: "run-a".into() };
+    let mut written = vec![];
+    for _ in 0..2 {
+        for effect in s.apply(pin.clone(), Instant::now()) {
+            if let Effect::UpdateRunMeta { meta, .. } = effect {
+                written.push(*meta);
+            }
+        }
+    }
+    assert_eq!(
+        written.iter().map(|m| m.pinned).collect::<Vec<_>>(),
+        [true, false]
+    );
+    // The engine writes them in order; their answers may come back in any.
+    let answer = |meta: &RunMeta| CoreEvent::RunMetaUpdated {
+        id: "run-a".into(),
+        result: Ok(RunMeta {
+            verdict: "read back".into(),
+            ..meta.clone()
+        }),
+    };
+    assert!(ev(&mut s, answer(&written[1])).is_empty());
+    assert!(!s.history_entry("run-a").unwrap().pinned());
+    assert!(ev(&mut s, answer(&written[0])).is_empty());
+    let entry_meta = s.history_entry("run-a").unwrap().meta.clone().unwrap();
+    assert!(
+        !entry_meta.pinned,
+        "a stale read-back does not undo the last pin"
+    );
+    assert_eq!(entry_meta.verdict, "passed", "{entry_meta:?}");
+    // With nothing else pending, the read-back is what the entry shows.
+    let effects = s.apply(pin, Instant::now());
+    let Some(Effect::UpdateRunMeta { meta, .. }) = effects.first() else {
+        panic!("{effects:?}")
+    };
+    let meta = RunMeta::clone(meta);
+    assert!(ev(&mut s, answer(&meta)).is_empty());
+    let entry_meta = s.history_entry("run-a").unwrap().meta.clone().unwrap();
+    assert!(entry_meta.pinned);
+    assert_eq!(entry_meta.verdict, "read back");
+}
+
+#[test]
+fn an_active_merges_sources_cannot_be_deleted() {
+    let (_directory, mut s) = merge_session(Config {
+        robot: "/x/bin/robot".into(),
+        ..Config::default()
+    });
+    cmd(
+        &mut s,
+        Command::MergeRuns {
+            ids: vec!["run-c".into(), "run-a".into()],
+        },
+    );
+    cmd(&mut s, Command::ConfirmRun);
+    assert!(s.viewing_active());
+    let ask = Command::DeleteRuns {
+        ids: vec!["run-a".into(), "run-c".into(), "run-b".into()],
+    };
+    assert!(cmd(&mut s, ask).is_empty());
+    assert_eq!(s.pending_delete(), Some(&["run-b".to_owned()][..]));
+    assert_eq!(
+        cmd(&mut s, Command::ConfirmDelete),
+        ["DeleteRuns(run-b, prune=false)"]
+    );
+    // Once the merge finished, its sources are ordinary runs again.
+    finish(&mut s, 0, run_results(&[Status::Pass]));
+    cmd(
+        &mut s,
+        Command::DeleteRuns {
+            ids: vec!["run-a".into()],
+        },
+    );
+    assert_eq!(s.pending_delete(), Some(&["run-a".to_owned()][..]));
+}
+
+#[test]
+fn a_pending_delete_emptied_by_another_delete_is_dismissed() {
+    let (_directory, mut s) = restored();
+    let scanned = vec![entry("run-c", 3), entry("run-b", 2), entry("run-a", 1)];
+    ev(&mut s, CoreEvent::HistoryScanned(Ok(scanned)));
+    let deleted = |ids: &[&str]| CoreEvent::RunsDeleted {
+        ids: ids.iter().map(|id| (*id).into()).collect(),
+        errors: vec![],
+        prune: true,
+    };
+    cmd(
+        &mut s,
+        Command::DeleteRuns {
+            ids: vec!["run-a".into(), "run-b".into()],
+        },
+    );
+    ev(&mut s, deleted(&["run-a"]));
+    assert_eq!(s.pending_delete(), Some(&["run-b".to_owned()][..]));
+    ev(&mut s, deleted(&["run-b"]));
+    assert_eq!(s.pending_delete(), None, "no \"Delete 0 runs?\"");
+    assert!(cmd(&mut s, Command::ConfirmDelete).is_empty());
+}
+
 // ---- engine jobs ----
 
 const OUTPUT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1432,4 +1670,83 @@ async fn history_round_trips_through_session_and_engine() {
     assert_eq!(s.status_of(0), Some(Status::Fail));
     assert_eq!(s.viewed_verdict(), Verdict::Failed);
     assert_eq!(engine.shutdown().await, Default::default());
+}
+
+#[tokio::test]
+async fn retention_and_deletion_never_touch_directories_robotrun_did_not_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let results = temp.path().join("results");
+    // The user's own `robot -d results/nightly` output, one with a sidecar
+    // copied in, and one robotrun run.
+    let nightly = results.join("nightly");
+    let named = results.join("run-nightly");
+    let run = results.join("run-20261206-120000-0001");
+    for dir in [&nightly, &named, &run] {
+        write_run(dir, Some(&RunMeta::default()), true);
+        fs::write(dir.join("log.html"), "precious").unwrap();
+    }
+    let entries = scan(&results).unwrap();
+    let ids: Vec<_> = entries.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["run-20261206-120000-0001"]);
+    assert_eq!(prune_candidates(&entries, 1), ["run-20261206-120000-0001"]);
+    // Even when asked to, the engine deletes only run directories.
+    let (engine, mut events) = Engine::spawn();
+    for prune in [true, false] {
+        engine.execute(Effect::DeleteRuns {
+            runs: vec![
+                ("nightly".into(), nightly.clone()),
+                ("run-nightly".into(), named.clone()),
+            ],
+            prune,
+        });
+        let CoreEvent::RunsDeleted { ids, errors, .. } = next(&mut events).await else {
+            panic!("expected deletions")
+        };
+        assert!(ids.is_empty());
+        assert_eq!(errors.len(), 2, "{errors:?}");
+    }
+    assert!(nightly.join("log.html").exists() && named.join("log.html").exists());
+    engine.execute(Effect::DeleteRuns {
+        runs: vec![("run-20261206-120000-0001".into(), run.clone())],
+        prune: true,
+    });
+    let CoreEvent::RunsDeleted { ids, .. } = next(&mut events).await else {
+        panic!("expected deletions")
+    };
+    assert_eq!(ids, ["run-20261206-120000-0001"]);
+    assert!(!run.exists());
+    assert_eq!(engine.shutdown().await, Default::default());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sidecar_writes_of_one_run_land_in_the_order_requested() {
+    let temp = tempfile::tempdir().unwrap();
+    let run = temp.path().join("run-20261206-120000-0001");
+    write_run(&run, None, true);
+    for trial in 0..50 {
+        let (engine, mut events) = Engine::spawn();
+        // Pressing `p` four times quickly; the last one decides.
+        let last = trial % 2 == 0;
+        for pinned in [!last, last, !last, last] {
+            engine.execute(Effect::UpdateRunMeta {
+                dir: run.clone(),
+                meta: Box::new(RunMeta {
+                    format: 1,
+                    pinned,
+                    ..RunMeta::default()
+                }),
+            });
+        }
+        for _ in 0..4 {
+            let CoreEvent::RunMetaUpdated { result: Ok(_), .. } = next(&mut events).await else {
+                panic!("expected an update")
+            };
+        }
+        assert_eq!(engine.shutdown().await, Default::default());
+        assert_eq!(
+            read_meta(&run).unwrap().unwrap().pinned,
+            last,
+            "trial {trial}"
+        );
+    }
 }

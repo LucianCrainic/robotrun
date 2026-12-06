@@ -221,6 +221,9 @@ pub struct Session {
     unrecorded: HashSet<String>,
     /// Run ids awaiting `ConfirmDelete`.
     pending_delete: Option<Vec<String>>,
+    /// Per run id: `UpdateRunMeta` effects not answered yet, and the pin the
+    /// last one wrote (read-backs older than it are ignored).
+    meta_updates: HashMap<String, (usize, bool)>,
     // Environments (`environments.rs`)
     environments: Vec<Environment>,
     environment: ActiveEnvironment,
@@ -275,6 +278,7 @@ impl Session {
             run_label: String::new(),
             unrecorded: HashSet::new(),
             pending_delete: None,
+            meta_updates: HashMap::new(),
             environments: vec![],
             environment,
             environment_warning: None,

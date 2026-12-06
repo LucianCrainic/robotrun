@@ -1223,6 +1223,9 @@ pub fn notice_text(notice: &Notice) -> String {
         Notice::EnvironmentsRefreshed { found } => {
             format!("Found {found} environment{}", plural(*found))
         }
+        Notice::EnvironmentDefaultNotFound { default } => {
+            format!("environments.default \"{default}\" matches no environment; it is ignored")
+        }
         Notice::ResultsReset => "Results cleared · nothing was deleted · H history".into(),
         Notice::MergeNeedsTwoRuns => "Mark at least two readable runs to merge".into(),
         Notice::RunUnavailable { id, reason } => format!("Run {id} is unavailable: {reason}"),

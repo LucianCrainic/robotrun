@@ -439,16 +439,56 @@ fn is_assignment(text: &str) -> bool {
 /// The end of the variable starting at `bytes[start]` (a `$@&%` followed by `{`),
 /// including item access, or `None` when it is not closed within `bytes`.
 fn variable_end(bytes: &[u8], start: usize) -> Option<usize> {
-    let mut i = closing(bytes, start + 2, b'{', b'}')?;
+    variable_end_by(bytes, start, |open, at| {
+        closing(bytes, at + 1, open, pair(open))
+    })
+}
+
+/// `variable_end` with `close(open, at)`: the index after the bracket that
+/// balances the `open` bracket at `at`.
+fn variable_end_by(
+    bytes: &[u8],
+    start: usize,
+    close: impl Fn(u8, usize) -> Option<usize>,
+) -> Option<usize> {
+    let mut i = close(b'{', start + 1)?;
     if bytes[start] != b'%' {
         while bytes.get(i) == Some(&b'[') {
-            match closing(bytes, i + 1, b'[', b']') {
+            match close(b'[', i) {
                 Some(end) => i = end,
                 None => break,
             }
         }
     }
     Some(i)
+}
+
+fn pair(open: u8) -> u8 {
+    if open == b'{' { b'}' } else { b']' }
+}
+
+/// Every `closing` answer of `bytes[from..]` at once, in one pass: for an
+/// `open` bracket at `at`, `ends[at - from]` is `closing(bytes, at + 1, open,
+/// close)`. Escapes are skipped the way `closing` and `scan` skip them, so
+/// `scan`'s brackets are the ones seen here.
+fn closings(bytes: &[u8], from: usize, open: u8, close: u8) -> Vec<Option<usize>> {
+    let mut ends = vec![None; bytes.len().saturating_sub(from)];
+    let mut opened = vec![];
+    let mut i = from;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 1,
+            byte if byte == open => opened.push(i),
+            byte if byte == close => {
+                if let Some(at) = opened.pop() {
+                    ends[at - from] = Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    ends
 }
 
 /// The index after the `close` that balances an already open `open`, from `i` on.
@@ -480,13 +520,28 @@ fn scan(out: &mut Vec<Token>, line: &str, range: Range<usize>, kind: TokenKind) 
         return push(out, range, kind);
     }
     let bytes = &line.as_bytes()[..range.end];
+    // Brackets are matched once for the whole cell: searching for each
+    // variable's closing bracket separately is quadratic on a line of
+    // unclosed `${`.
+    let (curly, square) = if bytes[range.start..].contains(&b'{') {
+        (
+            closings(bytes, range.start, b'{', b'}'),
+            closings(bytes, range.start, b'[', b']'),
+        )
+    } else {
+        (vec![], vec![])
+    };
+    let close = |open: u8, at: usize| {
+        let ends = if open == b'{' { &curly } else { &square };
+        ends.get(at - range.start).copied().flatten()
+    };
     let mut plain = range.start;
     let mut i = range.start;
     while i < range.end {
         match bytes[i] {
             b'\\' => i += 2,
             b'$' | b'@' | b'&' | b'%' if bytes.get(i + 1) == Some(&b'{') => {
-                match variable_end(bytes, i) {
+                match variable_end_by(bytes, i, close) {
                     Some(end) => {
                         push(out, plain..i, kind);
                         push(out, i..end, TokenKind::Variable);
@@ -500,4 +555,54 @@ fn scan(out: &mut Vec<Token>, line: &str, range: Range<usize>, kind: TokenKind) 
         }
     }
     push(out, plain..range.end, kind);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bracket_tables_agree_with_closing_searches() {
+        // Every cell of up to six bytes of brackets, escapes and sigils: the
+        // one-pass table gives what `closing` finds from each bracket.
+        let alphabet = b"${}[]\\x";
+        let mut cells = vec![vec![]];
+        for _ in 0..6 {
+            let longer: Vec<Vec<u8>> = (cells.iter())
+                .filter(|cell| cell.len() == cells.last().unwrap().len())
+                .flat_map(|cell| {
+                    alphabet.iter().map(move |&byte| {
+                        let mut next = cell.clone();
+                        next.push(byte);
+                        next
+                    })
+                })
+                .collect();
+            cells.extend(longer);
+        }
+        for cell in &cells {
+            for from in 0..cell.len() {
+                for (open, close) in [(b'{', b'}'), (b'[', b']')] {
+                    let table = closings(cell, from, open, close);
+                    // Only brackets `scan` would reach unescaped are compared.
+                    let mut at = from;
+                    while at < cell.len() {
+                        if cell[at] == b'\\' {
+                            at += 2;
+                            continue;
+                        }
+                        if cell[at] == open {
+                            assert_eq!(
+                                table[at - from],
+                                closing(cell, at + 1, open, close),
+                                "{:?} from {from} at {at}",
+                                String::from_utf8_lossy(cell)
+                            );
+                        }
+                        at += 1;
+                    }
+                }
+            }
+        }
+    }
 }

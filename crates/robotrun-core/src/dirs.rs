@@ -16,14 +16,26 @@ pub struct Dirs {
 
 impl Dirs {
     /// Read `HOME` (`USERPROFILE` first on Windows), `XDG_CONFIG_HOME` and
-    /// `XDG_STATE_HOME`. Empty or relative XDG values are ignored, as the XDG
-    /// specification asks. Without a home directory paths are relative to the
-    /// current directory.
+    /// `XDG_STATE_HOME`. Empty or relative values are ignored, as the XDG
+    /// specification asks. Without an absolute `HOME` the account's home
+    /// directory is used (Unix: the password database). When no absolute home
+    /// is known, `home` is empty and so are the directories derived from it:
+    /// nothing is ever looked up relative to the current directory (see
+    /// `known`).
     pub fn from_env() -> Self {
-        Self::from_lookup(|name| std::env::var_os(name))
+        Self::from_lookup(|name| std::env::var_os(name), account_home)
     }
 
-    fn from_lookup(var: impl Fn(&str) -> Option<OsString>) -> Self {
+    /// Whether `path` (one of `config_file`, `projects_dir`) is usable: an
+    /// absolute path, not one derived from an unknown home.
+    pub fn known(path: &Path) -> bool {
+        path.is_absolute()
+    }
+
+    fn from_lookup(
+        var: impl Fn(&str) -> Option<OsString>,
+        account_home: impl FnOnce() -> Option<PathBuf>,
+    ) -> Self {
         let set = |name: &str| var(name).filter(|value| !value.is_empty());
         let home_vars: &[&str] = if cfg!(windows) {
             &["USERPROFILE", "HOME"]
@@ -34,12 +46,17 @@ impl Dirs {
             .iter()
             .find_map(|name| set(name))
             .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| account_home().filter(|path| path.is_absolute()))
             .unwrap_or_default();
         let xdg = |name: &str, fallback: &[&str]| {
             set(name)
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute())
                 .unwrap_or_else(|| {
+                    if home.as_os_str().is_empty() {
+                        return PathBuf::new();
+                    }
                     fallback
                         .iter()
                         .fold(home.clone(), |path, part| path.join(part))
@@ -63,6 +80,44 @@ impl Dirs {
     }
 }
 
+/// The current user's home directory from the password database.
+#[cfg(unix)]
+fn account_home() -> Option<PathBuf> {
+    use std::{ffi::CStr, os::unix::ffi::OsStrExt};
+    let mut buffer = vec![0 as libc::c_char; 4096];
+    loop {
+        // SAFETY: `getpwuid_r` writes only `passwd`, `buffer` (of the length
+        // given) and `result`; the strings it returns point into `buffer`.
+        let mut passwd: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut result = std::ptr::null_mut();
+        let code = unsafe {
+            libc::getpwuid_r(
+                libc::getuid(),
+                &mut passwd,
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &mut result,
+            )
+        };
+        if code == libc::ERANGE && buffer.len() < 1 << 20 {
+            buffer.resize(buffer.len() * 2, 0);
+            continue;
+        }
+        if code != 0 || result.is_null() || passwd.pw_dir.is_null() {
+            return None;
+        }
+        // SAFETY: `pw_dir` is a NUL-terminated string inside `buffer`.
+        let dir = unsafe { CStr::from_ptr(passwd.pw_dir) };
+        let dir = std::ffi::OsStr::from_bytes(dir.to_bytes());
+        return (!dir.is_empty()).then(|| PathBuf::from(dir));
+    }
+}
+
+#[cfg(not(unix))]
+fn account_home() -> Option<PathBuf> {
+    None
+}
+
 /// Replace a leading `~` component with `home` (`~` and `~/…`; `~user` is kept).
 pub fn expand_tilde(path: &Path, home: &Path) -> PathBuf {
     match path.strip_prefix("~") {
@@ -78,8 +133,15 @@ mod tests {
     use std::collections::HashMap;
 
     fn dirs(vars: &[(&str, &str)]) -> Dirs {
+        dirs_with(vars, None)
+    }
+
+    fn dirs_with(vars: &[(&str, &str)], account: Option<&str>) -> Dirs {
         let vars: HashMap<_, _> = vars.iter().copied().collect();
-        Dirs::from_lookup(|name| vars.get(name).map(OsString::from))
+        Dirs::from_lookup(
+            |name| vars.get(name).map(OsString::from),
+            || account.map(PathBuf::from),
+        )
     }
 
     fn home_var() -> &'static str {
@@ -137,10 +199,39 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_home_leaves_relative_paths() {
-        let dirs = dirs(&[]);
-        assert_eq!(dirs.home, PathBuf::new());
-        assert_eq!(dirs.config_home, Path::new(".config"));
+    fn a_missing_home_derives_no_relative_paths() {
+        // No absolute home at all: nothing is derived from the current
+        // directory (an untrusted checkout could hold `.config/robotrun`).
+        for vars in [&[][..], &[(home_var(), "relative/home")][..]] {
+            let dirs = dirs(vars);
+            assert_eq!(dirs.home, PathBuf::new());
+            assert_eq!(dirs.config_home, PathBuf::new());
+            assert_eq!(dirs.state_home, PathBuf::new());
+            assert!(!Dirs::known(&dirs.config_file()));
+            assert!(!Dirs::known(&dirs.projects_dir()));
+        }
+        // Without `HOME`, the account's home directory.
+        let root = if cfg!(windows) {
+            "C:\\Users\\me"
+        } else {
+            "/home/me"
+        };
+        let account = dirs_with(&[], Some(root));
+        assert_eq!(account.home, Path::new(root));
+        assert_eq!(account.config_home, Path::new(root).join(".config"));
+        assert!(Dirs::known(&account.config_file()));
+        // An absolute XDG directory still counts without a home.
+        let xdg = if cfg!(windows) { "C:\\xdg" } else { "/xdg" };
+        let partial = dirs(&[("XDG_CONFIG_HOME", xdg)]);
+        assert!(Dirs::known(&partial.config_file()));
+        assert!(!Dirs::known(&partial.projects_dir()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_account_home_comes_from_the_password_database() {
+        let home = account_home().expect("the test user has a home directory");
+        assert!(home.is_absolute(), "{}", home.display());
     }
 
     #[test]

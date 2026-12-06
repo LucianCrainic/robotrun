@@ -60,12 +60,9 @@ impl StateStore {
     /// `<projects_dir>/<sanitized-name>-<8 hex>.toml`: the hex digits are the upper
     /// 32 bits of the FNV-1a 64 hash of the canonical root's bytes.
     pub fn for_project(dirs: &Dirs, root: &Path) -> Self {
-        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-        let name = project_name(&root);
-        let hash = fnv1a64(root.as_os_str().as_encoded_bytes());
         Self::at(
             dirs.projects_dir()
-                .join(format!("{name}-{:08x}.toml", hash >> 32)),
+                .join(format!("{}.toml", project_key(root))),
         )
     }
 
@@ -150,7 +147,16 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// The sanitized directory name of `root`, or `project` when it has none.
-pub(crate) fn project_name(root: &Path) -> String {
+/// `<sanitized-name>-<8 hex>` of the project at `root`: the hex digits are the
+/// upper 32 bits of the FNV-1a 64 hash of the canonical root's bytes, so two
+/// projects with the same directory name get different keys.
+pub(crate) fn project_key(root: &Path) -> String {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let hash = fnv1a64(root.as_os_str().as_encoded_bytes());
+    format!("{}-{:08x}", project_name(&root), hash >> 32)
+}
+
+fn project_name(root: &Path) -> String {
     root.file_name()
         .map(|name| sanitize(&name.to_string_lossy()))
         .filter(|name| !name.is_empty())
