@@ -285,3 +285,36 @@ New tests:
 - `tree::tests::root_row_is_the_depth_zero_row_at_or_above_the_clamped_row`
 - `tree::tests::row_and_row_of_address_visible_rows_only`
 - `tree::tests::rows_follow_the_matching_tests`
+
+## Gate 4 — 253 tests (236 at Gate 3 + 17 new), 0 skipped
+
+The TUI runs on `Session` and `Engine`. Every Gate 3 test exists under its unchanged name
+(`--list` compared before and after); none was removed. The 32 `app::tests::*` tests moved
+to crates/robotrun-cli/src/app/tests.rs and now drive the session through keys, commands
+and engine events, reading product state through `app.session`; assertions keep their
+meaning. One assertion changed by design: a confirmed run is active at once (ADR 0001 §3),
+not after the launch. The `ui::*` render tests keep their assertions; only their setup
+reaches state through commands and events. In `narrow_console_wraps_right_aligned_markers_and_keeps_counts_pending`
+the session clears earlier results when a run starts, so the stale results the old setup
+injected under an active run cannot exist. PTY tests: 10/10 consecutive passes.
+Real-engine tests ran with Robot Framework 7 (`ROBOTRUN_TEST_PYTHON` set).
+
+New tests:
+
+- `app::tests::apply_returns_only_engine_work_and_exit`
+- `app::tests::dialog_scroll_moves_in_a_review_and_resets_when_one_opens`
+- `app::tests::expansion_keys_reset_the_inspector_even_when_nothing_is_rebuilt`
+- `app::tests::help_scrolls_and_closes_and_tree_paging_clamps`
+- `app::tests::notice_text_words_every_notice_like_the_pre_core_tui`
+- `app::tests::pane_keys_scroll_the_focused_pane`
+- `app::tests::rebuilds_keep_the_focused_row_and_reset_the_inspector`
+- `app::tests::release_events_are_ignored`
+- `app::tests::run_effects_reset_per_run_view_state_and_show_the_output`
+- `app::tests::search_field_edits_the_applied_filter_without_a_draft`
+- `cancelling_a_running_test_stops_robot_and_reports_it` (crates/robotrun-cli/tests/end_to_end.rs)
+- `filter_select_review_run_and_rerun_failures_through_the_keymap` (crates/robotrun-cli/tests/end_to_end.rs)
+- `quitting_with_ctrl_c_during_a_run_reaps_the_engine` (crates/robotrun-cli/tests/terminal.rs)
+- `ui::keymap_tests::every_key_in_each_shortcut_bar_has_a_case_in_that_context`
+- `ui::keymap_tests::every_key_in_the_help_screen_has_a_case`
+- `ui::keymap_tests::every_shortcut_sends_its_commands_and_changes_only_its_view_state`
+- `ui::render_tests::every_view_pane_overlay_and_dialog_renders_its_key_text_at_every_size`

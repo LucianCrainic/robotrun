@@ -1,7 +1,8 @@
 //! Reproducible benchmarks: warm filesystem, fresh parser caches, isolated CLI processes.
 use anyhow::Result;
 use ratatui::{Terminal, backend::TestBackend};
-use robotrun::{app::App, config::Config, discovery::DiscoveryCache, filter::Filter};
+use robotrun::app::App;
+use robotrun_core::{config::Config, discovery::DiscoveryCache, filter::Filter, session::Session};
 use std::{
     fs,
     path::PathBuf,
@@ -55,7 +56,7 @@ fn main() -> Result<()> {
         }
         let filtering = start.elapsed().as_secs_f64() * 1_000_000.0 / 200.0;
         let start = Instant::now();
-        let mut app = App::new(project, Config::default(), true);
+        let mut app = App::new(Session::new(project, Config::default(), true));
         let mut terminal = Terminal::new(TestBackend::new(120, 40))?;
         terminal.draw(|frame| robotrun::ui::render(frame, &mut app))?;
         let first_frame = start.elapsed().as_secs_f64() * 1000.0;

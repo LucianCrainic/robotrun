@@ -1,5 +1,5 @@
 pub mod app;
 pub mod cli;
+#[cfg(test)]
+mod testing;
 pub mod ui;
-// Transitional (ADR 0001 §5): keeps `crate::config` etc. resolving until Phase 4.
-pub use robotrun_core::{config, discovery, execution, filter, model};

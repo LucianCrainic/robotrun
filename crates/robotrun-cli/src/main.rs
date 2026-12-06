@@ -1,7 +1,7 @@
 use anyhow::Result;
 use clap::Parser;
-use robotrun::{cli::Cli, config::Config, filter::Filter};
-use robotrun_core::startup;
+use robotrun::cli::Cli;
+use robotrun_core::{config::Config, filter::Filter, startup};
 
 #[tokio::main]
 async fn main() -> Result<()> {

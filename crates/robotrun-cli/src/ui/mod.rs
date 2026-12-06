@@ -3,33 +3,34 @@ mod execution;
 mod explorer;
 mod filters;
 mod help;
+#[cfg(test)]
+mod keymap_tests;
+#[cfg(test)]
+mod render_tests;
 mod theme;
 
-use crate::{
-    app::{Action, App, Dialog, Field, Pane, View, plural},
-    config::Config,
-    discovery::DiscoveryCache,
-    execution::{
-        Scope,
-        runner::{self, RunEvent, RunHandle},
-    },
-    model::Project,
-};
+use crate::app::{App, FLASH, Pane, View, field_value, plural};
 use anyhow::{Context, Result};
 use crossterm::event::{Event, EventStream};
 use futures_util::StreamExt;
 use ratatui::{
-    Frame,
+    DefaultTerminal, Frame,
     layout::{Constraint, Layout, Rect},
     style::{Color, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
-use std::{
-    future::pending,
-    sync::{Arc, Mutex},
-    time::Duration,
+use robotrun_core::{
+    config::Config,
+    engine::Engine,
+    execution::Scope,
+    filter::Filter,
+    model::Project,
+    protocol::{CoreEvent, Effect, FilterField},
+    session::{Review, Session},
 };
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::Receiver;
 
 struct TerminalGuard;
 impl Drop for TerminalGuard {
@@ -39,213 +40,102 @@ impl Drop for TerminalGuard {
 }
 
 pub async fn run(project: Project, config: Config, respect_gitignore: bool) -> Result<()> {
-    run_with_filter(
-        project,
-        config,
-        respect_gitignore,
-        crate::filter::Filter::default(),
-    )
-    .await
+    run_with_filter(project, config, respect_gitignore, Filter::default()).await
 }
 
 pub async fn run_with_filter(
     project: Project,
     config: Config,
     respect_gitignore: bool,
-    filter: crate::filter::Filter,
+    filter: Filter,
 ) -> Result<()> {
     theme::set_accent(config.accent);
     let mut terminal = ratatui::try_init().context("initializing the terminal")?;
     let _guard = TerminalGuard;
-    let mut app = App::new(project, config, respect_gitignore);
-    app.filter = filter;
-    app.refresh_filter();
-    let mut events = EventStream::new();
-    let mut runner: Option<RunHandle> = None;
-    let (launch_sender, mut launch_receiver) = tokio::sync::mpsc::channel::<Result<RunHandle>>(1);
-    let mut launching = false;
-    let mut launch_task: Option<tokio::task::JoinHandle<()>> = None;
-    let cache = Arc::new(Mutex::new(DiscoveryCache::default()));
-    let (refresh_sender, mut refresh_receiver) = tokio::sync::mpsc::channel::<Result<Project>>(1);
+    let mut app = App::new(Session::with_filter(
+        project,
+        config,
+        respect_gitignore,
+        filter,
+    ));
+    let (engine, mut events) = Engine::spawn();
+    let result = event_loop(&mut terminal, &mut app, &engine, &mut events).await;
+    // Reap the process before the Tokio runtime and terminal ownership are released.
+    engine.shutdown().await;
+    result
+}
+
+/// Terminal input, engine events and the animation clock, until the session exits.
+async fn event_loop(
+    terminal: &mut DefaultTerminal,
+    app: &mut App,
+    engine: &Engine,
+    events: &mut Receiver<CoreEvent>,
+) -> Result<()> {
+    let mut input = EventStream::new();
     let mut clock = tokio::time::interval(Duration::from_millis(80));
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut dirty = true;
-    let result: Result<()> = async {
     loop {
         if dirty {
             terminal
-                .draw(|frame| render(frame, &mut app))
+                .draw(|frame| render(frame, app))
                 .context("drawing the terminal")?;
             dirty = false;
         }
-        enum Update {
-            Terminal(Option<std::io::Result<Event>>),
-            Run(Option<RunEvent>),
-            Refresh(Option<Result<Project>>),
-            Started(Option<Result<RunHandle>>),
-            Tick,
-        }
-        let update = tokio::select! {
-            event = events.next() => Update::Terminal(event),
-            event = async { match runner.as_mut() { Some(handle) => handle.events.recv().await, None => pending().await } } => Update::Run(event),
-            project = refresh_receiver.recv(), if app.refreshing => Update::Refresh(project),
-            result = launch_receiver.recv(), if launching => Update::Started(result),
-            _ = clock.tick(), if app.animating() => Update::Tick,
-        };
-        let action = match update {
-            Update::Terminal(Some(Ok(Event::Key(key)))) => {
-                dirty = true;
-                app.key(key)
-            }
-            Update::Terminal(Some(Ok(Event::Resize(_, _)))) => {
-                dirty = true;
-                Action::None
-            }
-            Update::Terminal(Some(Ok(_))) => Action::None,
-            Update::Terminal(Some(Err(err))) => return Err(err).context("reading terminal input"),
-            Update::Terminal(None) => {
-                if let Some(handle) = runner.as_mut() {
-                    let _ = handle.request_cancel();
+        let effects = tokio::select! {
+            event = input.next() => match event {
+                Some(Ok(Event::Key(key))) => {
+                    dirty = true;
+                    app.key(key, Instant::now())
                 }
-                return Ok(());
-            }
-            Update::Run(Some(RunEvent::Output { stderr, line })) => {
-                app.append_output(stderr, line);
-                dirty = true;
-                Action::None
-            }
-            Update::Run(Some(RunEvent::Finished {
-                code,
-                cancelled,
-                elapsed,
-                results,
-            })) => {
-                app.finish(code, cancelled, elapsed, results);
-                runner = None;
-                dirty = true;
-                if app.quit_after_cancel {
-                    return Ok(());
+                Some(Ok(Event::Resize(_, _))) => {
+                    dirty = true;
+                    vec![]
                 }
-                Action::None
-            }
-            Update::Run(None) => {
-                runner = None;
-                app.active = false;
-                app.notice = "Execution task ended unexpectedly".into();
+                Some(Ok(_)) => vec![],
+                Some(Err(err)) => return Err(err).context("reading terminal input"),
+                // Unreachable with crossterm 0.29 (ADR 0001 §9a); shutdown cancels the run.
+                None => return Ok(()),
+            },
+            Some(event) = events.recv() => {
                 dirty = true;
-                Action::None
+                app.handle(event, Instant::now())
             }
-            Update::Refresh(Some(Ok(project))) => {
-                app.replace_project(project);
-                dirty = true;
-                Action::None
-            }
-            Update::Refresh(Some(Err(err))) => {
-                app.refreshing = false;
-                app.notice = format!("Refresh failed: {err:#}");
-                dirty = true;
-                Action::None
-            }
-            Update::Refresh(None) => {
-                app.refreshing = false;
-                Action::None
-            }
-            Update::Started(result) => {
-                launching = false;
-                launch_task.take();
-                match result {
-                    Some(Ok(handle)) => { runner = Some(handle); }
-                    Some(Err(error)) => {
-                        app.active = false;
-                        if matches!(app.dialog, Some(Dialog::Cancel { .. })) { app.dialog = None; }
-                        app.result_error = Some(format!("{error:#}"));
-                        app.notice = format!("Cannot start execution: {error:#}");
-                        if app.quit_after_cancel {
-                            return Ok(());
-                        }
-                    }
-                    None => {
-                        app.active = false;
-                        app.notice = "Execution startup task ended unexpectedly".into();
-                    }
-                }
-                dirty = true;
-                Action::None
-            }
-            Update::Tick => {
+            _ = clock.tick(), if app.animating() => {
                 app.tick();
                 dirty = true;
-                Action::None
+                vec![]
             }
         };
-        match action {
-            Action::None => {}
-            Action::Quit => break,
-            Action::Start(plan) => {
-                let plan = *plan;
-                app.start_state(plan.clone());
-                app.notice = "Checking Robot Framework environment…".into();
-                launching = true;
-                let sender = launch_sender.clone();
-                launch_task = Some(tokio::spawn(async move {
-                    let result = runner::start(plan).await;
-                    let _ = sender.send(result).await;
-                }));
-            }
-            Action::Cancel => {
-                if launching {
-                    if let Some(task) = launch_task.take() { task.abort(); let _ = task.await; }
-                    launching = false;
-                    if let Ok(Ok(handle)) = launch_receiver.try_recv() { runner = Some(handle); }
-                    if runner.is_none() {
-                        app.active = false;
-                        app.cancelled = true;
-                        app.elapsed = app.started.map(|s| s.elapsed()).unwrap_or_default();
-                        app.notice = "Execution startup cancelled".into();
-                        if app.quit_after_cancel { break; }
-                    }
-                }
-                if let Some(handle) = runner.as_mut() && let Err(err) = handle.request_cancel() {
-                        app.notice = format!("Cancellation failed: {err:#}");
-                        app.quit_after_cancel = false;
-                }
-            }
-            Action::Refresh => {
-                let root = app.project.root.clone();
-                let respect = app.respect_gitignore;
-                let cache = cache.clone();
-                let sender = refresh_sender.clone();
-                tokio::task::spawn_blocking(move || {
-                    let result = cache
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("discovery cache lock poisoned"))
-                        .and_then(|mut cache| cache.discover(&root, respect));
-                    let _ = sender.blocking_send(result);
-                });
+        let mut exit = false;
+        for effect in effects {
+            if effect.is_engine() {
+                engine.execute(effect);
+            } else if matches!(effect, Effect::Exit) {
+                exit = true;
             }
         }
+        if exit {
+            return Ok(());
+        }
     }
-    Ok(())
-    }.await;
-    // Reap the process before the Tokio runtime and terminal ownership are released.
-    if launching
-        && let Ok(Some(Ok(handle))) =
-            tokio::time::timeout(Duration::from_secs(10), launch_receiver.recv()).await
-    {
-        runner = Some(handle);
+}
+
+/// The modal the session is waiting on: a stop prompt wins over a review.
+enum Dialog<'a> {
+    Cancel { quit: bool },
+    Confirm(&'a Review),
+}
+fn pending(app: &App) -> Option<Dialog<'_>> {
+    if let Some(prompt) = app.session.cancel_prompt() {
+        return Some(Dialog::Cancel { quit: prompt.quit });
     }
-    if let Some(mut handle) = runner {
-        let _ = handle.request_cancel();
-        let _ = tokio::time::timeout(Duration::from_secs(6), async {
-            while let Some(event) = handle.events.recv().await {
-                if matches!(event, RunEvent::Finished { .. }) {
-                    break;
-                }
-            }
-        })
-        .await;
-    }
-    result
+    app.session.review().map(Dialog::Confirm)
+}
+/// Time spent by the active run, else the last run's duration.
+fn elapsed(app: &App) -> Duration {
+    app.session.elapsed(Instant::now())
 }
 
 pub fn render(frame: &mut Frame<'_>, app: &mut App) {
@@ -253,7 +143,7 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App) {
     frame.render_widget(Block::default().style(theme::text()), area);
     if area.width < 38 || area.height < 12 {
         frame.render_widget(Paragraph::new("ROBOTRUN\n\nEnlarge the terminal to at least 38 × 12.\nTab switches explorer/detail; q quits.").style(theme::text()).wrap(Wrap { trim: false }), area);
-        if app.dialog.is_some() {
+        if pending(app).is_some() {
             dialog(frame, app, area);
         }
         return;
@@ -281,7 +171,7 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App) {
         dim_background(frame, workspace);
         overlay(frame, app, area);
     }
-    if app.dialog.is_some() {
+    if pending(app).is_some() {
         if app.view == View::Explorer {
             dim_background(frame, workspace);
         }
@@ -301,9 +191,10 @@ fn split_line(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: u16) -
 }
 
 fn header(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let icons = theme::icons(app.config.icons);
-    let project = app
-        .project
+    let session = &app.session;
+    let icons = theme::icons(session.config().icons);
+    let project = session
+        .project()
         .root
         .file_name()
         .unwrap_or_default()
@@ -316,28 +207,25 @@ fn header(frame: &mut Frame<'_>, app: &App, area: Rect) {
         Span::styled(
             format!(
                 "{} tests · {} suites  ",
-                app.project.tests.len(),
-                app.project.suites.len()
+                session.project().tests.len(),
+                session.project().suites.len()
             ),
             theme::muted(),
         ),
     ];
-    if app.refreshing {
+    if session.refreshing() {
         left.push(Span::styled("↻ scanning", theme::fg(theme::YELLOW)));
     }
-    if !app.project.warnings.is_empty() && area.width >= 60 {
+    let warnings = session.project().warnings.len();
+    if warnings > 0 && area.width >= 60 {
         left.push(Span::styled(
-            format!(
-                " ⚠ {} note{}",
-                app.project.warnings.len(),
-                plural(app.project.warnings.len())
-            ),
+            format!(" ⚠ {warnings} note{}", plural(warnings)),
             theme::fg(theme::YELLOW),
         ));
     }
     // The header is the run's one status line, visible from every card and
     // tab; panes below show only what it cannot (progress, exit, details).
-    let (pass, fail, skip, planned) = app.progress();
+    let (pass, fail, skip, planned) = session.progress();
     let mut right = vec![];
     if execution::has_run(app) {
         let show_counts = area.width >= 50;
@@ -347,15 +235,15 @@ fn header(frame: &mut Frame<'_>, app: &App, area: Rect) {
         }
         if area.width >= 70 {
             right.push(Span::styled(
-                format!("{:.1}s ", app.elapsed_now().as_secs_f64()),
+                format!("{:.1}s ", elapsed(app).as_secs_f64()),
                 theme::muted(),
             ));
         }
-        if app.active {
+        if session.run().active() {
             right.push(Span::styled(
                 format!(
                     " {} running {}/{planned} ",
-                    theme::spinner(app.elapsed_now()),
+                    theme::spinner(elapsed(app)),
                     pass + fail + skip
                 ),
                 theme::accent(),
@@ -367,7 +255,7 @@ fn header(frame: &mut Frame<'_>, app: &App, area: Rect) {
             let derivable = matches!(label, "PASSED" | "FAILED") && show_counts;
             let fresh = app
                 .finished_at
-                .map(|at| at.elapsed() < crate::app::FLASH)
+                .map(|at| at.elapsed() < FLASH)
                 .unwrap_or(false);
             if !derivable {
                 right.push(if fresh {
@@ -394,8 +282,9 @@ fn scope_label(scope: Scope) -> &'static str {
 
 /// Selection, run scope and active filters: what `r` would run right now.
 fn status_line(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let icons = theme::icons(app.config.icons);
-    if let Some(error) = &app.filter_error {
+    let session = &app.session;
+    let icons = theme::icons(session.config().icons);
+    if let Some(error) = session.filter_error() {
         frame.render_widget(
             Paragraph::new(Line::styled(
                 format!(" Invalid filter: {error} · showing previous valid matches"),
@@ -410,22 +299,23 @@ fn status_line(frame: &mut Frame<'_>, app: &App, area: Rect) {
             format!(" {} ", icons.checked),
             theme::fg(theme::accent_color()),
         ),
-        Span::styled(app.selected.len().to_string(), theme::bold(theme::FG)),
+        Span::styled(session.selected().len().to_string(), theme::bold(theme::FG)),
         Span::styled(" selected", theme::muted()),
     ];
     if area.width >= 60 {
         left.push(Span::styled(
-            format!(" ({} matching)", app.selected_matching()),
+            format!(" ({} matching)", session.selected_matching()),
             theme::dim(),
         ));
     }
     left.push(Span::styled("  ·  run ", theme::muted()));
-    left.push(Span::styled(scope_label(app.scope), theme::subtle()));
+    left.push(Span::styled(scope_label(session.scope()), theme::subtle()));
+    let filter = session.filter();
     let filters: Vec<(&str, &str)> = [
-        ("name", app.filter.search.as_str()),
-        ("suite", app.filter.suite.as_str()),
-        ("dir", app.filter.directory.as_str()),
-        ("tags", app.filter.expression.as_str()),
+        ("name", filter.search.as_str()),
+        ("suite", filter.suite.as_str()),
+        ("dir", filter.directory.as_str()),
+        ("tags", filter.expression.as_str()),
     ]
     .into_iter()
     .filter(|(_, value)| !value.is_empty())
@@ -453,16 +343,16 @@ fn status_line(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
 /// The mode pill names the context; its keys follow, then global keys.
 fn shortcuts(app: &App) -> (&'static str, Color, Vec<(&'static str, &'static str)>) {
-    if let Some(dialog) = &app.dialog {
+    if let Some(dialog) = pending(app) {
         return match dialog {
             Dialog::Cancel { .. } => (
                 "STOP?",
                 theme::RED,
                 vec![("⏎/y", "stop run"), ("Esc/n", "keep running")],
             ),
-            Dialog::Confirm => {
+            Dialog::Confirm(review) => {
                 let mut keys = vec![("⏎", "run"), ("Esc", "cancel")];
-                if app.target.is_none() {
+                if review.target.is_none() {
                     keys.push(("←/→", "scope"));
                 }
                 keys.push(("↑/↓", "scroll"));
@@ -521,7 +411,7 @@ fn shortcuts(app: &App) -> (&'static str, Color, Vec<(&'static str, &'static str
             ],
             Pane::Execution => {
                 let mut keys = vec![("↑/↓", "scroll"), ("G", "follow")];
-                keys.push(if app.active {
+                keys.push(if app.session.run().active() {
                     ("c", "cancel")
                 } else {
                     ("r", "rerun")
@@ -604,15 +494,16 @@ fn shortcut_rows(app: &App, width: usize) -> Vec<Line<'static>> {
 
 fn notice(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let line = if let Some(field) = app.input {
-        let (label, value) = match field {
-            Field::Search => ("Name", &app.filter.search),
-            Field::Suite => ("Suite", &app.filter.suite),
-            Field::Directory => ("Directory", &app.filter.directory),
-            Field::Expression => ("Expression", &app.filter.expression),
+        let label = match field {
+            FilterField::Search => "Name",
+            FilterField::Suite => "Suite",
+            FilterField::Directory => "Directory",
+            FilterField::Expression => "Expression",
         };
+        let value = field_value(app.session.filter(), field);
         Line::from(vec![
             Span::styled(format!(" {label} › "), theme::bold(theme::PURPLE)),
-            Span::styled(value.clone(), theme::text()),
+            Span::styled(value.to_owned(), theme::text()),
             Span::styled("▏", theme::fg(theme::accent_color())),
         ])
     } else {
@@ -695,9 +586,10 @@ fn button(key: &str, label: String, color: Color) -> Vec<Span<'static>> {
 }
 
 fn dialog(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let pending = pending(app);
     let width = area.width.saturating_sub(4).min(100);
-    let height = area.height.saturating_sub(2).min(match app.dialog {
-        Some(Dialog::Confirm) => 26,
+    let height = area.height.saturating_sub(2).min(match pending {
+        Some(Dialog::Confirm(_)) => 26,
         _ => 10,
     });
     let rect = Rect::new(
@@ -707,7 +599,7 @@ fn dialog(frame: &mut Frame<'_>, app: &App, area: Rect) {
         height,
     );
     frame.render_widget(Clear, rect);
-    let (title, color, lines) = match &app.dialog {
+    let (title, color, lines) = match &pending {
         Some(Dialog::Cancel { quit }) => (
             " Stop the run? ",
             theme::RED,
@@ -739,9 +631,11 @@ fn dialog(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 ),
             ],
         ),
-        Some(Dialog::Confirm) => {
+        Some(Dialog::Confirm(review)) => {
+            let scope = app.session.scope();
+            let filter = app.session.filter();
             let mut lines = vec![];
-            if let Some(target) = &app.target {
+            if let Some(target) = &review.target {
                 lines.push(Line::from(vec![
                     Span::styled(format!("{:<11}", "Run"), theme::muted()),
                     Span::styled("▶ ", theme::fg(theme::accent_color())),
@@ -749,27 +643,27 @@ fn dialog(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 ]));
             } else {
                 let mut spans = vec![Span::styled(format!("{:<11}", "Scope"), theme::muted())];
-                for scope in [
+                for option in [
                     Scope::SelectedMatching,
                     Scope::Selected,
                     Scope::Matching,
                     Scope::Project,
                 ] {
-                    spans.push(if scope == app.scope {
-                        theme::pill(scope_label(scope), theme::accent_color())
+                    spans.push(if option == scope {
+                        theme::pill(scope_label(option), theme::accent_color())
                     } else {
-                        Span::styled(format!(" {} ", scope_label(scope)), theme::muted())
+                        Span::styled(format!(" {} ", scope_label(option)), theme::muted())
                     });
                     spans.push(Span::raw(" "));
                 }
                 lines.push(Line::from(spans));
                 lines.push(Line::styled(
-                    format!("{:<11}{}  ·  ←/→ to change", "", app.scope),
+                    format!("{:<11}{}  ·  ←/→ to change", "", scope),
                     theme::dim(),
                 ));
             }
             lines.push(Line::raw(""));
-            if let Some(plan) = &app.preview {
+            if let Ok(plan) = &review.plan {
                 let suites = &plan.selected_suites;
                 lines.push(Line::from(vec![
                     Span::styled(format!("{:<11}", "Tests"), theme::muted()),
@@ -791,7 +685,7 @@ fn dialog(frame: &mut Frame<'_>, app: &App, area: Rect) {
                         plan.filter_expression.clone()
                     },
                 ));
-                if [&app.filter.search, &app.filter.suite, &app.filter.directory]
+                if [&filter.search, &filter.suite, &filter.directory]
                     .iter()
                     .any(|value| !value.is_empty())
                 {
@@ -799,7 +693,7 @@ fn dialog(frame: &mut Frame<'_>, app: &App, area: Rect) {
                         "Browsing",
                         format!(
                             "name: {}  suite: {}  directory: {}",
-                            app.filter.search, app.filter.suite, app.filter.directory
+                            filter.search, filter.suite, filter.directory
                         ),
                     ));
                 }
@@ -833,11 +727,12 @@ fn dialog(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     .concat(),
                 ));
             } else {
+                // The notice that opened the review explains why it cannot run.
                 lines.extend([
                     Line::styled(app.notice.clone(), theme::fg(theme::RED)),
                     Line::raw(""),
                     Line::styled(
-                        if app.target.is_some() {
+                        if review.target.is_some() {
                             "Esc closes this review."
                         } else {
                             "Choose a scope with ← / →, or Esc to update selection and filters."
@@ -855,7 +750,7 @@ fn dialog(frame: &mut Frame<'_>, app: &App, area: Rect) {
             .block(modal(title, color))
             .wrap(Wrap { trim: false })
             .scroll((
-                if matches!(app.dialog, Some(Dialog::Confirm)) {
+                if matches!(pending, Some(Dialog::Confirm(_))) {
                     app.dialog_scroll.min(u16::MAX as usize) as u16
                 } else {
                     0
@@ -869,12 +764,18 @@ fn dialog(frame: &mut Frame<'_>, app: &App, area: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{app_for, demo, event, set_field};
+    use crossterm::event::{KeyCode, KeyEvent};
     use ratatui::{Terminal, backend::TestBackend};
+    use robotrun_core::{
+        execution::results::{RunResults, Status, TestResult},
+        protocol::Command,
+    };
+    use std::time::{Duration, Instant};
     #[test]
     fn explorer_and_invalid_filter_explain_current_state() {
-        let mut app = App::new(Project::default(), Config::default(), true);
-        app.filter.expression = "smoke AND".into();
-        app.refresh_filter();
+        let mut app = app_for(Project::default());
+        set_field(&mut app, FilterField::Expression, "smoke AND");
         let mut terminal = Terminal::new(TestBackend::new(120, 35)).unwrap();
         terminal.draw(|frame| render(frame, &mut app)).unwrap();
         let buffer = terminal.backend().buffer();
@@ -886,12 +787,7 @@ mod tests {
     }
 
     fn demo_app() -> App {
-        let project = crate::discovery::discover(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo"),
-            true,
-        )
-        .unwrap();
-        App::new(project, Config::default(), true)
+        demo()
     }
     fn screen(app: &mut App) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(122, 35)).unwrap();
@@ -904,9 +800,8 @@ mod tests {
 
     #[test]
     fn run_counts_appear_once_and_imply_the_verdict() {
-        use crate::execution::results::{Status, TestResult};
         let mut app = demo_app();
-        app.results = [Status::Pass, Status::Fail, Status::Skip]
+        let tests = [Status::Pass, Status::Fail, Status::Skip]
             .into_iter()
             .map(|status| TestResult {
                 name: format!("{status:?} test"),
@@ -917,6 +812,17 @@ mod tests {
                 message: String::new(),
             })
             .collect();
+        let results = Ok(RunResults { tests });
+        let (code, cancelled, elapsed) = (Some(0), false, Duration::ZERO);
+        event(
+            &mut app,
+            CoreEvent::Finished {
+                code,
+                cancelled,
+                elapsed,
+                results,
+            },
+        );
         for pane in Pane::ALL {
             app.show_pane(pane);
             let rows = screen(&mut app);
@@ -942,12 +848,7 @@ mod tests {
 
     #[test]
     fn workspace_preserves_explorer_for_output_and_results() {
-        let project = crate::discovery::discover(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo"),
-            true,
-        )
-        .unwrap();
-        let mut app = App::new(project, Config::default(), true);
+        let mut app = demo();
         let mut terminal = Terminal::new(TestBackend::new(122, 35)).unwrap();
         // The mode pill names the focused pane; the body shows its content.
         for (pane, label, body) in [
@@ -969,7 +870,7 @@ mod tests {
             assert!(text.contains(label));
             assert!(text.contains(body), "{label} pane omitted {body:?}");
         }
-        app.open_filters();
+        app.key(KeyEvent::from(KeyCode::Char('f')), Instant::now());
         terminal.draw(|frame| render(frame, &mut app)).unwrap();
         let buffer = terminal.backend().buffer();
         let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
@@ -983,7 +884,7 @@ mod tests {
     }
     #[test]
     fn shortcut_keys_have_contrasting_badges_at_wide_and_narrow_widths() {
-        let mut app = App::new(Project::default(), Config::default(), true);
+        let mut app = app_for(Project::default());
         for width in [122, 70, 38] {
             let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
             terminal.draw(|frame| render(frame, &mut app)).unwrap();
@@ -1011,7 +912,7 @@ mod tests {
 
     #[test]
     fn all_panes_overlays_and_tiny_terminal_render() {
-        let mut app = App::new(Project::default(), Config::default(), true);
+        let mut app = app_for(Project::default());
         for (width, height) in [(120, 35), (70, 20), (38, 12), (15, 5)] {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             for pane in [Pane::Inspector, Pane::Execution, Pane::Results] {
@@ -1021,9 +922,10 @@ mod tests {
                     terminal.draw(|frame| render(frame, &mut app)).unwrap();
                 }
             }
-            app.dialog = Some(Dialog::Confirm);
+            app.view = View::Explorer;
+            app.apply(vec![Command::ReviewSelection], Instant::now());
             terminal.draw(|frame| render(frame, &mut app)).unwrap();
-            app.dialog = None;
+            app.apply(vec![Command::CloseReview], Instant::now());
         }
     }
 }

@@ -1,6 +1,6 @@
 //! The filter popup is a live draft. Its owner supplies the modal frame and apply/cancel behavior.
 use super::theme;
-use crate::app::{App, Field};
+use crate::app::App;
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
@@ -8,6 +8,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Paragraph, Wrap},
 };
+use robotrun_core::protocol::FilterField;
 
 pub fn render(frame: &mut Frame<'_>, app: &App, area: Rect) {
     if area.height < 12 || area.width < 36 {
@@ -18,7 +19,11 @@ pub fn render(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(5),
-            Constraint::Length(if app.filter_error.is_some() { 2 } else { 1 }),
+            Constraint::Length(if app.session.filter_error().is_some() {
+                2
+            } else {
+                1
+            }),
             Constraint::Min(1),
             Constraint::Length(4),
         ])
@@ -45,6 +50,7 @@ pub fn render(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn compact(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let session = &app.session;
     let editing = app.input.is_some();
     let footer_height = if editing { 2 } else { 1 };
     let rows =
@@ -54,20 +60,20 @@ fn compact(frame: &mut Frame<'_>, app: &App, area: Rect) {
         Line::styled(
             format!(
                 "{} matches · {} selected",
-                app.matching.len(),
-                app.selected_matching()
+                session.matching().len(),
+                session.selected_matching()
             ),
             theme::muted(),
         ),
     ];
-    if let Some(error) = &app.filter_error {
+    if let Some(error) = session.filter_error() {
         lines.push(Line::styled(
             format!("Invalid draft: {error}"),
             Style::default().fg(theme::RED),
         ));
-    } else if !app.filter.expression.is_empty() {
+    } else if !session.filter().expression.is_empty() {
         lines.push(Line::styled(
-            &app.filter.expression,
+            &session.filter().expression,
             Style::default().fg(theme::PURPLE),
         ));
     }
@@ -95,32 +101,37 @@ fn compact(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn fields(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let filter = app.session.filter();
     let mut y = area.y;
     for (field, label, value, key, placeholder) in [
         (
-            Field::Search,
+            FilterField::Search,
             "Name",
-            &app.filter.search,
+            &filter.search,
             "/",
             "Any test name",
         ),
-        (Field::Suite, "Suite", &app.filter.suite, "s", "Any suite"),
+        (FilterField::Suite, "Suite", &filter.suite, "s", "Any suite"),
         (
-            Field::Directory,
+            FilterField::Directory,
             "Directory",
-            &app.filter.directory,
+            &filter.directory,
             "d",
             "Any directory",
         ),
         (
-            Field::Expression,
+            FilterField::Expression,
             "Tags",
-            &app.filter.expression,
+            &filter.expression,
             "e",
             "Any tag; choose tags below or type an expression",
         ),
     ] {
-        let height = if field == Field::Expression { 2 } else { 1 };
+        let height = if field == FilterField::Expression {
+            2
+        } else {
+            1
+        };
         let row = Rect::new(
             area.x,
             y,
@@ -179,13 +190,14 @@ fn fields(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn counts(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let session = &app.session;
     let mut lines = vec![Line::from(vec![
         Span::styled(
-            format!("{}", app.matching.len()),
+            format!("{}", session.matching().len()),
             Style::default().fg(theme::AQUA),
         ),
         Span::styled(
-            if app.filter_error.is_some() {
+            if session.filter_error().is_some() {
                 " prior matches  ·  "
             } else {
                 " matches  ·  "
@@ -193,12 +205,12 @@ fn counts(frame: &mut Frame<'_>, app: &App, area: Rect) {
             theme::muted(),
         ),
         Span::styled(
-            format!("{}", app.selected_matching()),
+            format!("{}", session.selected_matching()),
             Style::default().fg(theme::YELLOW),
         ),
         Span::styled(" selected matches", theme::muted()),
     ])];
-    if let Some(error) = &app.filter_error {
+    if let Some(error) = session.filter_error() {
         lines.push(Line::styled(
             format!("Invalid draft: {error}"),
             Style::default().fg(theme::RED),
@@ -211,6 +223,8 @@ fn tags(frame: &mut Frame<'_>, app: &App, area: Rect) {
     if area.height == 0 {
         return;
     }
+    let project = app.session.project();
+    let matching_tests = app.session.matching();
     let header = Rect::new(area.x, area.y, area.width, 1);
     frame.render_widget(
         Paragraph::new(Line::styled("Tags · matching / total", theme::muted())),
@@ -224,10 +238,9 @@ fn tags(frame: &mut Frame<'_>, app: &App, area: Rect) {
     );
     let height = body.height as usize;
     let offset = app.tag_cursor.saturating_sub(height.saturating_sub(1));
-    let digits = app.project.tests.len().max(1).to_string().len();
+    let digits = project.tests.len().max(1).to_string().len();
     let count_width = (digits * 2 + 3).min(area.width as usize) as u16;
-    for (row, (i, (tag, tests))) in app
-        .project
+    for (row, (i, (tag, tests))) in project
         .tags
         .iter()
         .enumerate()
@@ -237,7 +250,7 @@ fn tags(frame: &mut Frame<'_>, app: &App, area: Rect) {
     {
         let matching = tests
             .iter()
-            .filter(|index| app.matching.binary_search(index).is_ok())
+            .filter(|index| matching_tests.binary_search(index).is_ok())
             .count();
         let focused = app.input.is_none() && app.tag_cursor == i;
         let row_area = Rect::new(body.x, body.y + row as u16, body.width, 1);
@@ -275,7 +288,7 @@ fn tags(frame: &mut Frame<'_>, app: &App, area: Rect) {
             columns[1],
         );
     }
-    if app.project.tags.is_empty() {
+    if project.tags.is_empty() {
         frame.render_widget(
             Paragraph::new("No static tags discovered").style(theme::muted()),
             body,
@@ -287,6 +300,7 @@ fn matches(frame: &mut Frame<'_>, app: &App, area: Rect) {
     if area.height == 0 {
         return;
     }
+    let session = &app.session;
     let header = Rect::new(area.x, area.y, area.width, 1);
     frame.render_widget(
         Paragraph::new(Line::styled("Matching tests", theme::muted())),
@@ -298,7 +312,7 @@ fn matches(frame: &mut Frame<'_>, app: &App, area: Rect) {
         area.width,
         area.height.saturating_sub(1),
     );
-    if app.matching.is_empty() {
+    if session.matching().is_empty() {
         frame.render_widget(
             Paragraph::new("No matches. A matching scope cannot run with an empty result.")
                 .style(theme::muted())
@@ -307,15 +321,15 @@ fn matches(frame: &mut Frame<'_>, app: &App, area: Rect) {
         );
         return;
     }
-    let lines: Vec<_> = app
-        .matching
+    let lines: Vec<_> = session
+        .matching()
         .iter()
         .take(body.height as usize)
         .map(|&i| {
-            let test = &app.project.tests[i];
+            let test = &session.project().tests[i];
             Line::from(vec![
                 Span::styled(
-                    if app.selected.contains(&test.id) {
+                    if session.selected().contains(&test.id) {
                         "● "
                     } else {
                         "· "
@@ -343,11 +357,8 @@ fn keycap(key: &str) -> Span<'_> {
     Span::styled(format!(" {key} "), theme::key_style())
 }
 fn hints(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let apply_style = Style::default().fg(if app.filter_error.is_some() {
-        theme::RED
-    } else {
-        theme::AQUA
-    });
+    let invalid = app.session.filter_error().is_some();
+    let apply_style = Style::default().fg(if invalid { theme::RED } else { theme::AQUA });
     let lines = if app.input.is_some() {
         vec![
             Line::styled("Type to edit; previews update as you type.", theme::muted()),
@@ -389,11 +400,7 @@ fn hints(frame: &mut Frame<'_>, app: &App, area: Rect) {
             Line::from(vec![
                 keycap("Enter"),
                 Span::styled(
-                    if app.filter_error.is_some() {
-                        " Fix draft  "
-                    } else {
-                        " Apply  "
-                    },
+                    if invalid { " Fix draft  " } else { " Apply  " },
                     apply_style,
                 ),
                 keycap("Esc"),
@@ -409,11 +416,9 @@ fn hints(frame: &mut Frame<'_>, app: &App, area: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        config::Config,
-        model::{Project, Test},
-    };
+    use crate::testing::app_for;
     use ratatui::{Terminal, backend::TestBackend};
+    use robotrun_core::model::{Project, Test};
     fn rendered(width: u16, height: u16, editing: bool) -> String {
         let mut project = Project::default();
         project.tests.push(Test {
@@ -423,9 +428,9 @@ mod tests {
             ..Test::default()
         });
         project.tags.insert("smoke".into(), vec![0]);
-        let mut app = App::new(project, Config::default(), true);
+        let mut app = app_for(project);
         if editing {
-            app.input = Some(Field::Expression);
+            app.input = Some(FilterField::Expression);
         }
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal

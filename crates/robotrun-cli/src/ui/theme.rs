@@ -1,12 +1,12 @@
 //! Palette, glyphs and small styling helpers shared by every view.
-use crate::{
-    config::{Accent, IconStyle},
-    execution::results::Status,
-};
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::BorderType,
+};
+use robotrun_core::{
+    config::{Accent, IconStyle},
+    execution::results::Status,
 };
 use std::sync::atomic::{AtomicU8, Ordering};
 
