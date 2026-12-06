@@ -43,7 +43,7 @@ working_dir = ""
 auto_detect = true
 # Extra environments, or directories of environments, to list; ~ expands.
 search_paths = []
-# Where to look, in display order; "configured" (search_paths) is implied when set.
+# Which sources to search (always listed in a fixed order); "configured" (search_paths) is implied when set.
 include = ["project", "active", "virtualenvwrapper", "pyenv", "poetry", "pipenv", "conda", "hatch"]
 # Environment name or path used when a project has no remembered choice; empty = none.
 default = ""
@@ -596,5 +596,24 @@ impl Config {
             out.push_str(&toml::to_string(&section).unwrap_or_default());
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DEFAULT_FILE;
+
+    #[test]
+    fn the_include_comment_says_the_order_is_fixed() {
+        // `environments::discover` searches the sources in one fixed order,
+        // whatever order `include` lists them in.
+        let lines: Vec<&str> = DEFAULT_FILE.lines().collect();
+        let include = lines
+            .iter()
+            .position(|line| line.starts_with("include ="))
+            .unwrap();
+        let comment = lines[include - 1];
+        assert!(comment.contains("fixed order"), "{comment}");
+        assert!(!comment.contains("display order"), "{comment}");
     }
 }
