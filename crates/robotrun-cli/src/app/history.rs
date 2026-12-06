@@ -15,7 +15,9 @@
 //!   `Delete` → `DeleteRuns{ids: marks, else the cursor's id}`,
 //!   `ShowDetail`/`ShowList` (focus), `FailuresOnly`, `OpenReport`/`OpenLog`
 //!   (`open_artifact`, a front-end side effect, never a `Command`).
-//! - `App::clamp_history` runs after every core event; keep it cheap.
+//! - `App::clamp_history` runs after every core event; keep it cheap. It
+//!   drops the marks of runs that are gone, so a confirmed delete clears
+//!   them; a started run (a merge too) clears them in `App::react`.
 use super::App;
 use crate::ui::keymap::Action;
 use robotrun_core::{history::HistoryEntry, protocol::Command};
@@ -52,22 +54,33 @@ pub enum Opener {
     Record(Vec<PathBuf>),
 }
 
-/// Open `path` with the platform's opener, detached, with null stdio and no
-/// shell string (`xdg-open`, macOS `open`, Windows `cmd /C start`).
-pub fn open_path(path: &Path) -> std::io::Result<()> {
-    use std::process::{Command, Stdio};
-    let mut command = if cfg!(target_os = "macos") {
-        Command::new("open")
+/// The platform's opener for `path`: a program and the path as its one
+/// argument, never a shell string (`cmd /C start` would re-parse the path,
+/// so Windows uses `explorer`).
+pub fn opener_command(path: &Path) -> std::process::Command {
+    let program = if cfg!(target_os = "macos") {
+        "open"
     } else if cfg!(windows) {
-        let mut command = Command::new("cmd");
-        // `start` takes the window title first; an empty one keeps the path an argument.
-        command.args(["/C", "start", ""]);
-        command
+        "explorer"
     } else {
-        Command::new("xdg-open")
+        "xdg-open"
     };
+    let mut command = std::process::Command::new(program);
+    command.arg(path);
+    command
+}
+
+/// Open `path` with the platform's opener, detached (its own process group
+/// on Unix, so the terminal's signals do not reach it), with null stdio.
+pub fn open_path(path: &Path) -> std::io::Result<()> {
+    use std::process::Stdio;
+    let mut command = opener_command(path);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
     let mut child = command
-        .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -177,7 +190,8 @@ impl App {
     }
 
     /// Put the cursor on `row` (clamped); a new row is focused in the core,
-    /// which loads its results.
+    /// which loads its results when they are not loaded yet (`FocusRun` on a
+    /// loaded, loading or broken run changes nothing, so every move sends it).
     fn history_move(&mut self, row: usize) -> Vec<Command> {
         let length = self.session.history().len();
         let row = row.min(length.saturating_sub(1));
@@ -198,7 +212,8 @@ impl App {
     fn open_artifact(&mut self, path: PathBuf) {
         let shown = self.display_path(&path);
         if !path.is_file() {
-            self.toast_error(format!("{shown} does not exist"));
+            // A run cancelled early, or one whose files were removed.
+            self.toast_error(format!("Cannot open {shown}: the run has no such file"));
             return;
         }
         match &mut self.opener {
@@ -208,5 +223,249 @@ impl App {
                 Err(error) => self.toast_error(format!("Cannot open {shown}: {error}")),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        app::{HistoryFocus, Opener},
+        testing::{command, event, press},
+        ui::history::tests::{failed, passed, scanned},
+    };
+    use crossterm::event::KeyCode;
+    use robotrun_core::{
+        history::Loaded,
+        protocol::{CoreEvent, Effect},
+    };
+
+    fn key(app: &mut App, code: KeyCode) -> Vec<Command> {
+        app.map_key(crossterm::event::KeyEvent::from(code))
+    }
+
+    #[test]
+    fn moving_the_cursor_loads_only_runs_that_are_not_loaded() {
+        let (_directory, mut app) = scanned(|root| {
+            let mut unread = failed(root, "run-b", 300);
+            unread.results = Loaded::NotLoaded;
+            vec![
+                passed(root, "run-c", 10),
+                unread,
+                passed(root, "run-a", 600),
+            ]
+        });
+        let loads = |effects: &[Effect]| {
+            (effects.iter())
+                .filter_map(|effect| match effect {
+                    Effect::LoadRun { id, .. } => Some(id.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let effects = press(&mut app, KeyCode::Char('j'));
+        assert_eq!(loads(&effects), ["run-b"]);
+        assert!(matches!(app.session.history()[1].results, Loaded::Loading));
+        // Loading, and loaded runs, are not loaded again.
+        for code in [KeyCode::Char('j'), KeyCode::Char('k'), KeyCode::Char('g')] {
+            assert_eq!(loads(&press(&mut app, code)), Vec::<String>::new());
+        }
+        // The cursor stops at the ends without a command.
+        assert_eq!(key(&mut app, KeyCode::Char('k')), []);
+        assert_eq!(app.history.cursor, 0);
+    }
+
+    #[test]
+    fn enter_views_space_marks_m_merges_p_pins() {
+        let (_directory, mut app) =
+            scanned(|root| vec![passed(root, "run-b", 10), failed(root, "run-a", 300)]);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(
+            key(&mut app, KeyCode::Enter),
+            [Command::ViewRun { id: "run-a".into() }]
+        );
+        assert_eq!(key(&mut app, KeyCode::Char(' ')), []);
+        assert_eq!(app.history.marks, ["run-a"]);
+        press(&mut app, KeyCode::Char('k'));
+        key(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.history.marks, ["run-a", "run-b"]);
+        // Space again unmarks.
+        key(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.history.marks, ["run-a"]);
+        key(&mut app, KeyCode::Char(' '));
+        assert_eq!(
+            key(&mut app, KeyCode::Char('m')),
+            [Command::MergeRuns {
+                ids: vec!["run-a".into(), "run-b".into()]
+            }]
+        );
+        assert_eq!(
+            key(&mut app, KeyCode::Char('p')),
+            [Command::TogglePin { id: "run-b".into() }]
+        );
+        // Pinning goes through the core and shows in the list.
+        press(&mut app, KeyCode::Char('p'));
+        assert!(app.session.history()[0].pinned());
+    }
+
+    #[test]
+    fn a_merge_with_fewer_than_two_marks_is_the_core_s_to_refuse() {
+        let (_directory, mut app) =
+            scanned(|root| vec![passed(root, "run-b", 10), failed(root, "run-a", 300)]);
+        key(&mut app, KeyCode::Char(' '));
+        press(&mut app, KeyCode::Char('m'));
+        assert!(app.session.review().is_none());
+        assert!(app.toast.is_some(), "a notice explains it");
+        assert_eq!(app.history.marks, ["run-b"]);
+    }
+
+    #[test]
+    fn marks_clear_once_a_merge_starts() {
+        let (_directory, mut app) =
+            scanned(|root| vec![passed(root, "run-b", 10), failed(root, "run-a", 300)]);
+        key(&mut app, KeyCode::Char(' '));
+        press(&mut app, KeyCode::Char('j'));
+        key(&mut app, KeyCode::Char(' '));
+        press(&mut app, KeyCode::Char('m'));
+        assert!(app.session.review().is_some());
+        // Esc keeps the marks to adjust them.
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.history.marks.len(), 2);
+        press(&mut app, KeyCode::Char('m'));
+        let effects = press(&mut app, KeyCode::Enter);
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Start(_))),
+            "{effects:?}"
+        );
+        assert!(app.history.marks.is_empty());
+    }
+
+    #[test]
+    fn d_deletes_the_marks_else_the_cursor_and_a_delete_clears_the_marks() {
+        let (_directory, mut app) = scanned(|root| {
+            vec![
+                passed(root, "run-c", 10),
+                failed(root, "run-b", 300),
+                passed(root, "run-a", 600),
+            ]
+        });
+        assert_eq!(
+            key(&mut app, KeyCode::Char('d')),
+            [Command::DeleteRuns {
+                ids: vec!["run-c".into()]
+            }]
+        );
+        app.history.marks = vec!["run-a".into(), "run-b".into()];
+        assert_eq!(
+            key(&mut app, KeyCode::Char('d')),
+            [Command::DeleteRuns {
+                ids: vec!["run-a".into(), "run-b".into()]
+            }]
+        );
+        press(&mut app, KeyCode::Char('d'));
+        assert_eq!(
+            app.session.pending_delete(),
+            Some(&["run-a".to_owned(), "run-b".to_owned()][..])
+        );
+        let effects = press(&mut app, KeyCode::Char('y'));
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::DeleteRuns { prune: false, .. })),
+            "{effects:?}"
+        );
+        let ids = vec!["run-a".into(), "run-b".into()];
+        let errors = vec![];
+        event(
+            &mut app,
+            CoreEvent::RunsDeleted {
+                ids,
+                errors,
+                prune: false,
+            },
+        );
+        assert!(app.history.marks.is_empty());
+        assert_eq!(app.session.history().len(), 1);
+    }
+
+    #[test]
+    fn the_cursor_and_marks_follow_the_history_as_it_shrinks() {
+        let (_directory, mut app) =
+            scanned(|root| vec![passed(root, "run-b", 10), failed(root, "run-a", 300)]);
+        app.history.cursor = 1;
+        app.history.marks = vec!["run-a".into(), "run-b".into()];
+        command(
+            &mut app,
+            Command::DeleteRuns {
+                ids: vec!["run-a".into()],
+            },
+        );
+        command(&mut app, Command::ConfirmDelete);
+        let ids = vec!["run-a".into()];
+        let errors = vec![];
+        event(
+            &mut app,
+            CoreEvent::RunsDeleted {
+                ids,
+                errors,
+                prune: false,
+            },
+        );
+        assert_eq!(
+            (app.history.cursor, &app.history.marks[..]),
+            (0, &["run-b".to_owned()][..])
+        );
+    }
+
+    #[test]
+    fn the_detail_scrolls_filters_and_returns_to_the_list() {
+        let (_directory, mut app) =
+            scanned(|root| vec![passed(root, "run-b", 10), failed(root, "run-a", 300)]);
+        press(&mut app, KeyCode::Char('l'));
+        assert_eq!(app.history.focus, HistoryFocus::Detail);
+        press(&mut app, KeyCode::PageDown);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.history.detail_scroll, DETAIL_PAGE + 1);
+        press(&mut app, KeyCode::Char('x'));
+        assert!(app.history.failures_only);
+        assert_eq!(app.history.detail_scroll, 0);
+        press(&mut app, KeyCode::Left);
+        assert_eq!(app.history.focus, HistoryFocus::List);
+    }
+
+    #[test]
+    fn o_and_capital_o_open_existing_artifacts_and_explain_missing_ones() {
+        let (_directory, mut app) =
+            scanned(|root| vec![passed(root, "run-b", 10), failed(root, "run-a", 300)]);
+        let entry = app.session.history()[0].clone();
+        std::fs::create_dir_all(&entry.dir).unwrap();
+        std::fs::write(entry.report(), "<html/>").unwrap();
+        press(&mut app, KeyCode::Char('l'));
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.opener, Opener::Record(vec![entry.report()]));
+        assert!(app.toast.is_none());
+        press(&mut app, KeyCode::Char('O'));
+        assert_eq!(app.opener, Opener::Record(vec![entry.report()]));
+        let toast = app.toast.clone().expect("a toast");
+        assert!(toast.error);
+        assert_eq!(
+            toast.text,
+            "Cannot open results/run-b/log.html: the run has no such file"
+        );
+    }
+
+    #[test]
+    fn the_opener_passes_the_path_as_one_argument_never_through_a_shell() {
+        let path = Path::new("/tmp/a dir/report; rm -rf ~ & echo.html");
+        let command = opener_command(path);
+        let program = command.get_program().to_string_lossy().into_owned();
+        assert!(
+            ["open", "xdg-open", "explorer"].contains(&program.as_str()),
+            "{program}"
+        );
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, [path.as_os_str()]);
     }
 }
