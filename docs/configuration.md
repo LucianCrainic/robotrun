@@ -23,7 +23,11 @@ describes all three.
 
 macOS uses `~/.config` too, not `~/Library`. On Windows RobotRun does not use `%APPDATA%`:
 the home directory is `%USERPROFILE%` (`%HOME%` if that is unset). `XDG_CONFIG_HOME` counts
-only when it is set to an absolute path; an empty or relative value is ignored.
+only when it is set to an absolute path; an empty or relative value is ignored. When `HOME`
+is unset or relative, RobotRun uses your account's home directory (on Linux and macOS, from
+the password database). If no absolute home directory is known at all, RobotRun reads no
+default configuration file and remembers no project state, and says so when it starts; it
+never looks for them relative to the current directory.
 
 `robotrun --config <file>` reads `<file>` instead. That file must exist. A missing default
 file is not an error: RobotRun then uses the built-in defaults.
@@ -53,8 +57,9 @@ Every key is optional; a missing key keeps its default.
 
 ### Paths
 
-- Relative paths in `pythonpath`, `working_dir` and `history.dir` are inside the
-  **project**: the directory you opened, or the directory of the suite file you opened.
+- Relative paths in `pythonpath`, `working_dir`, `history.dir` and
+  `environments.search_paths` are inside the **project**: the directory you opened, or
+  the directory of the suite file you opened.
   This also applies to the matching command-line flags, which are resolved against the
   project, not against your shell's directory.
 - A leading `~` expands to your home directory in `pythonpath`, `working_dir`,
@@ -93,7 +98,7 @@ Robot.
 | `auto_detect` | bool | `true` | Look for environments in the sources listed in `include`. With `false`, only `search_paths` are searched, and with no `search_paths` either, nothing is searched and runs use `robot.command`. |
 | `search_paths` | list of paths | `[]` | Extra places to look. Each entry is either an environment (a directory with `pyvenv.cfg`, `conda-meta/` or a Python interpreter) or a directory whose subdirectories are environments. Setting it adds the `configured` source. |
 | `include` | list of sources | all but `configured` (below) | The sources to search. |
-| `default` | string | `""` | The environment to use when a project has no remembered choice: an environment's name as the picker shows it, its directory, or its interpreter path. It must be one that discovery finds. Empty means none. |
+| `default` | string | `""` | The environment to use when a project has no remembered choice: an environment's name as the picker shows it, its directory, or its interpreter path. It must be one that discovery finds: a default that matches no discovered environment is ignored, with a notice, exactly as if it were empty (so the first-run picker still opens). Empty means none. |
 
 Sources for `include` (the picker always lists them in this order, whatever order
 `include` uses):
@@ -140,10 +145,15 @@ Where runs are kept. See also the [run sidecar](#run-sidecar-robotrun-runtoml).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `dir` | path | `".robotrun/results"` | The directory that holds one `run-YYYYMMDD-HHMMSS-NNNN` directory per run (local time). Relative paths are inside the project; absolute paths and `~/…` are used as given. `{project}` is replaced by the project directory's name (characters other than ASCII letters, digits, `-`, `_` and `.` become `_`), so one absolute `dir` can serve every project, e.g. `"~/robot-runs/{project}"`. |
-| `keep` | integer ≥ 0 | `100` | How many runs to keep. Checked when a run starts: the oldest runs are deleted so that, with the new run, at most `keep` remain. Pinned runs, merged runs and the sources of merged runs are never deleted and do not count. A merge does not count either. `0` keeps every run. |
+| `dir` | path | `".robotrun/results"` | The directory that holds one `run-YYYYMMDD-HHMMSS-NNNN` directory per run (local time). Relative paths are inside the project; absolute paths and `~/…` are used as given. `{project}` is replaced by the project's name and a hash of its full path, like the [state file](#per-project-state) name (`<name>-<8 hex digits>`, e.g. `api-596d2cdc`), so one absolute `dir` can serve every project, e.g. `"~/robot-runs/{project}"`, and two projects with the same directory name do not share runs. It must be a directory of its own: an empty `dir`, or one that is the project directory, the working directory or the current directory, is an error. |
+| `keep` | integer ≥ 0 | `100` | How many runs to keep. Checked when a run starts: the oldest runs are deleted so that, with the new run, at most `keep` remain. Only runs with a readable sidecar are deleted this way: pinned runs, merged runs, the sources of merged runs, runs without a sidecar and runs whose sidecar cannot be read are never deleted and do not count. A merge does not count either. `0` keeps every run. |
 
 Without `{project}`, an absolute `dir` is shared: every project then lists the same runs.
+
+Only directories with a name RobotRun gives its runs are runs: `run-YYYYMMDD-HHMMSS-NNNN`,
+and `run-<digits>-<digits>` from earlier versions. Anything else in `dir`, such as your own
+`robot --outputdir` results, is not listed, never deleted by `keep` and cannot be deleted
+from History.
 
 ## `[tui]`
 
@@ -288,11 +298,13 @@ robot = "7.5.1"
 | `merged_from` | For a merge: the source run ids, in the order passed to rebot (oldest first). |
 | `pinned` | Pinned runs are never removed by `history.keep`. Toggle with `p` in History. |
 | `[counts]` | Passed, failed and skipped tests; absent when Robot wrote no `output.xml`. |
-| `[environment]` | The environment the run used: name, directory, Python and Robot Framework versions. Absent when the run used `robot.command`, `--robot` or `--python` rather than a discovered environment. |
+| `[environment]` | What the run used: for a discovered environment, its name, directory, and Python and Robot Framework versions; for `--python`, the environment that holds the interpreter (else the interpreter's path) with the versions when known; for `--robot`, the command itself, without versions. Absent only when the run used `robot.command` found on `PATH`. |
 
 Unknown keys are ignored and missing keys take their defaults, so older and newer sidecars
-both read. A run directory without a sidecar (for example one copied from elsewhere) is
+both read. A run directory without a sidecar (for example one from an earlier version) is
 still listed if it holds an `output.xml`; pinning it writes a minimal sidecar. A run whose
-files cannot be read is listed as broken. Deleting runs from History removes only
-directories that look like runs: a `run-*` directory, or one that holds a sidecar or an
-`output.xml`.
+files cannot be read is listed as broken. A sidecar that is not a regular file, is larger
+than 64 KiB, or does not parse makes its run broken; values that still read on their own,
+such as `pinned` and `merged_from`, keep protecting runs from `keep`, and a pin never
+overwrites such a sidecar. Deleting runs from History removes only directories with a run
+name (see [`[history]`](#history)).
