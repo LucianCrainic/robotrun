@@ -42,7 +42,8 @@ impl Pty {
                     &mut slave_fd,
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
-                    &mut size,
+                    // `*const` on Linux, `*mut` on macOS: a raw `*mut` fits both.
+                    &raw mut size,
                 )
             },
             0
