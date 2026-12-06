@@ -9,56 +9,94 @@
 //!   clamp it here, draw only visible lines, never read files (the source is
 //!   `Test::source`, already in memory). `chrome::scrollbar` on overflow.
 //! - Highlighting (core `syntax.rs`, `tui.syntax_highlighting`) belongs
-//!   here; this version prints plain text.
-//! - Never repeat the header's run state, the explorer's selection count or
-//!   documentation and `[Tags]` the source already shows.
+//!   here: only the snippet's lines up to the last visible one are tokenized,
+//!   carrying the `LineState` from the snippet's first line.
+//! - Never repeat the header's run state, the explorer's selection count,
+//!   the footer's keys or documentation and `[Tags]` the source already shows.
 use super::{chrome, layout::padded, theme};
 use crate::app::{App, plural};
 use ratatui::{
     Frame,
     layout::Rect,
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
 };
-use robotrun_core::{execution::results::Status, model::Test, tree::NodeKind};
+use robotrun_core::{
+    execution::results::{Status, TestResult},
+    model::Test,
+    syntax::{LineState, Section, TokenKind, tokenize},
+    tree::{Node, NodeKind},
+};
+use std::time::Duration;
+
+/// Spaces between a line number and the source text.
+const GUTTER_GAP: &str = "  ";
+/// A tab in source, drawn as spaces (a tab cell has no width of its own).
+const TAB: &str = "    ";
+/// The most rows a result banner takes, its hint included.
+const BANNER_ROWS: usize = 3;
+/// The narrowest message column beside the status pill; narrower panes put
+/// the message below it.
+const MESSAGE_MIN: usize = 16;
+/// Failed tests a group summary lists before "… N more".
+const FAILED_LISTED: usize = 8;
 
 pub fn render(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     if area.is_empty() {
         return;
     }
     let content = padded(area);
-    let lines = match app.current_test() {
-        Some(test) => test_lines(app, test, usize::from(content.width)),
-        None => match group_lines(app) {
-            Some(lines) => lines,
-            None => {
-                chrome::empty(
-                    frame,
-                    area,
-                    "No test under the cursor",
-                    Some(("f", "edit filters")),
-                );
-                return;
-            }
-        },
-    };
+    let width = usize::from(content.width);
     let height = usize::from(area.height);
-    let total = lines.len();
-    app.source_scroll = app.source_scroll.min(total.saturating_sub(height));
-    let visible: Vec<Line> = lines
-        .into_iter()
-        .skip(app.source_scroll)
-        .take(height)
-        .collect();
-    frame.render_widget(Paragraph::new(visible), content);
+    let view = match app.current_node() {
+        Some(node) if node.kind == NodeKind::Test => {
+            test_view(app, node.tests[0], width, height, app.source_scroll)
+        }
+        Some(node) => {
+            let lines = group_lines(app, node, width);
+            View::of(lines, height, app.source_scroll)
+        }
+        None => {
+            chrome::empty(
+                frame,
+                area,
+                "No test under the cursor",
+                Some(("f", "edit filters")),
+            );
+            return;
+        }
+    };
+    app.source_scroll = view.scroll;
+    frame.render_widget(Paragraph::new(view.lines), content);
     chrome::scrollbar(
         frame,
         area,
-        app.source_scroll,
+        view.scroll,
         height,
-        total,
+        view.total,
         app.detail_focus,
     );
+}
+
+/// What one frame of the tab shows: the visible lines, the clamped scroll
+/// and how many lines there are in all.
+struct View {
+    lines: Vec<Line<'static>>,
+    scroll: usize,
+    total: usize,
+}
+impl View {
+    fn of(lines: Vec<Line<'static>>, height: usize, scroll: usize) -> Self {
+        let total = lines.len();
+        let scroll = scroll.min(total.saturating_sub(height));
+        let lines = lines.into_iter().skip(scroll).take(height).collect();
+        Self {
+            lines,
+            scroll,
+            total,
+        }
+    }
 }
 
 /// `text` broken at spaces into lines of at most `width` cells.
@@ -82,116 +120,249 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// One source line: a right-aligned line number, then the text (tabs as spaces).
-fn source_line(number: usize, gutter: usize, text: &str) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(format!("{number:>gutter$}  "), theme::dim()),
-        Span::styled(text.replace('\t', "    "), theme::text()),
-    ])
+// ---- a test: meta, banner, source ----
+
+fn test_view(app: &App, index: usize, width: usize, height: usize, scroll: usize) -> View {
+    let test = &app.session.project().tests[index];
+    let mut head = meta(app, test, width);
+    if let Some(result) = app.session.test_result(index) {
+        let icons = theme::icons(app.tui.icons);
+        // Enter opens the viewed run in History; the session's own run has no entry yet.
+        let hint = app.session.viewed().is_some();
+        head.extend(banner(result, icons.status(result.status), hint, width));
+    }
+    head.push(Line::raw(""));
+    if test.source.trim().is_empty() {
+        // Without source text, the name still says which test this is.
+        head.push(fit(
+            Line::styled(test.name.clone(), theme::bold(theme::FG)),
+            width,
+        ));
+    }
+    let count = test.source.lines().count();
+    let total = head.len() + count;
+    let scroll = scroll.min(total.saturating_sub(height));
+    let end = (scroll + height).min(total);
+    let mut lines: Vec<Line<'static>> =
+        (head.into_iter()).skip(scroll).take(end - scroll).collect();
+    // Source rows on screen: `first..last` of the snippet.
+    let first = scroll.saturating_sub(total - count);
+    let last = end.saturating_sub(total - count);
+    if first < last {
+        let gutter = digits(test.start_line + count.saturating_sub(1)).max(3);
+        let mut state = app.tui.syntax_highlighting.then(|| snippet_state(test));
+        for (offset, text) in test.source.lines().enumerate().take(last) {
+            let line = source_line(
+                test.start_line + offset,
+                gutter,
+                text,
+                state.as_mut(),
+                width,
+            );
+            if offset >= first {
+                lines.push(line);
+            }
+        }
+    }
+    View {
+        lines,
+        scroll,
+        total,
+    }
 }
 
-fn test_lines(app: &App, test: &Test, width: usize) -> Vec<Line<'static>> {
-    let session = &app.session;
-    let project = session.project();
+fn digits(number: usize) -> usize {
+    number.max(1).ilog10() as usize + 1
+}
+
+/// The tokenizer state at a test's first line. A template inherited from the
+/// suite makes the body data rows, so the state is primed with one.
+fn snippet_state(test: &Test) -> LineState {
+    let mut state = LineState::in_section(Section::Settings);
+    if test.template.is_some() && !has_setting(&test.source, "template") {
+        tokenize("Test Template    Inherited", &mut state);
+    }
+    tokenize("*** Test Cases ***", &mut state);
+    state
+}
+
+/// Whether the test's own source sets `[name]` (case, spaces and `_` ignored).
+fn has_setting(source: &str, name: &str) -> bool {
+    let wanted = format!("[{name}]");
+    source.lines().any(|line| {
+        let cell = line.trim_start_matches([' ', '\t', '|']);
+        let end = [cell.find("  "), cell.find('\t'), cell.find(" |")]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(cell.len());
+        let normalized: String = (cell[..end].chars())
+            .filter(|c| !matches!(c, ' ' | '_'))
+            .flat_map(char::to_lowercase)
+            .collect();
+        normalized == wanted
+    })
+}
+
+/// The suite path and location, then only what the source does not show:
+/// inherited tags and settings.
+fn meta(app: &App, test: &Test, width: usize) -> Vec<Line<'static>> {
+    let project = app.session.project();
     let icons = theme::icons(app.tui.icons);
-    let mut lines = vec![Line::from(vec![
-        Span::styled(test.suite_name.replace('.', " › "), theme::muted()),
-        Span::styled(
-            format!(
-                " · {}:{}",
-                project.relative(&test.path).display(),
-                test.start_line
-            ),
-            theme::dim(),
+    let mut path = vec![];
+    let parts: Vec<&str> = (test.suite_name.split('.'))
+        .filter(|part| !part.is_empty())
+        .collect();
+    for (at, part) in parts.iter().enumerate() {
+        if at > 0 {
+            path.push(Span::styled(" › ", theme::dim()));
+        }
+        let style = if at + 1 == parts.len() {
+            theme::text()
+        } else {
+            theme::muted()
+        };
+        path.push(Span::styled((*part).to_owned(), style));
+    }
+    let location = Span::styled(
+        format!(
+            "{}:{}",
+            project.relative(&test.path).display(),
+            test.start_line
         ),
-    ])];
-    // Only what the source does not show: inherited tags and settings.
+        theme::muted(),
+    );
+    let mut lines = vec![];
+    let path = Line::from(path);
+    if path.width() + 3 + location.width() <= width {
+        let mut line = path;
+        line.spans.push(Span::styled(" · ", theme::dim()));
+        line.spans.push(location);
+        lines.push(line);
+    } else {
+        // Narrow: the location keeps a row of its own rather than being cut.
+        lines.push(fit(path, width));
+        lines.push(fit(Line::from(location), width));
+    }
+
+    let highlight = app.tui.syntax_highlighting;
+    let mut rows: Vec<(&str, Vec<Span<'static>>)> = vec![];
     let inherited: Vec<&String> = (test.tags.iter())
         .filter(|tag| !test.explicit_tags.contains(tag))
         .collect();
     if !inherited.is_empty() {
-        let mut spans = vec![Span::styled("inherited tags ", theme::muted())];
-        for tag in inherited {
-            spans.push(Span::raw(" "));
-            spans.push(Span::styled(
-                format!("{}{tag}", icons.tag),
-                theme::text().add_modifier(ratatui::style::Modifier::UNDERLINED),
-            ));
-        }
-        lines.push(Line::from(spans));
+        let chips = (inherited.into_iter())
+            .map(|tag| Span::styled(format!("{}{tag}", icons.tag), tag_style()))
+            .collect();
+        rows.push(("tags", chips));
     }
-    let source = test.source.to_lowercase();
-    for (label, setting, marker) in [
-        ("setup", &test.setup, "[setup]"),
-        ("teardown", &test.teardown, "[teardown]"),
-        ("timeout", &test.timeout, "[timeout]"),
-        ("template", &test.template, "[template]"),
+    for (label, setting) in [
+        ("setup", &test.setup),
+        ("teardown", &test.teardown),
+        ("timeout", &test.timeout),
+        ("template", &test.template),
     ] {
         if let Some(value) = setting
-            && !source.contains(marker)
+            && !has_setting(&test.source, label)
         {
-            lines.push(Line::from(vec![
-                Span::styled(format!("inherited {label} "), theme::muted()),
-                Span::styled(value.clone(), theme::text()),
-            ]));
+            let spans = match label {
+                "timeout" => vec![Span::styled(value.clone(), theme::text())],
+                _ => call(value, highlight),
+            };
+            rows.push((label, spans));
+        }
+    }
+    let column = (rows.iter())
+        .map(|(label, _)| "inherited ".len() + label.len() + 2)
+        .max()
+        .unwrap_or_default();
+    for (name, spans) in rows {
+        let text = format!("inherited {name}");
+        let label = Span::styled(format!("{text:<column$}"), theme::muted());
+        if name == "tags" {
+            lines.extend(chips(label, spans, column, width));
+        } else {
+            let mut line = vec![label];
+            line.extend(spans);
+            lines.push(fit(Line::from(line), width));
         }
     }
     if test.dynamic_metadata {
-        lines.push(Line::styled(
-            format!(
-                "{} metadata uses variables or unsupported syntax",
-                icons.warning
+        lines.push(fit(
+            Line::styled(
+                format!(
+                    "{} metadata uses variables or unsupported syntax",
+                    icons.warning
+                ),
+                theme::muted(),
             ),
-            theme::muted(),
+            width,
         ));
-    }
-    let index = project.tests.iter().position(|t| t.id == test.id);
-    if let Some(index) = index {
-        lines.extend(banner(app, index, width));
-    }
-    lines.push(Line::raw(""));
-    if test.source.trim().is_empty() {
-        // Without source text, the name still says which test this is.
-        lines.push(Line::styled(test.name.clone(), theme::bold(theme::FG)));
-    }
-    let gutter = (test.end_line.max(1).ilog10() + 1).max(3) as usize;
-    for (offset, line) in test.source.lines().enumerate() {
-        lines.push(source_line(test.start_line + offset, gutter, line));
     }
     lines
 }
 
-/// The viewed run's result for the test: status, duration and up to three
-/// lines of its message; or the running marker.
-fn banner(app: &App, index: usize, width: usize) -> Vec<Line<'static>> {
-    let session = &app.session;
-    let icons = theme::icons(app.tui.icons);
-    if session.running_test() == Some(index) {
-        return vec![Line::from(vec![Span::styled(
-            format!(
-                "{} running",
-                theme::spinner(session.elapsed(app.clock.now()))
-            ),
-            theme::accent(),
-        )])];
+fn tag_style() -> Style {
+    theme::text().add_modifier(Modifier::UNDERLINED)
+}
+
+/// Tag chips after `label`, two spaces apart, wrapping under the first chip.
+fn chips(
+    label: Span<'static>,
+    chips: Vec<Span<'static>>,
+    column: usize,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let mut lines = vec![];
+    let mut line = vec![label];
+    let mut used = column;
+    for chip in chips {
+        let gap = usize::from(used > column) * 2;
+        if used > column && used + gap + chip.width() > width {
+            lines.push(fit(Line::from(std::mem::take(&mut line)), width));
+            line.push(Span::raw(" ".repeat(column)));
+            used = column;
+        } else if gap > 0 {
+            line.push(Span::raw("  "));
+            used += gap;
+        }
+        used += chip.width();
+        line.push(chip);
     }
-    let Some(status) = session.status_of(index) else {
-        return vec![];
-    };
-    let color = theme::status_color(status);
-    let result = session.test_result(index);
-    let mut head = vec![Span::styled(
-        format!("{} {}", icons.status(status), theme::status_label(status)),
-        theme::bold(color),
+    lines.push(fit(Line::from(line), width));
+    lines
+}
+
+/// A setting's value (`Log    Preparing …`) styled as the keyword call it is.
+fn call(value: &str, highlight: bool) -> Vec<Span<'static>> {
+    if !highlight {
+        return vec![Span::styled(clean(value), theme::text())];
+    }
+    let line = format!("{TAB}{value}");
+    let mut state = LineState::in_section(Section::TestCases);
+    (tokenize(&line, &mut state).into_iter())
+        .filter(|token| token.range.start >= TAB.len())
+        .map(|token| Span::styled(clean(&line[token.range]), token_style(token.kind)))
+        .collect()
+}
+
+/// The viewed run's result: `✗ FAIL  0.03s  message`, the message wrapped
+/// beside the pill (below it on a narrow pane), with the `Enter history` hint
+/// flush right on the last row; at most `BANNER_ROWS` rows. A pass shows no
+/// message.
+fn banner(result: &TestResult, glyph: &str, hint: bool, width: usize) -> Vec<Line<'static>> {
+    let status = result.status;
+    let mut head = vec![theme::pill(
+        format!("{glyph} {}", theme::status_label(status)),
+        theme::status_color(status),
     )];
-    if let Some(elapsed) = result.and_then(|result| result.elapsed) {
+    if let Some(elapsed) = result.elapsed {
         head.push(Span::styled(
-            format!("  {:.2}s", elapsed.as_secs_f64()),
-            theme::muted(),
+            format!("  {}", seconds(elapsed)),
+            theme::dim(),
         ));
     }
-    // Enter opens the viewed run in History; the session's own run has no entry yet.
-    let hint: Vec<Span<'static>> = if session.viewed().is_some() {
+    let hint: Vec<Span<'static>> = if hint {
         vec![
             theme::keycap("Enter"),
             Span::styled(" history", theme::muted()),
@@ -199,124 +370,227 @@ fn banner(app: &App, index: usize, width: usize) -> Vec<Line<'static>> {
     } else {
         vec![]
     };
-    let used: usize = head.iter().map(Span::width).sum();
-    let message = result
-        .map(|result| result.message.trim())
-        .unwrap_or_default();
-    let message = if message.is_empty() && result.is_none() {
-        "from the console; final once output.xml is read"
+    let hint_width: usize = hint.iter().map(Span::width).sum();
+    let head_width: usize = head.iter().map(Span::width).sum();
+    let message = match status {
+        Status::Pass => "",
+        _ => result.message.trim(),
+    };
+    let beside = width >= head_width + 2 + MESSAGE_MIN;
+    let column = if beside { head_width + 2 } else { 1 };
+    let room = width.saturating_sub(column).max(1);
+    let mut texts: Vec<String> = if message.is_empty() {
+        vec![]
     } else {
-        message
+        wrap(message, room)
     };
-    let indent = used + 2;
-    let mut wrapped = wrap(message, width.saturating_sub(indent).max(10));
-    if wrapped.len() > 3 {
-        wrapped.truncate(3);
-        wrapped[2].push('…');
-    }
-    let text_style = match status {
-        Status::Pass => theme::muted(),
-        _ => theme::fg(color),
-    };
-    let mut lines = vec![];
-    for (at, text) in wrapped.into_iter().enumerate() {
-        let mut spans = if at == 0 {
-            let mut spans = head.clone();
-            spans.push(Span::raw("  "));
-            spans
-        } else {
-            vec![Span::raw(" ".repeat(indent))]
-        };
-        spans.push(Span::styled(text, text_style));
-        lines.push(Line::from(spans));
-    }
-    // The hint sits flush right on the banner's last line, or below it.
-    if let Some(last) = lines.last_mut()
-        && !hint.is_empty()
-    {
-        let room = width.saturating_sub(last.width());
-        let hint_width: usize = hint.iter().map(Span::width).sum();
-        if room > hint_width + 2 {
-            last.spans.push(Span::raw(" ".repeat(room - hint_width)));
-            last.spans.extend(hint);
-        } else {
-            let mut spans = vec![Span::raw(" ".repeat(width.saturating_sub(hint_width)))];
-            spans.extend(hint);
-            lines.push(Line::from(spans));
+    let budget = BANNER_ROWS - usize::from(!beside);
+    if texts.len() > budget {
+        texts.truncate(budget);
+        if let Some(last) = texts.last_mut() {
+            *last = ellipsis(last, room);
         }
     }
-    lines
+    let rows = |texts: &[String]| texts.len() + usize::from(!beside || texts.is_empty());
+    let last_width = |texts: &[String]| match texts.last() {
+        Some(text) => column + Span::raw(text.as_str()).width(),
+        None => head_width,
+    };
+    // The hint fits on the last row, gets a row of its own, or makes room.
+    let mut hint_row = false;
+    if hint_width > 0 && last_width(&texts) + 2 + hint_width > width {
+        if rows(&texts) < BANNER_ROWS {
+            hint_row = true;
+        } else if let Some(last) = texts.last_mut() {
+            *last = ellipsis(last, width.saturating_sub(column + 2 + hint_width));
+        }
+    }
+    let mut lines = vec![];
+    let mut first = head;
+    let mut texts = texts.into_iter();
+    if beside && let Some(text) = texts.next() {
+        first.push(Span::raw("  "));
+        first.push(Span::styled(text, theme::text()));
+    }
+    lines.push(Line::from(first));
+    for text in texts {
+        lines.push(Line::from(vec![
+            Span::raw(" ".repeat(column)),
+            Span::styled(text, theme::text()),
+        ]));
+    }
+    if hint_width > 0 {
+        if hint_row {
+            lines.push(Line::raw(""));
+        }
+        if let Some(last) = lines.last_mut() {
+            let pad = width.saturating_sub(last.width() + hint_width);
+            last.spans.push(Span::raw(" ".repeat(pad)));
+            last.spans.extend(hint);
+        }
+    }
+    lines.into_iter().map(|line| fit(line, width)).collect()
 }
 
-/// Directory or suite under the cursor: what it holds and which tests failed.
-fn group_lines(app: &App) -> Option<Vec<Line<'static>>> {
+/// `text` cut to `room` cells and marked `…` (it continues past the banner).
+fn ellipsis(text: &str, room: usize) -> String {
+    let cut = chrome::truncate(text, room.saturating_sub(1));
+    if cut.ends_with('…') || room == 0 {
+        cut
+    } else {
+        format!("{cut}…")
+    }
+}
+
+/// A test's duration as the tree shows it: `0.03s`, then `1m 05s`.
+fn seconds(elapsed: Duration) -> String {
+    if elapsed.as_secs() < 60 {
+        format!("{:.2}s", elapsed.as_secs_f64())
+    } else {
+        chrome::duration(elapsed)
+    }
+}
+
+/// One source row: a right-aligned dim line number, then the text,
+/// highlighted when `state` is given (and advanced past it), cut to `width`.
+fn source_line(
+    number: usize,
+    gutter: usize,
+    text: &str,
+    state: Option<&mut LineState>,
+    width: usize,
+) -> Line<'static> {
+    let mut spans = vec![Span::styled(
+        format!("{number:>gutter$}{GUTTER_GAP}"),
+        theme::dim(),
+    )];
+    match state {
+        Some(state) => {
+            for token in tokenize(text, state) {
+                let text = clean(&text[token.range]);
+                if !text.is_empty() {
+                    spans.push(Span::styled(text, token_style(token.kind)));
+                }
+            }
+        }
+        None => spans.push(Span::styled(clean(text), theme::text())),
+    }
+    fit(Line::from(spans), width)
+}
+
+/// Design §4. Red, green and yellow are statuses, never syntax.
+fn token_style(kind: TokenKind) -> Style {
+    match kind {
+        TokenKind::SectionHeader => theme::accent(),
+        TokenKind::Name | TokenKind::Keyword => theme::bold(theme::FG),
+        TokenKind::Setting => theme::bold(theme::MUTED),
+        TokenKind::Argument => theme::text(),
+        TokenKind::Variable => theme::fg(theme::variable_color()),
+        TokenKind::Comment => theme::dim().add_modifier(Modifier::ITALIC),
+        TokenKind::Control => theme::fg(theme::MAGENTA),
+        TokenKind::Continuation => theme::muted(),
+        TokenKind::Tag => tag_style(),
+        TokenKind::Separator => Style::default(),
+    }
+}
+
+/// Source text as cells: tabs as spaces, no byte-order mark.
+fn clean(text: &str) -> String {
+    text.replace('\t', TAB).replace('\u{feff}', "")
+}
+
+/// `line` cut to `width` cells, ending in a muted `…` when cut.
+fn fit(line: Line<'static>, width: usize) -> Line<'static> {
+    if line.width() <= width {
+        return line;
+    }
+    let style = line.style;
+    let mut spans = vec![];
+    let mut used = 0;
+    for span in line.spans {
+        let cells = span.width();
+        if used + cells < width {
+            used += cells;
+            spans.push(span);
+            continue;
+        }
+        let mut text = String::new();
+        for c in span.content.chars() {
+            let cells = Span::raw(c.encode_utf8(&mut [0; 4]) as &str).width();
+            if used + cells + 1 > width {
+                break;
+            }
+            text.push(c);
+            used += cells;
+        }
+        if !text.is_empty() {
+            spans.push(Span::styled(text, span.style));
+        }
+        break;
+    }
+    if width > 0 {
+        spans.push(Span::styled("…", theme::muted()));
+    }
+    Line::from(spans).style(style)
+}
+
+// ---- a directory or suite ----
+
+/// What the group holds and which of its tests failed in the viewed run.
+fn group_lines(app: &App, node: &Node, width: usize) -> Vec<Line<'static>> {
     let session = &app.session;
     let project = session.project();
     let icons = theme::icons(app.tui.icons);
-    let node = app.current_node()?;
+    let mut lines = vec![fit(
+        Line::styled(node.label.clone(), theme::bold(theme::FG)),
+        width,
+    )];
     let kind = match node.kind {
-        NodeKind::Directory => "Directory",
-        _ => "Suite",
+        NodeKind::Directory => "directory",
+        _ => "suite",
     };
-    let mut lines = vec![Line::from(vec![
-        Span::styled(node.label.clone(), theme::bold(theme::FG)),
-        Span::styled(format!("  {}", kind.to_lowercase()), theme::muted()),
-    ])];
+    let total = node.tests.len();
+    let mut about = vec![Span::styled(kind, theme::muted())];
     if node.kind == NodeKind::Suite
         && let Some(&test) = node.tests.first()
     {
-        lines.push(Line::styled(
+        about.push(Span::styled(" · ", theme::dim()));
+        about.push(Span::styled(
             project
                 .relative(&project.tests[test].path)
                 .display()
                 .to_string(),
-            theme::dim(),
-        ));
-    }
-    let total = node.tests.len();
-    let selected = session.selected_in(node);
-    let mut about = vec![Span::styled(
-        format!("{total} test{}", plural(total)),
-        theme::text(),
-    )];
-    if selected > 0 {
-        about.push(Span::styled(
-            format!(" · {selected} selected"),
             theme::muted(),
         ));
     }
-    lines.push(Line::from(about));
+    about.push(Span::styled(" · ", theme::dim()));
+    about.push(Span::styled(
+        format!("{total} test{}", plural(total)),
+        theme::muted(),
+    ));
+    lines.push(fit(Line::from(about), width));
     let failed: Vec<usize> = (node.tests.iter().copied())
         .filter(|&test| session.status_of(test) == Some(Status::Fail))
         .collect();
     if !failed.is_empty() {
         lines.push(Line::raw(""));
         lines.push(Line::styled("Failed in the viewed run", theme::muted()));
-        for &test in failed.iter().take(8) {
-            lines.push(Line::from(vec![
-                Span::styled(format!("{} ", icons.fail), theme::fg(theme::FAIL)),
-                Span::styled(project.tests[test].name.clone(), theme::text()),
-            ]));
+        for &test in failed.iter().take(FAILED_LISTED) {
+            lines.push(fit(
+                Line::from(vec![
+                    Span::styled(format!("{} ", icons.fail), theme::fg(theme::FAIL)),
+                    Span::styled(project.tests[test].name.clone(), theme::text()),
+                ]),
+                width,
+            ));
         }
-        if failed.len() > 8 {
+        if failed.len() > FAILED_LISTED {
             lines.push(Line::styled(
-                format!("… {} more", failed.len() - 8),
+                format!("… {} more", failed.len() - FAILED_LISTED),
                 theme::dim(),
             ));
         }
     }
-    lines.push(Line::raw(""));
-    lines.push(Line::from(vec![
-        theme::keycap("t"),
-        Span::styled(
-            format!(" run this {}   ", kind.to_lowercase()),
-            theme::muted(),
-        ),
-        theme::keycap("Space"),
-        Span::styled(" select   ", theme::muted()),
-        theme::keycap("l"),
-        Span::styled(" expand", theme::muted()),
-    ]));
     if !project.warnings.is_empty() {
         lines.push(Line::raw(""));
         lines.push(Line::styled(
@@ -324,15 +598,86 @@ fn group_lines(app: &App) -> Option<Vec<Line<'static>>> {
             theme::muted(),
         ));
         for warning in &project.warnings {
-            lines.push(Line::styled(format!("  {warning}"), theme::dim()));
+            for text in wrap(warning, width.saturating_sub(2)) {
+                lines.push(fit(Line::styled(format!("  {text}"), theme::dim()), width));
+            }
         }
     }
-    Some(lines)
+    lines
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{disk, finish, results, row};
+    use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, style::Color};
+
+    const SUITE: &str = "\
+*** Settings ***
+Test Tags       inherited
+Test Setup      Log    Suite setup
+Test Teardown   Log    Suite teardown
+
+*** Test Cases ***
+Plain Test
+    [Documentation]    Says hello.
+    [Tags]    own
+    Log    hello
+
+Own Setup
+    [Setup]    No Operation
+    # a comment
+    ${x}=    Set Variable    1
+    FOR    ${i}    IN RANGE    2
+        Log    ${i}
+    END
+    Log    one
+    ...    two
+";
+
+    /// The sample suite with the cursor on `label`.
+    fn app_on(label: &str) -> (tempfile::TempDir, App) {
+        let (directory, mut app) = disk(&[("suite.robot", SUITE)]);
+        app.cursor = row(&app, label).unwrap();
+        (directory, app)
+    }
+    fn draw(app: &mut App, width: u16, height: u16) -> Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| render(frame, app, frame.area()))
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+    fn text(buffer: &Buffer) -> Vec<String> {
+        crate::testing::rows(buffer)
+    }
+    /// The cell where `needle` first appears (rows of one-cell characters).
+    fn cell<'a>(buffer: &'a Buffer, needle: &str) -> &'a ratatui::buffer::Cell {
+        let rows = text(buffer);
+        let (y, at) = (rows.iter().enumerate())
+            .find_map(|(y, row)| row.find(needle).map(|at| (y, at)))
+            .unwrap_or_else(|| panic!("{needle:?} not on screen:\n{}", rows.join("\n")));
+        let x = rows[y][..at].chars().count();
+        &buffer[(x as u16, y as u16)]
+    }
+    fn failing(status: Status, message: &str) -> TestResult {
+        TestResult {
+            message: message.into(),
+            elapsed: Some(Duration::from_millis(30)),
+            ..crate::testing::result("S.T", status)
+        }
+    }
+    /// `test`'s result in the session's own run.
+    fn result_for(app: &mut App, test: &str, status: Status, message: &str) {
+        let project = app.session.project();
+        let test = project.tests.iter().find(|t| t.name == test).unwrap();
+        let result = TestResult {
+            name: test.name.clone(),
+            long_name: format!("{}.{}", test.suite_name, test.name),
+            ..failing(status, message)
+        };
+        finish(app, results(vec![result]));
+    }
 
     #[test]
     fn highlighting_preserves_unicode_source() {
@@ -343,10 +688,14 @@ mod tests {
             "*** Test Cases ***",
             "    😀",
         ] {
-            let line = source_line(7, 3, source);
-            let text: String = line.spans[1..].iter().map(|s| s.content.as_ref()).collect();
-            assert_eq!(text, source);
-            assert_eq!(line.spans[0].content, "  7  ");
+            for highlight in [true, false] {
+                let mut state = LineState::in_section(Section::TestCases);
+                let state = highlight.then_some(&mut state);
+                let line = source_line(7, 3, source, state, 80);
+                let text: String = line.spans[1..].iter().map(|s| s.content.as_ref()).collect();
+                assert_eq!(text, source);
+                assert_eq!(line.spans[0].content, "  7  ");
+            }
         }
     }
 
@@ -355,5 +704,318 @@ mod tests {
         assert_eq!(wrap("one two three", 7), ["one two", "three"]);
         assert_eq!(wrap("a\nb", 10), ["a", "b"]);
         assert_eq!(wrap("unbreakable", 4), ["unbreakable"]);
+    }
+
+    #[test]
+    fn meta_shows_inherited_tags_but_not_explicit_ones_or_documentation() {
+        let (_directory, mut app) = app_on("Plain Test");
+        let screen = text(&draw(&mut app, 70, 20)).join("\n");
+        assert!(screen.contains("› Suite · suite.robot:7"), "{screen}");
+        assert!(screen.contains("inherited tags"), "{screen}");
+        assert!(screen.contains("#inherited"), "{screen}");
+        assert!(
+            !screen.contains("#own"),
+            "explicit tags stay in the source\n{screen}"
+        );
+        assert_eq!(screen.matches(" own").count(), 1, "{screen}");
+        assert_eq!(
+            screen.matches("Says hello.").count(),
+            1,
+            "documentation is shown once, in the source\n{screen}"
+        );
+    }
+
+    #[test]
+    fn inherited_setup_shows_only_when_the_body_has_none() {
+        let (_directory, mut app) = app_on("Plain Test");
+        let screen = text(&draw(&mut app, 70, 20)).join("\n");
+        assert!(
+            screen.contains("inherited setup     Log    Suite setup"),
+            "{screen}"
+        );
+        assert!(screen.contains("inherited teardown  Log    Suite teardown"));
+
+        let (_directory, mut app) = app_on("Own Setup");
+        let screen = text(&draw(&mut app, 70, 20)).join("\n");
+        assert!(!screen.contains("inherited setup"), "{screen}");
+        assert!(!screen.contains("Suite setup"), "{screen}");
+        assert!(screen.contains("inherited teardown"), "{screen}");
+        assert!(has_setting("    [ Setup ]    x", "setup"));
+        assert!(has_setting("| [Tear_Down] | x", "teardown"));
+        assert!(!has_setting("    [Documentation]    see [Setup]", "setup"));
+    }
+
+    #[test]
+    fn banners_show_the_status_duration_and_message() {
+        let fail = banner(&failing(Status::Fail, "denied != accepted"), "✗", true, 60);
+        assert_eq!(fail.len(), 1);
+        let row = fail[0].to_string();
+        assert!(
+            row.starts_with(" ✗ FAIL   0.03s  denied != accepted"),
+            "{row}"
+        );
+        assert!(row.ends_with("Enter history"), "{row}");
+        assert_eq!(fail[0].width(), 60, "the hint is flush right");
+        let pill = &fail[0].spans[0].style;
+        assert_eq!(pill.fg, Some(Color::Red));
+        assert!(pill.add_modifier.contains(Modifier::REVERSED));
+
+        let pass = banner(&failing(Status::Pass, "merged note"), "✓", false, 60);
+        assert_eq!(pass.len(), 1);
+        assert_eq!(
+            pass[0].to_string(),
+            " ✓ PASS   0.03s",
+            "a pass has no message"
+        );
+        assert_eq!(pass[0].spans[0].style.fg, Some(Color::Green));
+
+        let skip = banner(&failing(Status::Skip, "not today"), "↷", false, 60);
+        assert_eq!(skip[0].to_string(), " ↷ SKIP   0.03s  not today");
+        assert_eq!(skip[0].spans[0].style.fg, Some(Color::Yellow));
+    }
+
+    #[test]
+    fn banner_messages_wrap_to_three_rows_at_most() {
+        let long = failing(Status::Fail, &"word ".repeat(60));
+        for hint in [false, true] {
+            let lines = banner(&long, "✗", hint, 40);
+            assert_eq!(lines.len(), 3, "{lines:?}");
+            for line in &lines {
+                assert!(line.width() <= 40, "{line:?}");
+            }
+            let last = lines[2].to_string();
+            assert!(last.contains('…'), "{last}");
+            assert_eq!(last.ends_with("Enter history"), hint, "{last}");
+            // Continuation rows line up under the message.
+            let column = " ".repeat(" ✗ FAIL   0.03s  ".chars().count());
+            assert!(lines[1].to_string().starts_with(&column), "{lines:?}");
+        }
+        // A narrow pane puts the message below the pill.
+        let lines = banner(&long, "✗", true, 20);
+        assert!(lines.len() <= 3);
+        assert_eq!(lines[0].to_string().trim_end(), " ✗ FAIL   0.03s");
+        assert!(lines[1].to_string().starts_with(" word"), "{lines:?}");
+        // A short message beside a hint that does not fit gives the hint a row.
+        let short = failing(Status::Fail, "a b c d e f g");
+        let lines = banner(&short, "✗", true, 34);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[1].to_string().ends_with("Enter history"));
+    }
+
+    #[test]
+    fn the_banner_follows_the_viewed_runs_result() {
+        let (_directory, mut app) = app_on("Plain Test");
+        let screen = text(&draw(&mut app, 70, 20)).join("\n");
+        for absent in ["FAIL", "PASS", "SKIP", "history"] {
+            assert!(!screen.contains(absent), "no result, no banner\n{screen}");
+        }
+        result_for(&mut app, "Plain Test", Status::Fail, "boom happened");
+        let rows = text(&draw(&mut app, 70, 20));
+        let screen = rows.join("\n");
+        assert!(screen.contains("✗ FAIL   0.03s  boom happened"), "{screen}");
+        // The banner sits between the meta block and the source.
+        let at = |needle| rows.iter().position(|r| r.contains(needle)).unwrap();
+        assert!(at("inherited tags") < at("FAIL"), "{screen}");
+        assert!(at("FAIL") < at("Plain Test"), "{screen}");
+    }
+
+    #[test]
+    fn tokens_take_their_design_styles() {
+        let (_directory, mut app) = app_on("Own Setup");
+        let buffer = draw(&mut app, 70, 20);
+        let style = |needle| {
+            let cell = cell(&buffer, needle);
+            (cell.fg, cell.modifier)
+        };
+        let bold = Modifier::BOLD;
+        let none = Modifier::empty();
+        assert_eq!(style("Own Setup"), (Color::Reset, bold), "names");
+        assert_eq!(style("[Setup]"), (Color::DarkGray, bold), "settings");
+        assert_eq!(
+            style("No Operation"),
+            (Color::Reset, none),
+            "setting values"
+        );
+        assert_eq!(style("Set Variable"), (Color::Reset, bold), "keywords");
+        assert_eq!(
+            style("# a comment"),
+            (Color::DarkGray, Modifier::DIM | Modifier::ITALIC),
+            "comments"
+        );
+        let variable = theme::variable_color();
+        assert_eq!(style("${x}="), (variable, none), "variables");
+        assert_eq!(style("${i}    IN"), (variable, none));
+        assert_eq!(style("FOR"), (Color::Magenta, none), "control words");
+        assert_eq!(style("IN RANGE"), (Color::Magenta, none));
+        assert_eq!(style("END"), (Color::Magenta, none));
+        assert_eq!(style("..."), (Color::DarkGray, none), "continuation");
+        assert_eq!(style("two"), (Color::Reset, none), "arguments");
+        // Red, green and yellow mean a status, never syntax.
+        for cell in buffer.content() {
+            assert!(
+                !matches!(cell.fg, Color::Red | Color::Green | Color::Yellow),
+                "{cell:?}"
+            );
+        }
+
+        let (_directory, mut app) = app_on("Plain Test");
+        let buffer = draw(&mut app, 70, 20);
+        let rows = text(&buffer);
+        let y = rows.iter().position(|r| r.contains("[Tags]")).unwrap();
+        let x = rows[y].find(" own").unwrap() + 1;
+        let own = &buffer[(x as u16, y as u16)];
+        assert!(own.modifier.contains(Modifier::UNDERLINED), "tags");
+        let gap = &buffer[(x as u16 - 1, y as u16)];
+        assert!(!gap.modifier.contains(Modifier::UNDERLINED), "separators");
+        let chip = cell(&buffer, "#inherited");
+        assert!(chip.modifier.contains(Modifier::UNDERLINED), "tag chips");
+        let header = token_style(TokenKind::SectionHeader);
+        assert!(
+            header.add_modifier.contains(Modifier::BOLD),
+            "section headers"
+        );
+        assert_eq!(token_style(TokenKind::Separator), Style::default());
+    }
+
+    #[test]
+    fn an_inherited_template_makes_body_rows_data() {
+        let suite = "*** Settings ***\nTest Template    Should Be Equal\n\n\
+                     *** Test Cases ***\nTemplated\n    alpha    alpha\n";
+        let (_directory, mut app) = disk(&[("suite.robot", suite)]);
+        app.cursor = row(&app, "Templated").unwrap();
+        let buffer = draw(&mut app, 60, 10);
+        let screen = text(&buffer).join("\n");
+        assert!(
+            screen.contains("inherited template  Should Be Equal"),
+            "{screen}"
+        );
+        let data = cell(&buffer, "alpha");
+        assert_eq!((data.fg, data.modifier), (Color::Reset, Modifier::empty()));
+    }
+
+    #[test]
+    fn highlighting_off_draws_plain_text() {
+        let (_directory, mut app) = app_on("Own Setup");
+        app.tui.syntax_highlighting = false;
+        let buffer = draw(&mut app, 70, 20);
+        let rows = text(&buffer);
+        let first = rows.iter().position(|r| r.contains("Own Setup")).unwrap();
+        for (y, _) in rows.iter().enumerate().skip(first) {
+            for x in 7..70 {
+                let cell = &buffer[(x, y as u16)];
+                assert_eq!(cell.fg, Color::Reset, "({x}, {y})");
+                assert_eq!(cell.modifier, Modifier::empty(), "({x}, {y})");
+            }
+        }
+        // The inherited teardown is plain too.
+        let teardown = cell(&buffer, "Log    Suite teardown");
+        assert_eq!(teardown.modifier, Modifier::empty());
+    }
+
+    #[test]
+    fn the_gutter_numbers_source_lines_from_the_tests_first_line() {
+        let (_directory, mut app) = app_on("Own Setup");
+        let buffer = draw(&mut app, 70, 20);
+        let rows = text(&buffer);
+        let first = rows.iter().position(|r| r.contains("Own Setup")).unwrap();
+        let expected = [
+            "  12  Own Setup",
+            "  13      [Setup]    No Operation",
+            "  14      # a comment",
+            "  15      ${x}=    Set Variable    1",
+            "  16      FOR    ${i}    IN RANGE    2",
+            "  17          Log    ${i}",
+            "  18      END",
+            "  19      Log    one",
+            "  20      ...    two",
+        ];
+        for (at, line) in expected.into_iter().enumerate() {
+            assert_eq!(rows[first + at].trim_end(), line);
+        }
+        let number = &buffer[(3, first as u16)];
+        assert_eq!(number.fg, Color::DarkGray);
+        assert!(number.modifier.contains(Modifier::DIM));
+        // Wider numbers widen the gutter.
+        assert_eq!(digits(9), 1);
+        assert_eq!(digits(1000), 4);
+    }
+
+    #[test]
+    fn tabs_and_wide_characters_keep_their_width_and_overflow_ends_in_an_ellipsis() {
+        let mut state = LineState::in_section(Section::TestCases);
+        let line = source_line(3, 3, "\tLog\t😀 héllo", Some(&mut state), 80);
+        assert_eq!(line.to_string(), "  3      Log    😀 héllo");
+        assert_eq!(line.width(), 5 + 4 + 3 + 4 + 2 + 6);
+        let wide = "    Log    😀😀😀😀 漢字漢字";
+        for width in 6..40 {
+            let mut state = LineState::in_section(Section::TestCases);
+            let line = source_line(3, 3, wide, Some(&mut state), width);
+            assert!(line.width() <= width, "{width}: {line:?}");
+            assert_eq!(line.to_string().ends_with('…'), width < 5 + 28, "{width}");
+        }
+        let plain = source_line(3, 3, "\tx", None, 80);
+        assert_eq!(plain.to_string(), "  3      x");
+        assert_eq!(fit(Line::raw("abcdef"), 4).to_string(), "abc…");
+        assert_eq!(fit(Line::raw("ab😀"), 3).to_string(), "ab…");
+        assert_eq!(fit(Line::raw("abc"), 3).to_string(), "abc");
+    }
+
+    #[test]
+    fn scrolling_is_clamped_to_the_last_screenful() {
+        let (_directory, mut app) = app_on("Own Setup");
+        app.source_scroll = 1000;
+        let rows = text(&draw(&mut app, 70, 5));
+        // Meta (path, tags, teardown), a blank row, nine source lines.
+        assert_eq!(app.source_scroll, 4 + 9 - 5);
+        assert!(rows[4].contains("...    two"), "{rows:#?}");
+        app.source_scroll = 2;
+        let rows = text(&draw(&mut app, 70, 5));
+        assert_eq!(app.source_scroll, 2);
+        assert!(rows[0].contains("inherited teardown"), "{rows:#?}");
+        assert!(rows[2].contains("Own Setup"), "{rows:#?}");
+        // A suite row scrolls its summary the same way.
+        app.cursor = row(&app, "Suite").unwrap();
+        app.source_scroll = 1000;
+        draw(&mut app, 70, 1);
+        assert_eq!(app.source_scroll, 1, "title and one summary row");
+    }
+
+    #[test]
+    fn groups_list_their_failures_without_repeating_the_selection_count() {
+        let (_directory, mut app) = app_on("Own Setup");
+        result_for(&mut app, "Own Setup", Status::Fail, "boom");
+        app.cursor = row(&app, "Suite").unwrap();
+        let screen = text(&draw(&mut app, 70, 12)).join("\n");
+        assert!(screen.contains("suite · suite.robot · 2 tests"), "{screen}");
+        assert!(screen.contains("Failed in the viewed run"), "{screen}");
+        assert!(screen.contains("✗ Own Setup"), "{screen}");
+        assert!(!screen.contains("selected"), "{screen}");
+    }
+
+    #[test]
+    fn tiny_areas_never_panic() {
+        let (_directory, mut app) = app_on("Own Setup");
+        let message = "long message ".repeat(30);
+        result_for(&mut app, "Own Setup", Status::Fail, &message);
+        for label in ["Own Setup", "Suite"] {
+            app.cursor = row(&app, label).unwrap();
+            for width in 1..12 {
+                for height in 1..6 {
+                    app.source_scroll = usize::from(width * height);
+                    draw(&mut app, width, height);
+                }
+            }
+        }
+        let result = failing(Status::Fail, &"x ".repeat(100));
+        for width in 0..40 {
+            let lines = banner(&result, "✗", true, width);
+            assert!(lines.len() <= BANNER_ROWS, "{width}: {lines:?}");
+            for line in &lines {
+                assert!(line.width() <= width, "{width}: {line:?}");
+            }
+        }
+        // Nothing under the cursor: the empty state.
+        app.cursor = usize::MAX;
+        draw(&mut app, 30, 3);
     }
 }
