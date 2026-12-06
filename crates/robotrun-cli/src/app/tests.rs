@@ -728,6 +728,17 @@ fn characterize_review_reports_filter_and_plan_errors_but_still_opens() {
 }
 
 #[test]
+fn a_review_is_not_toasted_the_dialog_says_it() {
+    let (_directory, mut app) = small();
+    command(&mut app, Command::SelectAllMatching);
+    key(&mut app, KeyCode::Char('r'));
+    assert_eq!(app.notice, "Review 3 tests before starting");
+    assert_eq!(app.toast, None, "the dialog counts the tests");
+    let screen = screen(&mut app, 120, 35);
+    assert!(!screen.contains("before starting"), "{screen}");
+}
+
+#[test]
 fn characterize_review_scope_cycles_and_updates_the_preview() {
     let (_directory, mut app) = disk(&[("suite.robot", THREE)]);
     for name in ["One", "Two"] {

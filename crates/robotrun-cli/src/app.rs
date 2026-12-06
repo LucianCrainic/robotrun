@@ -283,9 +283,13 @@ impl App {
             }
             notice => notice_text(notice),
         };
-        // The explorer's border counts the selection and the header shows a
-        // starting run: those notices are not repeated in a toast.
-        if matches!(notice, Notice::SelectionChanged { .. } | Notice::Launching) {
+        // The explorer's border counts the selection, the header shows a
+        // starting run and the review dialog its tests or runs: those
+        // notices are not repeated in a toast.
+        if matches!(
+            notice,
+            Notice::SelectionChanged { .. } | Notice::Launching | Notice::Review { .. }
+        ) {
             self.notice = text;
             return;
         }
