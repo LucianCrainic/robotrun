@@ -1,10 +1,11 @@
 //! Environment discovery, probing, selection and runs in an environment
 //! (ADR 0002 D4), against fake home trees. Probes and runs use `/bin/sh`
 //! interpreters on Unix; the real probe needs ROBOTRUN_TEST_PYTHON.
+#[cfg(unix)]
+use robotrun_core::engine::Engine;
 use robotrun_core::{
     config::Config,
     discovery,
-    engine::Engine,
     environments::{
         self, ActiveEnvironment, DiscoveryInput, EnvReason, EnvSource, Environment, Probe,
     },
@@ -16,7 +17,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Instant,
 };
 use tempfile::TempDir;
 
@@ -372,9 +373,9 @@ mod probing {
             &format!("echo $$ > '{}'\nexec sleep 30", pid_file.display()),
         );
         let started = Instant::now();
-        let probe = environments::probe(&python, Duration::from_millis(500)).await;
+        let probe = environments::probe(&python, std::time::Duration::from_millis(500)).await;
         assert!(matches!(&probe, Probe::Failed(reason) if reason.contains("no answer")));
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
         let pid: i32 = fs::read_to_string(&pid_file)
             .unwrap()
             .trim()
@@ -456,8 +457,9 @@ async fn the_test_python_reports_robot_framework() {
     }
 }
 
+#[cfg(unix)]
 async fn next(events: &mut tokio::sync::mpsc::Receiver<CoreEvent>) -> CoreEvent {
-    tokio::time::timeout(Duration::from_secs(30), events.recv())
+    tokio::time::timeout(std::time::Duration::from_secs(30), events.recv())
         .await
         .expect("timed out waiting for an engine event")
         .expect("the engine stopped")
