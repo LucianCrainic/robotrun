@@ -68,6 +68,15 @@ impl Pty {
         let child = Command::new(env!("CARGO_BIN_EXE_robotrun"))
             .args(args)
             .env("TERM", "xterm-256color")
+            // Never read the developer's config or write their state (ADR 0002 D1, D3).
+            .env("HOME", isolated_home())
+            .env("USERPROFILE", isolated_home())
+            .env("XDG_CONFIG_HOME", isolated_home().join("config"))
+            .env("XDG_STATE_HOME", isolated_home().join("state"))
+            .env_remove("VIRTUAL_ENV")
+            .env_remove("CONDA_PREFIX")
+            .env_remove("WORKON_HOME")
+            .env_remove("PYENV_ROOT")
             .stdin(Stdio::from(self.slave.try_clone().unwrap()))
             .stdout(Stdio::from(self.slave.try_clone().unwrap()))
             .stderr(Stdio::from(self.slave.try_clone().unwrap()))
@@ -321,4 +330,10 @@ fn quitting_with_ctrl_c_during_a_run_reaps_the_engine() {
         (!alive(pid)).then_some(())
     });
     assert_restored(&before, &pty.termios());
+}
+
+/// One throwaway home directory shared by every child of this test binary.
+fn isolated_home() -> &'static std::path::Path {
+    static HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| tempfile::tempdir().unwrap()).path()
 }

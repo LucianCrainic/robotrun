@@ -17,7 +17,7 @@ struct Args {
     /// Project directory or suite; defaults to the current directory.
     #[arg(default_value = ".")]
     path: PathBuf,
-    /// TOML configuration (default: robotrun.toml in the opened project).
+    /// TOML configuration (default: ~/.config/robotrun/config.toml).
     #[arg(long)]
     config: Option<PathBuf>,
     /// Include paths excluded by .gitignore.

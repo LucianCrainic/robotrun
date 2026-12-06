@@ -127,7 +127,7 @@ pub fn plan(
     validate_extra_args(&config.extra_args)?;
     if std::env::var_os("ROBOT_OPTIONS").is_some_and(|s| !s.is_empty()) {
         bail!(
-            "ROBOT_OPTIONS is set and can change the confirmed execution plan. Unset it and configure supported options in robotrun.toml instead"
+            "ROBOT_OPTIONS is set and can change the confirmed execution plan. Unset it and configure supported options in [robot] of the robotrun configuration instead"
         );
     }
     let mut ids = HashSet::new();
