@@ -224,10 +224,15 @@ fn result(long_name: &str, status: Status) -> TestResult {
         line: None,
         status,
         message: String::new(),
+        start: None,
+        elapsed: None,
     }
 }
 fn results(tests: Vec<TestResult>) -> Result<RunResults, String> {
-    Ok(RunResults { tests })
+    Ok(RunResults {
+        tests,
+        ..Default::default()
+    })
 }
 fn finish(s: &mut Session, results: Result<RunResults, String>) -> Vec<E> {
     ev(
@@ -541,6 +546,7 @@ fn console_progress_marks_live_status_and_running_test_then_flashes() {
                     message: "late failure".into(),
                     ..result("Project.Suite.Test 0", Status::Fail)
                 }],
+                ..Default::default()
             }),
         },
     );

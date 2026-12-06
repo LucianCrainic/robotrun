@@ -4,7 +4,7 @@ use quick_xml::{
     Reader,
     events::{BytesStart, Event},
 };
-use std::{io::BufRead, path::PathBuf};
+use std::{io::BufRead, path::PathBuf, time::Duration};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -20,10 +20,18 @@ pub struct TestResult {
     pub line: Option<usize>,
     pub status: Status,
     pub message: String,
+    /// The test's start time as Robot wrote it (not parsed yet: always `None`).
+    pub start: Option<String>,
+    /// The test's duration (not parsed yet: always `None`).
+    pub elapsed: Option<Duration>,
 }
 #[derive(Clone, Debug, Default)]
 pub struct RunResults {
     pub tests: Vec<TestResult>,
+    /// The top suite's start time as Robot wrote it (not parsed yet: always `None`).
+    pub start: Option<String>,
+    /// The top suite's duration (not parsed yet: always `None`).
+    pub elapsed: Option<Duration>,
 }
 impl RunResults {
     pub fn passed(&self) -> usize {
@@ -131,6 +139,8 @@ pub fn parse(input: impl BufRead) -> Result<RunResults> {
                             line: attr(e, "line")?.and_then(|s| s.parse().ok()),
                             status: Status::Fail,
                             message: String::new(),
+                            start: None,
+                            elapsed: None,
                         });
                         test_depth = depth;
                         got_status = false;

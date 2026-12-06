@@ -307,6 +307,7 @@ fn console_progress_marks_live_status_and_running_test_then_flashes() {
                     message: "late failure".into(),
                     ..result("Project.Suite.Test 0", Status::Fail)
                 }],
+                ..Default::default()
             }),
         },
     );

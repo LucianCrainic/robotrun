@@ -678,7 +678,10 @@ mod tests {
     }
     /// Final results (or a reconciliation error) installed without a run.
     fn install(app: &mut App, results: Result<Vec<TestResult>, String>) {
-        let results = results.map(|tests| RunResults { tests });
+        let results = results.map(|tests| RunResults {
+            tests,
+            ..Default::default()
+        });
         let elapsed = Duration::ZERO;
         let cancelled = false;
         let code = Some(0);
@@ -743,6 +746,8 @@ mod tests {
             line: Some(12),
             status,
             message: message.into(),
+            start: None,
+            elapsed: None,
         }
     }
 

@@ -34,6 +34,15 @@ impl fmt::Display for Scope {
     }
 }
 
+/// What a plan runs: tests with `robot`, or a `rebot --merge` of earlier runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PlanKind {
+    #[default]
+    Run,
+    /// History run ids, oldest first by run start.
+    Merge { sources: Vec<String> },
+}
+
 #[derive(Clone, Debug)]
 pub struct ExecutionPlan {
     pub root: PathBuf,
@@ -48,6 +57,10 @@ pub struct ExecutionPlan {
     pub expected_tests: Vec<(String, PathBuf)>,
     pub source_stamps: Vec<(PathBuf, Option<SystemTime>, u64)>,
     pub selection_file: Option<(PathBuf, String)>,
+    pub kind: PlanKind,
+    /// The selected environment's root: the child gets `VIRTUAL_ENV` and its
+    /// scripts directory first on `PATH`.
+    pub virtual_env: Option<PathBuf>,
 }
 
 impl ExecutionPlan {
@@ -298,6 +311,8 @@ pub fn plan(
             .collect(),
         source_stamps: project.source_stamps.clone(),
         selection_file,
+        kind: PlanKind::Run,
+        virtual_env: None,
     })
 }
 

@@ -356,6 +356,8 @@ mod tests {
             expected_tests: Vec::new(),
             source_stamps: Vec::new(),
             selection_file: None,
+            kind: Default::default(),
+            virtual_env: None,
         })
     }
 

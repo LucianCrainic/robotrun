@@ -607,6 +607,8 @@ mod tests {
                 line: Some(test.start_line),
                 status: status[i % 3],
                 message: String::new(),
+                start: None,
+                elapsed: None,
             })
             .collect::<Vec<_>>();
         let passed = results.iter().filter(|r| r.status == Status::Pass).count();
@@ -622,7 +624,10 @@ mod tests {
                 code: Some(1),
                 cancelled: false,
                 elapsed: Duration::from_millis(12_345),
-                results: Ok(RunResults { tests: results }),
+                results: Ok(RunResults {
+                    tests: results,
+                    ..Default::default()
+                }),
             },
             start,
         );
