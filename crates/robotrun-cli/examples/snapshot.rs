@@ -411,7 +411,7 @@ impl Demo {
                 results: self.results(&["T02", "T03"], &["T03-TC02"]),
                 environment: venv.clone(),
                 pinned: false,
-                merged: &["run-20261205-171530-0000", "run-20261205-165912-0000"],
+                merged: &["run-20261205-165912-0000", "run-20261205-171530-0000"],
             },
             Past {
                 id: "run-20261205-171530-0000",
