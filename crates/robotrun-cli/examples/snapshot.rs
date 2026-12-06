@@ -46,7 +46,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const MODES: [&str; 14] = [
+const MODES: [&str; 15] = [
     "source",
     "filters",
     "output",
@@ -55,6 +55,7 @@ const MODES: [&str; 14] = [
     "failed",
     "history",
     "history-merge",
+    "history-delete",
     "env-picker",
     "zoom-explorer",
     "zoom-detail",
@@ -710,25 +711,40 @@ fn scene(mode: &str) -> Result<Demo> {
             demo.freeze(5.0);
         }
         "running" => demo.running(),
-        "output" | "zoom-detail" => {
+        "output" => {
             demo.finish();
             demo.app.show_pane(Pane::Output);
-            if mode == "zoom-detail" {
-                demo.key(KeyCode::Char('z'), 15.2);
-            }
         }
         "results" => {
             demo.finish();
             demo.key(KeyCode::Char('3'), 15.2);
         }
-        "failed" | "narrow" | "wide" | "stacked" | "zoom-explorer" => {
+        "failed" | "narrow" | "wide" | "stacked" | "zoom-explorer" | "zoom-detail" => {
             demo.finish();
             demo.on_failure();
             match mode {
                 "stacked" => demo.key(KeyCode::Char('\\'), 15.2),
                 "zoom-explorer" => demo.key(KeyCode::Char('z'), 15.2),
+                // The failed test's source and result banner, full width
+                // (the Output tab has its own mode).
+                "zoom-detail" => {
+                    demo.app.detail_focus = true;
+                    demo.key(KeyCode::Char('z'), 15.2);
+                }
                 _ => {}
             }
+        }
+        "history-delete" => {
+            // Mark a source of the merged run and the cancelled run, then `d`.
+            demo.key(KeyCode::Char('3'), 2.0);
+            for at in [2.1, 2.2, 2.3] {
+                demo.key(KeyCode::Char('j'), at);
+            }
+            demo.key(KeyCode::Char(' '), 2.4);
+            demo.key(KeyCode::Char('j'), 2.5);
+            demo.key(KeyCode::Char(' '), 2.6);
+            demo.key(KeyCode::Char('d'), 3.0);
+            demo.freeze(5.0);
         }
         "history" | "history-merge" => {
             demo.key(KeyCode::Char('3'), 2.0);
