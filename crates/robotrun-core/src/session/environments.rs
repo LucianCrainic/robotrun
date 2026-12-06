@@ -299,7 +299,7 @@ impl Session {
     }
 
     /// What a run started now records as its environment (`EnvRecord`):
-    /// the discovered environment, an interpreter (`--python`, `robot.python`)
+    /// the discovered environment, an interpreter (`--python`)
     /// named by the discovered environment that holds it or by its path, a
     /// `--robot` command by itself; `None` for `robot.command` on `PATH`.
     /// No I/O: an interpreter outside every discovered environment is named
@@ -460,21 +460,8 @@ impl Session {
         {
             return pick(remembered, EnvReason::Remembered);
         }
-        let default = self.config.environments.default.trim();
-        if !default.is_empty() {
-            let home = self
-                .environment_selection
-                .discovery
-                .as_ref()
-                .map(|input| input.home.clone())
-                .unwrap_or_default();
-            if let Some(environment) = self
-                .environments
-                .iter()
-                .find(|environment| matches_default(environment, default, &home))
-            {
-                return pick(&environment.interpreter, EnvReason::Default);
-            }
+        if let Some(environment) = self.default_environment() {
+            return pick(&environment.interpreter, EnvReason::Default);
         }
         for environment in &self.environments {
             if environment.source != EnvSource::Project {
@@ -507,9 +494,23 @@ impl Session {
         fallback
     }
 
+    /// The discovered environment `environments.default` names, if any.
+    fn default_environment(&self) -> Option<&Environment> {
+        let default = self.config.environments.default.trim();
+        if default.is_empty() {
+            return None;
+        }
+        let home = (self.environment_selection.discovery.as_ref())
+            .map(|input| input.home.clone())
+            .unwrap_or_default();
+        (self.environments.iter()).find(|environment| matches_default(environment, default, &home))
+    }
+
     /// `PromptEnvironment`, decided once when the first discovery's probes
-    /// settle: no CLI override, no remembered choice, no default, nothing
-    /// picked, and more than one environment with Robot.
+    /// settle: no CLI override, no remembered choice that still exists, no
+    /// default that matches, nothing picked, and more than one environment
+    /// with Robot. A default that matches no discovered environment counts
+    /// as unset and is reported (`EnvironmentDefaultNotFound`).
     fn prompt_environment(&mut self) -> Vec<Effect> {
         let selection = &self.environment_selection;
         if selection.prompt_decided
@@ -537,15 +538,24 @@ impl Session {
             .iter()
             .filter(|environment| matches!(environment.probe, Probe::Ready { robot: Some(_), .. }))
             .count();
-        if self.config.executable_override
-            || self.state.environment.is_some()
-            || !self.config.environments.default.trim().is_empty()
-            || picked
-            || with_robot < 2
-        {
-            return vec![];
+        let remembered = self.state.robot_command_picked()
+            || (self.state.environment.as_ref())
+                .is_some_and(|interpreter| self.find_environment(interpreter).is_some());
+        let default = self.config.environments.default.trim();
+        let default_found = self.default_environment().is_some();
+        let mut effects = vec![];
+        if self.config.executable_override {
+            return effects;
         }
-        vec![Effect::PromptEnvironment]
+        if !default.is_empty() && !default_found {
+            effects.push(Effect::Notify(Notice::EnvironmentDefaultNotFound {
+                default: default.to_owned(),
+            }));
+        }
+        if !(remembered || default_found || picked || with_robot < 2) {
+            effects.push(Effect::PromptEnvironment);
+        }
+        effects
     }
 }
 
