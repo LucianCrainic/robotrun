@@ -666,3 +666,66 @@ Every Gate 2b name is present. Bodies changed: `tests/terminal.rs` (4 tests, the
 - `ui::keymap::tests::enter_says_merge_for_a_merge_review_and_run_otherwise`
 - `ui::picker::tests::a_scan_under_way_spins_instead_of_saying_nothing_was_found`
 - `ui::source::tests::groups_say_why_the_environment_in_use_may_not_run`
+
+## ADR 0002 Gate 4 — 574 tests outside the GUI (517 + 58 new − 1 renamed) and 25 GUI tests, 0 skipped
+
+Every Gate 3 name is present except one rename: `dirs::tests::a_missing_home_leaves_relative_paths` → `dirs::tests::a_missing_home_derives_no_relative_paths` (the reviewed behaviour changed: no relative paths without a home). Bodies changed (ADR 0002 §13): `tests/history.rs::scanning_lists_runs_newest_first_and_never_fails_because_of_one` (run-pattern names; foreign directories are not listed); `engine::history::tests::only_run_directories_are_deletable` (a named non-run directory is not deletable); `engine::history::tests::recording_stamps_the_start_as_now_minus_elapsed` (write ticket); `tests/configuration.rs::history_dir_expands_project_and_tilde_and_keeps_absolute_paths` (`<name>-<hash>`); `tests/environments.rs::the_test_python_reports_robot_framework` (30 s test timeout); `tests/merge.rs::a_later_failure_wins_with_rebot_beside_the_robot_command` (absolute interpreter); `engine::environments::tests::at_most_the_parallelism_limit_probes_run_at_once` (test-only probe timeout, 30 s gate); `config_commands::print_config_shows_the_file_and_the_effective_values` (`runs/empty-<hash>`); `cli_overrides` TUI config tests (`notify`); `tests/configuration.rs::default_file_parses_to_the_built_in_defaults` (key count); `ui::keymap_tests` (delete confirmation `y` only, scroll keys); `app::history::tests::d_deletes_the_marks_else_the_cursor_and_a_delete_clears_the_marks` (waits out the 150 ms pause); `ui::history::tests::the_delete_confirmation_lists_directories_and_merged_runs_that_lose_a_source` (new foot); three `tests/terminal.rs` stop-dialog checks (wait for the dialog); `tests/flows.rs` delete flow (pause, typeahead check) and interpreter resolution; `tests/list_output.rs` (isolated home). New:
+
+- `a_default_or_remembered_choice_that_matches_nothing_does_not_stop_the_prompt`
+- `a_long_line_of_unclosed_variables_tokenizes_in_linear_time`
+- `a_pending_delete_emptied_by_another_delete_is_dismissed`
+- `a_pinned_run_whose_sidecar_has_one_bad_value_is_never_pruned`
+- `a_terminating_signal_during_a_run_reaps_the_engine_and_restores_the_terminal`
+- `an_active_merges_sources_cannot_be_deleted`
+- `app::history::tests::o_never_opens_a_symbolic_link_or_a_file_outside_the_run`
+- `app::mouse::tests::a_click_on_a_history_row_moves_its_cursor_like_a_key`
+- `app::mouse::tests::a_click_on_a_tab_title_shows_that_tab`
+- `app::mouse::tests::a_click_on_a_tree_row_moves_the_cursor_there_and_focuses_the_explorer`
+- `app::mouse::tests::modals_ignore_clicks_and_the_wheel_scrolls_only_their_lists`
+- `app::mouse::tests::the_wheel_scrolls_the_delete_confirmation_and_a_click_cannot_answer_it`
+- `app::mouse::tests::the_wheel_scrolls_the_pane_under_the_pointer`
+- `app::mouse::tests::without_tui_mouse_every_event_is_ignored`
+- `app::picker::tests::a_paste_joins_the_picker_query`
+- `app::picker::tests::the_first_run_prompt_waits_until_no_text_field_is_in_edit`
+- `app::tests::a_finished_run_rings_or_notifies_only_as_configured`
+- `app::tests::a_paste_reaches_a_text_field_only_and_never_acts_as_keys`
+- `app::tests::shift_y_in_source_copies_the_result_message`
+- `app::tests::the_delete_confirmation_answers_y_only_and_not_right_after_it_opens`
+- `app::tests::y_copies_the_long_name_or_the_run_directory_over_osc_52`
+- `app::tests::y_never_puts_control_characters_on_the_clipboard`
+- `bracketed_paste_reaches_the_search_only_and_ends_with_the_session`
+- `cli::tests::list_output_escapes_control_characters_only_on_a_terminal`
+- `dirs::tests::a_missing_home_derives_no_relative_paths`
+- `dirs::tests::the_account_home_comes_from_the_password_database`
+- `environments::tests::home_sources_are_not_searched_without_a_known_home`
+- `environments::tests::relative_search_paths_are_inside_the_project`
+- `history::tests::only_robotrun_run_names_are_run_directories`
+- `list_output_on_a_terminal_escapes_control_characters`
+- `mouse_capture_follows_the_config_and_is_released_on_exit`
+- `only_a_panic_on_the_ui_thread_restores_the_terminal`
+- `pin_read_backs_that_arrive_out_of_order_are_ignored`
+- `piped_list_output_keeps_the_bytes_of_names_and_tags`
+- `probing::a_robot_module_where_the_probe_runs_is_not_imported`
+- `probing::the_probe_runs_in_the_interpreters_directory`
+- `projects_with_the_same_name_get_their_own_history_directory`
+- `prune_candidates_spare_runs_without_a_readable_sidecar`
+- `quitting_does_not_wait_for_blocking_work_that_never_ends`
+- `retention_and_deletion_never_touch_directories_robotrun_did_not_name`
+- `sidecar_writes_of_one_run_land_in_the_order_requested`
+- `sidecars_that_are_not_small_regular_files_are_not_read`
+- `syntax::tests::bracket_tables_agree_with_closing_searches`
+- `the_history_directory_must_be_a_directory_of_its_own`
+- `ui::chrome::tests::a_long_environment_name_is_shortened_in_the_middle_before_it_goes`
+- `ui::history::tests::the_delete_confirmation_lists_every_directory_scrolls_and_counts_every_pinned_run`
+- `ui::history::tests::y_waits_for_a_terminal_large_enough_to_show_what_is_deleted`
+- `ui::keymap::tests::altgr_characters_type_and_bind_like_plain_ones`
+- `ui::mouse::tests::a_cell_hits_the_innermost_region_drawn_there`
+- `ui::osc::tests::a_notification_is_osc_9_without_control_characters`
+- `ui::osc::tests::base64_matches_the_rfc_4648_vectors`
+- `ui::osc::tests::copy_is_osc_52_and_caps_its_payload_at_a_character_boundary`
+- `ui::osc::tests::the_clipboard_gets_no_control_characters`
+- `ui::output::tests::tabs_in_console_output_reach_the_next_tab_stop`
+- `ui::tests::escapes_queued_with_the_exit_are_written_before_the_session_ends`
+- `without_a_known_home_the_default_file_is_not_read`
+- `without_a_known_home_the_project_state_is_neither_read_nor_saved`
+- `working_directory_errors_from_the_file_name_file_line_and_key`
