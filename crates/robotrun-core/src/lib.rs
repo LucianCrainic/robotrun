@@ -9,4 +9,5 @@ pub mod model;
 pub mod protocol;
 pub mod session;
 pub mod startup;
+pub mod syntax;
 pub mod tree;
