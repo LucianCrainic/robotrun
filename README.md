@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/Rust-1.88%2B-9B481F" alt="Rust 1.88 or later">
   <img src="https://img.shields.io/badge/Ratatui-0.30.2-28544F" alt="Ratatui 0.30.2">
   <img src="https://img.shields.io/badge/Robot%20Framework-7.x-28544F" alt="Robot Framework 7.x">
-  <img src="https://img.shields.io/badge/version-0.1.0-355F80" alt="Version 0.1.0">
+  <img src="https://img.shields.io/badge/version-0.2.0-355F80" alt="Version 0.2.0">
   <img src="https://img.shields.io/badge/status-heavy%20development-785518" alt="Status: heavy development">
 </p>
 
@@ -30,6 +30,8 @@ robotrun --init-config
 ```sh
 robotrun path/to/project      # or just `robotrun` inside the project
 ```
+
+<img src="docs/explorer.svg" alt="RobotRun after a run with one failure: the test tree with statuses and durations, and the failed test's source with its result banner">
 
 The explorer on the left shows directories, suites and tests. The detail pane on the right has three tabs: **1 Source**, **2 Output** and **3 History**. The keys that matter:
 
