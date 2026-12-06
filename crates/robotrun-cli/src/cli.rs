@@ -1,4 +1,5 @@
-use clap::Parser;
+use clap::{Parser, builder::PossibleValuesParser, builder::TypedValueParser};
+use robotrun_core::config::{Accent, ConfigOverrides, IconStyle};
 use std::path::PathBuf;
 
 /// Robot Framework test explorer and interactive runner.
@@ -38,12 +39,30 @@ pub struct Cli {
     #[arg(long, default_value = "")]
     pub tags: String,
     /// Explorer glyphs: unicode (default) or nerd (requires a Nerd Font).
-    #[arg(long, value_enum)]
-    pub icons: Option<crate::config::IconStyle>,
+    #[arg(long, value_parser = PossibleValuesParser::new(IconStyle::VARIANTS)
+        .map(|value| value.parse::<IconStyle>().unwrap()))]
+    pub icons: Option<IconStyle>,
     /// Focus/cursor color from the terminal palette (default: terminal foreground).
-    #[arg(long, value_enum)]
-    pub accent: Option<crate::config::Accent>,
+    #[arg(long, value_parser = PossibleValuesParser::new(Accent::VARIANTS)
+        .map(|value| value.parse::<Accent>().unwrap()))]
+    pub accent: Option<Accent>,
     /// Substring search across test names.
     #[arg(long, default_value = "")]
     pub search: String,
+}
+impl Cli {
+    /// The flags that override `robotrun.toml`.
+    pub fn overrides(&self) -> ConfigOverrides {
+        ConfigOverrides {
+            robot: self.robot.clone(),
+            python: self.python.clone(),
+            working_dir: self.working_dir.clone(),
+            output_dir: self.output_dir.clone(),
+            python_paths: self.python_paths.clone(),
+            variables: self.variables.clone(),
+            extra_args: self.extra_args.clone(),
+            icons: self.icons,
+            accent: self.accent,
+        }
+    }
 }

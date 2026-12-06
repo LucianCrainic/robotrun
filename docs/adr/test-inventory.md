@@ -130,3 +130,65 @@ Real-engine tests ran with Robot Framework 7.5.1 (`ROBOTRUN_TEST_PYTHON` set).
 | `tests/terminal.rs` | `cancelling_during_launch_kills_the_version_probe` | crates/robotrun-cli/tests/terminal.rs |
 | `tests/terminal.rs` | `quitting_during_an_active_run_reaps_the_engine_and_restores_the_terminal` | crates/robotrun-cli/tests/terminal.rs |
 | `tests/terminal.rs` | `real_terminal_navigation_input_and_exit_restore_raw_mode` | crates/robotrun-cli/tests/terminal.rs |
+
+## Gate 1/2 — 153 tests (120 from Gate 0 + 33 new), 0 skipped
+
+Generated from `cargo test --workspace --all-features -- --list`. Real-engine tests ran
+with Robot Framework 7.5.1 (`ROBOTRUN_TEST_PYTHON` set). Every Gate 0 test exists under
+its unchanged name; only the target moved. No test was removed or skipped.
+
+### Moved (old target → new target)
+
+| Old target | Tests | New target |
+|---|---|---|
+| `unittests` (`robotrun` src/lib.rs) | `execution::progress::tests::*` (3), `execution::results::tests::*` (4), `execution::runner::tests::*` (3), `model::tests::*` (2) | `robotrun-core` unittests (crates/robotrun-core/src/lib.rs) |
+| `unittests` (`robotrun` src/lib.rs) | `app::tests::*` (32), `ui::tests::*` (6), `ui::execution::tests::*` (8), `ui::explorer::tests::*` (8), `ui::filters::tests::*` (2), `ui::help::tests::*` (1), `ui::theme::tests::*` (4) | `robotrun` unittests (crates/robotrun-cli/src/lib.rs) |
+| `tests/configuration.rs` | `configuration_paths_are_relative_to_opened_project_and_cli_overrides`, `missing_explicit_config_and_unknown_keys_are_errors` (rewritten against `Config::load(input, config_path, &ConfigOverrides)`, same assertions) | crates/robotrun-core/tests/configuration.rs |
+| `tests/discovery.rs` | all 18 | crates/robotrun-core/tests/discovery.rs |
+| `tests/execution.rs` | all 4 | crates/robotrun-core/tests/execution.rs |
+| `tests/filtering.rs` | all 4 | crates/robotrun-core/tests/filtering.rs |
+| `tests/planning.rs` | all 14 | crates/robotrun-core/tests/planning.rs |
+| `tests/list_output.rs` | all 2 (fixtures moved to crates/robotrun-cli/tests/fixtures/) | crates/robotrun-cli/tests/list_output.rs |
+| `tests/terminal.rs` | all 3 | crates/robotrun-cli/tests/terminal.rs |
+
+### New
+
+| Target | Test |
+|---|---|
+| `robotrun-core` unittests | `model::tests::relative_paths_show_the_root_name_and_keep_outside_paths` |
+| crates/robotrun-core/tests/configuration.rs | `toml_sets_every_field` |
+| crates/robotrun-core/tests/configuration.rs | `defaults_apply_without_a_configuration_file` |
+| crates/robotrun-core/tests/configuration.rs | `relative_paths_resolve_against_an_opened_directory` |
+| crates/robotrun-core/tests/configuration.rs | `relative_paths_resolve_against_the_directory_of_an_opened_file` |
+| crates/robotrun-core/tests/configuration.rs | `explicit_executable_paths_are_anchored_and_bare_commands_use_path` |
+| crates/robotrun-core/tests/configuration.rs | `robot_override_clears_configured_python` |
+| crates/robotrun-core/tests/configuration.rs | `python_override_replaces_configured_python_and_keeps_robot` |
+| crates/robotrun-core/tests/configuration.rs | `scalar_overrides_replace_configured_values` |
+| crates/robotrun-core/tests/configuration.rs | `list_overrides_extend_after_configured_values` |
+| crates/robotrun-core/tests/configuration.rs | `explicit_configuration_replaces_the_project_file` |
+| crates/robotrun-core/tests/configuration.rs | `example_configuration_parses` |
+| crates/robotrun-core/tests/configuration.rs | `unknown_key_is_an_error_naming_the_file` |
+| crates/robotrun-core/tests/configuration.rs | `missing_explicit_config_is_an_error` |
+| crates/robotrun-core/tests/configuration.rs | `missing_input_is_an_error` |
+| crates/robotrun-core/tests/configuration.rs | `invalid_working_directory_is_an_error` |
+| crates/robotrun-core/tests/configuration.rs | `icon_style_and_accent_parse_every_variant_like_toml` |
+| crates/robotrun-core/tests/configuration.rs | `icon_style_and_accent_reject_unknown_values` |
+| crates/robotrun-core/tests/startup.rs | `discover_finds_the_demo_project` |
+| crates/robotrun-core/tests/startup.rs | `discover_rejects_a_project_without_executable_tests` |
+| crates/robotrun-core/tests/startup.rs | `discover_reports_a_missing_path` |
+| crates/robotrun-core/tests/startup.rs | `failed_environment_probe_becomes_a_warning` |
+| crates/robotrun-core/tests/dependencies.rs | `core_has_no_ui_dependencies` |
+| crates/robotrun-cli/tests/cli_overrides.rs | `every_flag_maps_to_config_overrides` |
+| crates/robotrun-cli/tests/cli_overrides.rs | `python_flag_maps_to_config_overrides` |
+| crates/robotrun-cli/tests/cli_overrides.rs | `absent_flags_leave_overrides_empty` |
+| crates/robotrun-cli/tests/cli_overrides.rs | `non_override_flags_stay_on_the_cli` |
+| crates/robotrun-cli/tests/cli_overrides.rs | `robot_conflicts_with_python` |
+| crates/robotrun-cli/tests/cli_overrides.rs | `icons_and_accent_accept_every_variant` |
+| crates/robotrun-cli/tests/cli_overrides.rs | `invalid_icons_and_accent_values_are_rejected` |
+| crates/robotrun-cli/tests/help_output.rs | `help_output_is_unchanged` (fixture captured from the pre-move binary) |
+| crates/robotrun-cli/tests/help_output.rs | `invalid_icons_error_is_unchanged` (fixture captured from the pre-move binary) |
+| crates/robotrun-cli/tests/help_output.rs | `misspelled_accent_error_suggests_the_value` (fixture captured from the pre-move binary) |
+
+### Skipped
+
+None.

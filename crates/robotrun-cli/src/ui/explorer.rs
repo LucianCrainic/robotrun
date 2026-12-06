@@ -972,7 +972,7 @@ mod tests {
     }
 
     fn demo() -> App {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/demo");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo");
         App::new(
             crate::discovery::discover(&root, true).unwrap(),
             Config::default(),

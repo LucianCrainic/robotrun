@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use unicode_casefold::UnicodeCaseFold;
 
 #[derive(Clone, Debug, Default)]
@@ -39,6 +43,21 @@ pub struct Project {
     pub warnings: Vec<String>,
     pub discovery_elapsed: Duration,
     pub source_stamps: Vec<(PathBuf, Option<std::time::SystemTime>, u64)>,
+}
+impl Project {
+    /// A source path for display: relative to the root, else to the root's
+    /// parent (so the root itself keeps its name), else unchanged.
+    pub fn relative<'a>(&self, path: &'a Path) -> &'a Path {
+        let root = &self.root;
+        path.strip_prefix(root)
+            .ok()
+            .filter(|relative| !relative.as_os_str().is_empty())
+            .or_else(|| {
+                root.parent()
+                    .and_then(|parent| path.strip_prefix(parent).ok())
+            })
+            .unwrap_or(path)
+    }
 }
 
 /// A leading identifier such as `T01`, `T01-TC03`, `TC-001` or `JIRA-1234`,
@@ -85,6 +104,21 @@ pub fn normalize(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn relative_paths_show_the_root_name_and_keep_outside_paths() {
+        let project = Project {
+            root: PathBuf::from("/work/demo"),
+            ..Default::default()
+        };
+        let relative = |path: &str| project.relative(Path::new(path)).to_path_buf();
+        assert_eq!(relative("/work/demo/a/b.robot"), PathBuf::from("a/b.robot"));
+        assert_eq!(relative("/work/demo"), PathBuf::from("demo"));
+        assert_eq!(relative("/work/other.robot"), PathBuf::from("other.robot"));
+        assert_eq!(
+            relative("/elsewhere/x.robot"),
+            PathBuf::from("/elsewhere/x.robot")
+        );
+    }
     fn parts(name: &str) -> Option<(&str, &str)> {
         split_code(name).map(|(end, start)| (&name[..end], &name[start..]))
     }

@@ -887,7 +887,7 @@ mod tests {
 
     fn demo_app() -> App {
         let project = crate::discovery::discover(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/demo"),
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo"),
             true,
         )
         .unwrap();
@@ -943,7 +943,7 @@ mod tests {
     #[test]
     fn workspace_preserves_explorer_for_output_and_results() {
         let project = crate::discovery::discover(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/demo"),
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo"),
             true,
         )
         .unwrap();

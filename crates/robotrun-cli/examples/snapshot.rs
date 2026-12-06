@@ -88,7 +88,10 @@ async fn main() -> Result<()> {
         .nth(1)
         .unwrap_or_else(|| "docs/explorer.svg".into());
     let mode = std::env::args().nth(2).unwrap_or_else(|| "source".into());
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/demo");
+    // The demo lives at the workspace root; canonical so its grandparent is that root.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/demo")
+        .canonicalize()?;
     let project = discovery::discover(&root, true)?;
     let mut app = App::new(project, Config::default(), true);
     let artifacts = tempfile::tempdir()?;

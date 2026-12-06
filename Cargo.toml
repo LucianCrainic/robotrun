@@ -1,33 +1,30 @@
-[package]
-name = "robotrun"
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/robotrun-core", "crates/robotrun-cli"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "A fast, terminal-native Robot Framework test explorer and interactive runner built in Rust"
 license = "MIT"
-readme = "README.md"
 repository = "https://github.com/LucianCrainic/robotrun"
-keywords = ["robotframework", "tui", "testing", "runner"]
-categories = ["command-line-utilities", "development-tools::testing"]
 
-[dependencies]
+[workspace.dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 crossterm = { version = "0.29", features = ["event-stream"] }
 futures-util = "0.3"
 ignore = "0.4.35"
+libc = "0.2"
 quick-xml = "0.42"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 serde = { version = "1", features = ["derive"] }
-tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time", "signal"] }
+tempfile = "3"
+# Members opt into the features they use.
+tokio = "1.54"
 toml = "1.2"
 unicode-casefold = "0.2"
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
-[dev-dependencies]
-tempfile = "3"
 
 [profile.release]
 lto = "thin"

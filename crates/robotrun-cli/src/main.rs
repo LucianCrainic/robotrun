@@ -1,23 +1,14 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::Parser;
-use robotrun::{cli::Cli, config::Config, discovery, execution::runner, filter::Filter};
+use robotrun::{cli::Cli, config::Config, filter::Filter};
+use robotrun_core::startup;
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let config = Config::load(&cli)?;
-    let path = cli.path.clone();
+    let config = Config::load(&cli.path, cli.config.as_deref(), &cli.overrides())?;
     let respect_gitignore = !cli.no_gitignore;
-    let mut project =
-        tokio::task::spawn_blocking(move || discovery::discover(&path, respect_gitignore))
-            .await
-            .context("Discovery task failed")??;
-    if project.tests.is_empty() {
-        anyhow::bail!(
-            "No executable tests discovered in {}. Resource and initialization files are not test suites. Use --no-gitignore to include ignored suites.",
-            project.root.display()
-        );
-    }
+    let mut project = startup::discover(&cli.path, respect_gitignore).await?;
     let filter = Filter {
         search: cli.search.clone(),
         expression: cli.tags.clone(),
@@ -46,9 +37,7 @@ async fn main() -> Result<()> {
         );
         return Ok(());
     }
-    if let Err(error) = runner::check_environment(&config).await {
-        project.warnings.push(error.to_string());
-    }
+    startup::check_environment(&config, &mut project).await;
     // Initial CLI filters use the same validated state as the interactive builder.
     robotrun::app::run_with_filter(project, config, respect_gitignore, filter).await
 }

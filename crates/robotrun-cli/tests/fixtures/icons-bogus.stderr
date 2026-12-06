@@ -1,0 +1,4 @@
+error: invalid value 'bogus' for '--icons <ICONS>'
+  [possible values: unicode, nerd]
+
+For more information, try '--help'.

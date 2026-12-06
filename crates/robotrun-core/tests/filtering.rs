@@ -1,4 +1,4 @@
-use robotrun::{
+use robotrun_core::{
     filter::{Filter, parse},
     model::{Project, Test},
 };

@@ -1,4 +1,4 @@
-use robotrun::{
+use robotrun_core::{
     config::Config,
     execution::planner::{Scope, escape_selector, plan, validate_extra_args},
     filter::Filter,
@@ -341,7 +341,7 @@ fn native_selection_handles_literal_pattern_characters_in_paths() {
         "*** Test Cases ***\nLiteral * [?]\n    Fail    Hidden\n",
     )
     .unwrap();
-    let project = robotrun::discovery::discover(&root, true).unwrap();
+    let project = robotrun_core::discovery::discover(&root, true).unwrap();
     let selected = project
         .tests
         .iter()
@@ -374,7 +374,7 @@ fn native_selection_handles_literal_pattern_characters_in_paths() {
         String::from_utf8_lossy(&output.stderr)
     );
     let results =
-        robotrun::execution::results::parse_file(&plan.output_dir.join("output.xml")).unwrap();
+        robotrun_core::execution::results::parse_file(&plan.output_dir.join("output.xml")).unwrap();
     assert_eq!(results.total(), 1);
     assert_eq!(results.tests[0].name, "Literal * [?]");
 }
@@ -430,7 +430,7 @@ fn native_argument_file_selects_exact_large_project() {
         ));
     }
     std::fs::write(&suite, source).unwrap();
-    let project = robotrun::discovery::discover(&suite, true).unwrap();
+    let project = robotrun_core::discovery::discover(&suite, true).unwrap();
     let config = Config {
         python: Some(python),
         output_dir: directory.path().join("output"),
@@ -463,7 +463,7 @@ fn native_argument_file_selects_exact_large_project() {
         String::from_utf8_lossy(&output.stderr)
     );
     let results =
-        robotrun::execution::results::parse_file(&plan.output_dir.join("output.xml")).unwrap();
+        robotrun_core::execution::results::parse_file(&plan.output_dir.join("output.xml")).unwrap();
     assert_eq!(results.total(), 1000);
     assert_eq!(results.passed(), 1000);
 }
@@ -485,7 +485,7 @@ fn discovery_and_confirmation_snapshots_detect_source_changes() {
     let directory = tempfile::tempdir().unwrap();
     let suite = directory.path().join("suite.robot");
     std::fs::write(&suite, "*** Test Cases ***\nOne\n    No Operation\n").unwrap();
-    let project = robotrun::discovery::discover(directory.path(), true).unwrap();
+    let project = robotrun_core::discovery::discover(directory.path(), true).unwrap();
     let filter = Filter::default().compile().unwrap();
     std::fs::write(
         &suite,
@@ -501,7 +501,7 @@ fn discovery_and_confirmation_snapshots_detect_source_changes() {
     )
     .unwrap_err();
     assert!(error.to_string().contains("changed since discovery"));
-    let project = robotrun::discovery::discover(directory.path(), true).unwrap();
+    let project = robotrun_core::discovery::discover(directory.path(), true).unwrap();
     let plan = plan(
         &project,
         &Config::default(),
@@ -515,7 +515,7 @@ fn discovery_and_confirmation_snapshots_detect_source_changes() {
         "*** Settings ***\nName    Changed Root\n",
     )
     .unwrap();
-    let error = robotrun::execution::planner::validate_plan(&plan).unwrap_err();
+    let error = robotrun_core::execution::planner::validate_plan(&plan).unwrap_err();
     assert!(error.to_string().contains("changed since discovery"));
 }
 
@@ -527,7 +527,7 @@ fn generated_output_directories_do_not_invalidate_source_snapshot() {
         "*** Test Cases ***\nOne\n    No Operation\n",
     )
     .unwrap();
-    let project = robotrun::discovery::discover(directory.path(), true).unwrap();
+    let project = robotrun_core::discovery::discover(directory.path(), true).unwrap();
     let filter = Filter::default().compile().unwrap();
     let plan = plan(
         &project,
@@ -543,6 +543,6 @@ fn generated_output_directories_do_not_invalidate_source_snapshot() {
         "Generated Robot artifacts",
     )
     .unwrap();
-    robotrun::execution::planner::validate_plan(&plan).unwrap();
-    robotrun::execution::planner::validate_plan(&plan.fresh_run().unwrap()).unwrap();
+    robotrun_core::execution::planner::validate_plan(&plan).unwrap();
+    robotrun_core::execution::planner::validate_plan(&plan.fresh_run().unwrap()).unwrap();
 }

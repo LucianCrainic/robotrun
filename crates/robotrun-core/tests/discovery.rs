@@ -1,4 +1,4 @@
-use robotrun::discovery::{DiscoveryCache, discover};
+use robotrun_core::discovery::{DiscoveryCache, discover};
 use std::{fs, path::Path};
 use tempfile::tempdir;
 
@@ -332,10 +332,10 @@ fn directory_stamps_track_initializers_without_output_directory_churn() {
         "*** Test Cases ***\nOne\n    No Operation\n",
     );
     let project = discover(dir.path(), true).unwrap();
-    let before = robotrun::discovery::directory_signature(dir.path()).unwrap();
+    let before = robotrun_core::discovery::directory_signature(dir.path()).unwrap();
     fs::create_dir(dir.path().join(".robotrun")).unwrap();
     assert_eq!(
-        robotrun::discovery::directory_signature(dir.path()).unwrap(),
+        robotrun_core::discovery::directory_signature(dir.path()).unwrap(),
         before
     );
     write(
@@ -344,7 +344,7 @@ fn directory_stamps_track_initializers_without_output_directory_churn() {
         "*** Settings ***\nTest Tags    new\n",
     );
     assert_ne!(
-        robotrun::discovery::directory_signature(dir.path()).unwrap(),
+        robotrun_core::discovery::directory_signature(dir.path()).unwrap(),
         before
     );
     assert!(

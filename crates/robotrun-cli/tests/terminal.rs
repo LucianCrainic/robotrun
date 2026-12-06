@@ -149,7 +149,7 @@ fn assert_restored(before: &libc::termios, after: &libc::termios) {
     );
 }
 fn demo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/demo")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo")
 }
 fn alive(pid: i32) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }

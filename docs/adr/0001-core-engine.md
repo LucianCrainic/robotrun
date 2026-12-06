@@ -33,6 +33,9 @@ crates/robotrun-gui/        package robotrun-gui (bin `robotrun-gui` + lib for v
 
 `cargo install robotrun` still installs the TUI. Core and CLI keep `rust-version = "1.88"`.
 The GUI declares its own MSRV (D9). `[profile.release]` moves to the workspace root.
+Each publishable crate carries `LICENSE` as a symlink to the root file (cargo packages
+the target) and `readme = "../../README.md"`. The demo project stays at the repo root
+(`examples/demo`); crate tests reach it via `CARGO_MANIFEST_DIR/../../examples/demo`.
 
 ### D2. Phase 1 and Phase 2 are merged (deviation from the brief)
 

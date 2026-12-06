@@ -29,7 +29,10 @@ fn mask_discovery_time(stderr: &str) -> String {
     lines.iter().map(|line| format!("{line}\n")).collect()
 }
 fn list(args: &[&str], stdout_fixture: &str, stderr_fixture: &str) {
-    let root = manifest().join("examples/demo").canonicalize().unwrap();
+    let root = manifest()
+        .join("../../examples/demo")
+        .canonicalize()
+        .unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_robotrun"))
         .arg(&root)

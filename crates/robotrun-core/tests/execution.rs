@@ -1,5 +1,5 @@
 //! Real-engine contracts are enabled with ROBOTRUN_TEST_PYTHON (CI always sets it).
-use robotrun::{
+use robotrun_core::{
     config::Config,
     discovery,
     execution::{
@@ -15,13 +15,13 @@ fn python() -> Option<String> {
     std::env::var("ROBOTRUN_TEST_PYTHON").ok()
 }
 async fn execute(
-    project: &robotrun::model::Project,
+    project: &robotrun_core::model::Project,
     config: &Config,
     selected: &HashSet<String>,
     filter: &Filter,
     scope: Scope,
 ) -> (
-    robotrun::execution::planner::ExecutionPlan,
+    robotrun_core::execution::planner::ExecutionPlan,
     Option<i32>,
     results::RunResults,
 ) {
@@ -124,7 +124,7 @@ async fn demo_boolean_plan_matches_actual_results_and_legacy_xml() {
     let Some(python) = python() else {
         return;
     };
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/demo");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo");
     let project = discovery::discover(&root, true).unwrap();
     let temp = tempfile::tempdir().unwrap();
     let mut config = Config {

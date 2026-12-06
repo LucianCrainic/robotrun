@@ -839,10 +839,21 @@ dependencies = [
  "clap",
  "crossterm",
  "futures-util",
+ "libc",
+ "ratatui",
+ "robotrun-core",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "robotrun-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
  "ignore",
  "libc",
  "quick-xml",
- "ratatui",
  "serde",
  "tempfile",
  "tokio",

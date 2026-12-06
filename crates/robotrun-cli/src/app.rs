@@ -334,15 +334,7 @@ impl App {
     }
     /// A source path relative to the opened project, for display.
     pub fn relative<'a>(&self, path: &'a Path) -> &'a Path {
-        let root = &self.project.root;
-        path.strip_prefix(root)
-            .ok()
-            .filter(|relative| !relative.as_os_str().is_empty())
-            .or_else(|| {
-                root.parent()
-                    .and_then(|parent| path.strip_prefix(parent).ok())
-            })
-            .unwrap_or(path)
+        self.project.relative(path)
     }
     pub fn elapsed_now(&self) -> Duration {
         if self.active {
