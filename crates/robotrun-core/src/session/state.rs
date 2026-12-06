@@ -1,11 +1,10 @@
 //! Per-project state: what is remembered and when it is saved (ADR 0002 D3).
 //! `SaveState` is emitted only when a state path is known (never without `restore`).
-//!
-//! Skeleton: Phase 1a fills in the bodies marked "Stub".
-use super::Session;
+use super::{Session, notify};
 use crate::{
     protocol::{Command, CoreEvent, Effect, Notice},
     state::ProjectState,
+    tree::NodeKind,
 };
 use std::{path::PathBuf, time::Instant};
 
@@ -15,53 +14,82 @@ impl Session {
         &self.state
     }
 
-    /// `SetFrontendState`.
-    ///
-    /// Stub: ignored.
-    pub(super) fn apply_state(&mut self, command: Command, now: Instant) -> Vec<Effect> {
-        let _ = (command, now);
-        vec![]
+    /// `SetFrontendState`: one `SaveState` when the front-end's table changed.
+    pub(super) fn apply_state(&mut self, command: Command, _now: Instant) -> Vec<Effect> {
+        let Command::SetFrontendState { frontend, state } = command else {
+            return vec![];
+        };
+        if self.state.frontends.get(&frontend) == Some(&state.0) {
+            return vec![];
+        }
+        self.state.frontends.insert(frontend, state.0);
+        self.save_state()
     }
 
-    /// `StateSaved`.
-    ///
-    /// Stub: ignored.
-    pub(super) fn handle_state(&mut self, event: CoreEvent, now: Instant) -> Vec<Effect> {
-        let _ = (event, now);
-        vec![]
+    /// `StateSaved`: a failed save is reported; the next save tries again.
+    pub(super) fn handle_state(&mut self, event: CoreEvent, _now: Instant) -> Vec<Effect> {
+        match event {
+            CoreEvent::StateSaved { result: Err(error) } => {
+                notify(Notice::StateSaveFailed { error })
+            }
+            _ => vec![],
+        }
     }
 
-    /// Part of `restore` (runs first): adopt the loaded state and its path, and
-    /// report the state warning and startup notices.
-    ///
-    /// Stub: stores the state and path; reports nothing.
+    /// Part of `restore` (runs first): adopt the loaded state and its path,
+    /// report the state warning and the startup notices, and collapse the
+    /// remembered groups that still exist.
     pub(super) fn restore_state(
         &mut self,
         path: Option<PathBuf>,
         state: ProjectState,
         warning: Option<String>,
         notices: Vec<Notice>,
-        now: Instant,
+        _now: Instant,
     ) -> Vec<Effect> {
-        let _ = (warning, notices, now);
         self.state_path = path;
         self.state = state;
-        vec![]
+        for key in &self.state.collapsed {
+            if self
+                .tree
+                .find(key)
+                .is_some_and(|node| node.kind != NodeKind::Test)
+            {
+                self.tree.set_expanded(key, false);
+            }
+        }
+        let warning = warning.map(|error| Notice::StateUnreadable { error });
+        warning
+            .into_iter()
+            .chain(notices)
+            .map(Effect::Notify)
+            .collect()
     }
 
-    /// A tree expansion command ran (the expanded set may be unchanged).
-    ///
-    /// Stub: nothing.
+    /// A tree expansion command ran (the expanded set may be unchanged): record
+    /// the collapsed groups and save when they changed.
     pub(super) fn expansion_changed(&mut self) -> Vec<Effect> {
-        vec![]
+        let expanded = self.tree.expanded();
+        let collapsed: Vec<String> = (self.tree.nodes().iter())
+            .filter(|node| node.kind != NodeKind::Test && !expanded.contains(&node.key))
+            .map(|node| node.key.clone())
+            .collect();
+        if collapsed == self.state.collapsed {
+            return vec![];
+        }
+        self.state.collapsed = collapsed;
+        self.save_state()
     }
 
     /// One `SaveState` of the current state, when a state path is known; used
     /// before `Exit` and after every remembered change.
-    ///
-    /// Stub: nothing.
     pub(super) fn save_state(&mut self) -> Vec<Effect> {
-        let _ = &self.state_path;
-        vec![]
+        match &self.state_path {
+            Some(path) => vec![Effect::SaveState {
+                path: path.clone(),
+                state: Box::new(self.state.clone()),
+            }],
+            None => vec![],
+        }
     }
 }
