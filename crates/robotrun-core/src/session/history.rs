@@ -388,6 +388,7 @@ impl Session {
         let target = Some(RunTarget {
             label: format!("merge of {} runs", sources.len()),
             ids: HashSet::new(),
+            record: None,
         });
         // The program a run would use now: an environment's python, else
         // `--python`, else the robot command (`rebot` beside it).

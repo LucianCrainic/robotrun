@@ -34,6 +34,16 @@ mod state;
 pub struct RunTarget {
     pub label: String,
     pub ids: HashSet<String>,
+    /// The run's scope in History when it says more than `label`: the
+    /// review reads "Run 2 failed tests", the recorded run "rerun of 2
+    /// failed tests" (a History row has no "Run" before it).
+    record: Option<String>,
+}
+impl RunTarget {
+    /// What History records as the run's scope (`RunMeta::scope`).
+    pub fn recorded_label(&self) -> &str {
+        self.record.as_deref().unwrap_or(&self.label)
+    }
 }
 
 /// Why an open review has no plan to start.
@@ -806,7 +816,11 @@ impl Session {
         if ids.is_empty() {
             return notify(Notice::NothingToRun { label });
         }
-        self.open_confirmation(Some(RunTarget { label, ids }))
+        self.open_confirmation(Some(RunTarget {
+            label,
+            ids,
+            record: None,
+        }))
     }
     fn review_node(&mut self, key: &str) -> Vec<Effect> {
         let Some(node) = self.tree.find(key) else {
@@ -856,7 +870,17 @@ impl Session {
             return notify(Notice::NoFailuresToRerun);
         }
         let s = if failed_count == 1 { "" } else { "s" };
-        self.run_target(format!("{failed_count} failed test{s}"), failed_ids)
+        let label = format!("{failed_count} failed test{s}");
+        let record = format!("rerun of {label}");
+        let effects = self.run_target(label, failed_ids);
+        if let Some(Review {
+            target: Some(target),
+            ..
+        }) = &mut self.review
+        {
+            target.record = Some(record);
+        }
+        effects
     }
     /// Review a fresh copy of the last plan; it keeps the current notice.
     fn review_last_run(&mut self) -> Vec<Effect> {
@@ -887,7 +911,7 @@ impl Session {
                 target,
             }) => {
                 self.run_label = match (target, &plan.kind) {
-                    (Some(target), _) => target.label,
+                    (Some(target), _) => target.recorded_label().to_owned(),
                     (None, PlanKind::Merge { sources }) => {
                         format!("merge of {} runs", sources.len())
                     }

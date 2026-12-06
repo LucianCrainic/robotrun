@@ -275,6 +275,35 @@ fn results_rerun_the_highlighted_test_and_failures_keep_the_selection() {
 }
 
 #[test]
+fn a_rerun_of_failures_is_recorded_as_a_rerun() {
+    let (_directory, mut app) = small();
+    statuses(
+        &mut app,
+        &[("Test 0", Status::Fail), ("Test 1", Status::Fail)],
+    );
+    key(&mut app, KeyCode::Char('F'));
+    let target = app.session.review().unwrap().target.as_ref().unwrap();
+    // The review reads "Run 2 failed tests"; History "rerun of 2 failed tests".
+    assert_eq!(target.label, "2 failed tests");
+    assert_eq!(target.recorded_label(), "rerun of 2 failed tests");
+    key(&mut app, KeyCode::Enter);
+    let tests = vec![
+        result("Project.Suite.Test 0", Status::Pass),
+        result("Project.Suite.Test 1", Status::Pass),
+    ];
+    finish(&mut app, results(tests));
+    let entry = app.session.history().first().expect("the rerun's entry");
+    let scope = entry.meta.as_ref().map(|meta| meta.scope.as_str());
+    assert_eq!(scope, Some("rerun of 2 failed tests"));
+    // Other targets record their own label.
+    let (_directory, mut app) = small();
+    app.cursor = row(&app, "Test 1").unwrap();
+    key(&mut app, KeyCode::Char('t'));
+    let target = app.session.review().unwrap().target.as_ref().unwrap();
+    assert_eq!(target.recorded_label(), "Test 1");
+}
+
+#[test]
 fn console_progress_marks_live_status_and_running_test_then_flashes() {
     let (_directory, mut app) = small();
     start(&mut app, "sub/");
