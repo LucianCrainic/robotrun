@@ -1,0 +1,27 @@
+[package]
+name = "robotrun-gui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Experimental GPUI desktop front-end for RobotRun"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "robotrun-gui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
+robotrun-core = { path = "../robotrun-core" }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }
+
+[dev-dependencies]
+gpui = { version = "=0.2.2", features = ["test-support", "runtime_shaders"] }
+tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true
