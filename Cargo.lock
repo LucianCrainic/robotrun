@@ -4944,8 +4944,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "crossterm",
  "gpui",
  "libc",
+ "robotrun",
  "robotrun-core",
  "tempfile",
  "tokio",

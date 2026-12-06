@@ -20,7 +20,9 @@ robotrun-core = { path = "../robotrun-core" }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }
 
 [dev-dependencies]
+crossterm.workspace = true
 gpui = { version = "=0.2.2", features = ["test-support", "runtime_shaders"] }
+robotrun = { path = "../robotrun-cli" }
 tempfile.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
