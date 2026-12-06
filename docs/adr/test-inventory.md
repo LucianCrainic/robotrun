@@ -631,3 +631,38 @@ Every Gate 2a name is present. Bodies changed: `ui::source::tests::highlighting_
 - `ui::tree::tests::slow_durations_use_the_foreground_and_can_be_hidden`
 - `ui::tree::tests::tests_left_out_of_the_viewed_run_fade_but_keep_their_column`
 - `ui::tree::tests::the_cursor_row_is_a_band_or_a_gutter_bar`
+
+## ADR 0002 Gate 3 — 517 tests outside the GUI (487 + 30 new) and 25 GUI tests, 0 skipped
+
+Every Gate 2b name is present. Bodies changed: `tests/terminal.rs` (4 tests, the PTY harness moved to `tests/common/mod.rs`; `spawn` takes the isolated home); `config_commands::a_bad_tui_key_fails_before_any_terminal_setup` (reads the master before closing the slave — on macOS closing the last slave discards unread output); `environments.rs` remembered-choice assertion (`robot_command_picked()` after picking the PATH row); `ui::tree::tests::selection_marks_none_partial_and_full` and the nerd-icon tree test (`icons.partial`); the `app::picker` toast assertion ("Using X · Robot 7.1.1"); the `header_counts` helper in `ui::invariant_tests` (finds the first of ✓✗↷). New (`tests/flows.rs` drives the release binary on a PTY with real Robot):
+
+- `a_picked_environment_is_remembered_across_launches_and_recorded_by_its_runs`
+- `app::picker::tests::a_rescan_keeps_the_cursor_on_the_same_environment`
+- `app::picker::tests::the_first_run_prompt_keeps_a_query_being_typed`
+- `app::tests::a_rerun_of_failures_is_recorded_as_a_rerun`
+- `app::tests::a_review_is_not_toasted_the_dialog_says_it`
+- `config::tests::the_include_comment_says_the_order_is_fixed`
+- `deleting_a_run_asks_first_and_removes_exactly_that_directory`
+- `execution::planner::tests::scope_labels_are_short_enough_for_a_history_row`
+- `execution::runner::tests::a_failed_version_check_names_the_exit_code_plainly`
+- `execution::runner::tests::exits_read_as_words_not_debug_values`
+- `first_launch_opens_the_explorer_and_quitting_saves_state_only_in_the_isolated_home`
+- `print_config_reads_the_initialized_file_as_the_built_in_defaults`
+- `rerunning_failures_then_merging_replaces_the_failure_and_keeps_native_artifacts`
+- `reset_is_remembered_and_deletes_nothing`
+- `session::environments::tests::a_picked_path_row_is_remembered_and_used_without_a_prompt`
+- `session::environments::tests::runs_record_the_interpreter_or_command_the_cli_chose`
+- `session::environments::tests::scanning_lasts_from_each_discovery_to_its_answer`
+- `session::environments::tests::the_cli_executable_wins_over_a_remembered_path_row`
+- `session::environments::tests::the_robot_command_warning_shows_only_when_runs_fall_back_to_it`
+- `session::environments::tests::without_a_discovery_nothing_is_ever_scanning`
+- `startup::tests::discovery_picks_the_environment_unless_the_cli_or_the_config_says_otherwise`
+- `startup::tests::the_command_warning_is_the_failed_check`
+- `the_picker_lists_project_and_virtualenvwrapper_environments_of_the_home`
+- `ui::chrome::tests::a_toast_drops_its_asides_before_it_is_cut`
+- `ui::filters::tests::the_legend_leaves_the_footers_keys_to_the_footer`
+- `ui::invariant_tests::a_narrow_footer_keeps_the_failure_count_and_drops_the_toast_asides`
+- `ui::invariant_tests::the_header_leaves_zero_counts_out_like_history_rows`
+- `ui::keymap::tests::enter_says_merge_for_a_merge_review_and_run_otherwise`
+- `ui::picker::tests::a_scan_under_way_spins_instead_of_saying_nothing_was_found`
+- `ui::source::tests::groups_say_why_the_environment_in_use_may_not_run`
