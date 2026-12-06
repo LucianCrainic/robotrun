@@ -245,6 +245,8 @@ pub struct Icons {
     pub queued: &'static str,
     /// Selection marker; only selected rows carry it.
     pub selected: &'static str,
+    /// A half-filled `selected`: some of a group's tests are selected.
+    pub partial: &'static str,
     /// The running row's marker at the status column's left.
     pub running: &'static str,
     pub merge: &'static str,
@@ -269,6 +271,7 @@ const UNICODE: Icons = Icons {
     idle: "·",
     queued: "◌",
     selected: "●",
+    partial: "◐",
     running: "▐",
     merge: "⋈",
     pin: "⚑",
@@ -291,6 +294,7 @@ const NERD: Icons = Icons {
     idle: "\u{f10c}",
     queued: "\u{f017}",
     selected: "\u{f111}",
+    partial: "\u{f042}",
     running: "▐",
     merge: "\u{f126}",
     pin: "\u{f08d}",
@@ -335,6 +339,7 @@ mod tests {
                 set.idle,
                 set.queued,
                 set.selected,
+                set.partial,
                 set.running,
                 set.merge,
                 set.pin,
