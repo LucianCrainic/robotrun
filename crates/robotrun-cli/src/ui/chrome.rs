@@ -279,6 +279,58 @@ pub fn truncate(text: &str, room: usize) -> String {
 
 /// How much the header leaves out to fit (0 = everything).
 const HEADER_LEVELS: u8 = 11;
+/// The last level that shows the environment chip (its name alone by then).
+const LAST_CHIP_LEVEL: u8 = 7;
+/// The fewest cells a shortened environment name keeps before the chip goes.
+const CHIP_NAME_MIN: usize = 8;
+
+/// `text` in at most `room` cells: its start and end around a `…`.
+pub fn middle_ellipsis(text: &str, room: usize) -> String {
+    if Span::raw(text).width() <= room {
+        return text.to_owned();
+    }
+    if room == 0 {
+        return String::new();
+    }
+    let cell = |c: char| Span::raw(c.to_string()).width();
+    let tail_room = (room - 1) / 2;
+    let head_room = room - 1 - tail_room;
+    let mut head = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        if used + cell(c) > head_room {
+            break;
+        }
+        used += cell(c);
+        head.push(c);
+    }
+    let mut tail = vec![];
+    let mut used = 0;
+    for c in text.chars().rev() {
+        if used + cell(c) > tail_room {
+            break;
+        }
+        used += cell(c);
+        tail.push(c);
+    }
+    head.push('…');
+    head.extend(tail.into_iter().rev());
+    head
+}
+
+/// The chip with its name (the second span) shortened to fit `spare` cells,
+/// unless that leaves too little of the name to recognise.
+fn shortened_chip(mut chip: Vec<Span<'static>>, spare: usize) -> Option<Vec<Span<'static>>> {
+    let name = chip.get(1)?;
+    let others = width(&chip) - name.width();
+    let room = spare.checked_sub(others)?;
+    if room < CHIP_NAME_MIN {
+        return None;
+    }
+    let short = middle_ellipsis(&name.content, room);
+    chip[1] = Span::styled(short, name.style);
+    Some(chip)
+}
 
 pub fn header(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let room = usize::from(area.width);
@@ -294,6 +346,14 @@ pub fn header(frame: &mut Frame<'_>, app: &App, area: Rect) {
         if width(&left) + chip_room + gap + width(&right) <= room || level + 1 == HEADER_LEVELS {
             chosen = Some((left, chip, right));
             break;
+        }
+        // The next level drops the chip: first try its name shortened.
+        if level == LAST_CHIP_LEVEL && !chip.is_empty() {
+            let spare = room.saturating_sub(width(&left) + 4 + gap + width(&right));
+            if let Some(chip) = shortened_chip(chip, spare) {
+                chosen = Some((left, chip, right));
+                break;
+            }
         }
     }
     let Some((left, chip, right)) = chosen else {
@@ -900,6 +960,43 @@ mod tests {
         assert_eq!(ago(at(7200), now), "2h ago");
         assert_eq!(ago(at(3 * 86400), now), "3d ago");
         assert_eq!(ago(now + Duration::from_secs(5), now), "just now");
+    }
+
+    #[test]
+    fn a_long_environment_name_is_shortened_in_the_middle_before_it_goes() {
+        assert_eq!(middle_ellipsis("short", 10), "short");
+        assert_eq!(
+            middle_ellipsis("/opt/pythons/3.12/bin/python", 15),
+            "/opt/py…/python"
+        );
+        assert_eq!(middle_ellipsis("abcdef", 1), "…");
+        assert_eq!(middle_ellipsis("abcdef", 0), "");
+        use crate::testing::{finish, result, results, root, small_project, start};
+        use robotrun_core::{config::Config, execution::results::Status, session::Session};
+        let python = format!("/opt/{}/bin/python3", "very-long-directory-name/".repeat(4));
+        let config = Config {
+            python: Some(python.clone()),
+            executable_override: true,
+            ..Config::default()
+        };
+        let (_directory, root) = root();
+        let project = small_project(&root, &crate::testing::NAMES);
+        let mut app = App::new(Session::new(project, config, true));
+        start(&mut app, "sub/");
+        let tests = (crate::testing::NAMES.iter())
+            .zip([Status::Pass, Status::Fail, Status::Skip])
+            .map(|(name, status)| result(&format!("Project.Suite.{name}"), status))
+            .collect();
+        finish(&mut app, results(tests));
+        for width in [120, 100] {
+            let header =
+                crate::testing::rows(&crate::testing::draw(&mut app, width, 30))[0].clone();
+            // The verdict and counts stay; the chip keeps both ends of its name.
+            assert!(header.contains("FAILED"), "{header}");
+            assert!(header.contains("⬢ /opt/"), "{header}");
+            assert!(header.contains("…"), "{header}");
+            assert!(header.contains("python3 -m robot"), "{header}");
+        }
     }
 
     #[test]
