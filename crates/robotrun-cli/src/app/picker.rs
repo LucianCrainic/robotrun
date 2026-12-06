@@ -24,7 +24,7 @@ use robotrun_core::{
     protocol::Command,
     session::Session,
 };
-use std::path::{MAIN_SEPARATOR, Path};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 
 /// The picker's view state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -286,14 +286,60 @@ fn initial(rows: &[PickerRow<'_>], query: &str) -> usize {
     best
 }
 
+/// Who a row is, owned: the interpreter it selects, or the `PATH` row.
+/// Row indices change when a rescan or a probe reorders the list; this does not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowIdentity {
+    Interpreter(PathBuf),
+    RobotCommand,
+}
+impl Choice<'_> {
+    pub fn identity(self) -> RowIdentity {
+        match self {
+            Choice::Environment(environment) => {
+                RowIdentity::Interpreter(environment.interpreter.clone())
+            }
+            Choice::RobotCommand => RowIdentity::RobotCommand,
+        }
+    }
+}
+
 impl App {
+    /// The row under the picker's cursor, if the picker is open.
+    pub(crate) fn picker_identity(&self) -> Option<RowIdentity> {
+        let picker = self.picker.as_ref()?;
+        let rows = self.picker_rows(&picker.query);
+        let row = rows.get(picker.cursor.min(rows.len().saturating_sub(1)))?;
+        Some(row.choice.identity())
+    }
+    /// Put the picker's cursor back on `identity` after the list changed
+    /// (`EnvironmentsDiscovered` after `Ctrl+R`, probes); a row that is gone
+    /// leaves the cursor where it was, kept inside the list.
+    pub(crate) fn follow_picker(&mut self, identity: Option<RowIdentity>) {
+        let Some(picker) = &self.picker else {
+            return;
+        };
+        let rows = self.picker_rows(&picker.query);
+        let found = identity
+            .and_then(|identity| (rows.iter()).position(|row| row.choice.identity() == identity));
+        let cursor = found.unwrap_or_else(|| picker.cursor.min(rows.len().saturating_sub(1)));
+        if let Some(picker) = &mut self.picker {
+            picker.cursor = cursor;
+        }
+    }
+
     /// The picker's rows for `query`.
     pub fn picker_rows(&self, query: &str) -> Vec<PickerRow<'_>> {
         rows(&self.session, self.home.as_deref(), query)
     }
 
-    /// Open the picker with the cursor on the environment in use.
+    /// Open the picker with the cursor on the environment in use. An open
+    /// picker is left as it is: the first-run prompt must not wipe a query
+    /// being typed.
     pub fn open_picker(&mut self) {
+        if self.picker.is_some() {
+            return;
+        }
         let cursor = initial(&self.picker_rows(""), "");
         self.picker = Some(PickerView {
             query: String::new(),
@@ -594,7 +640,7 @@ pub(crate) mod tests {
         typing(&mut app, "rf6");
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.picker, None);
-        assert_eq!(toast(&app), "Using rf6 · Robot Framework 6.1.1");
+        assert_eq!(toast(&app), "Using rf6 · Robot 6.1.1");
         assert_eq!(
             app.session.environment(),
             &ActiveEnvironment::Environment {
@@ -628,6 +674,52 @@ pub(crate) mod tests {
         );
         assert_eq!(commands, [Command::RefreshEnvironments]);
         assert_eq!(app.picker, before);
+    }
+
+    #[test]
+    fn a_rescan_keeps_the_cursor_on_the_same_environment() {
+        let (_directory, mut app) = with_environments();
+        press(&mut app, KeyCode::Char('e'));
+        while under_cursor(&app) != "rf6" {
+            press(&mut app, KeyCode::Down);
+        }
+        let row = cursor(&app);
+        // The rescan finds a new project environment above it.
+        let mut found = discovered();
+        found.insert(
+            0,
+            environment(
+                "env",
+                EnvSource::Project,
+                "/home/user/work/demo/env",
+                Probe::Pending,
+            ),
+        );
+        event(&mut app, CoreEvent::EnvironmentsDiscovered(found));
+        assert_eq!(under_cursor(&app), "rf6");
+        assert_eq!(cursor(&app), row + 1);
+        // The PATH row is followed the same way.
+        while under_cursor(&app) != "robot" {
+            press(&mut app, KeyCode::Down);
+        }
+        event(&mut app, CoreEvent::EnvironmentsDiscovered(discovered()));
+        assert_eq!(under_cursor(&app), "robot");
+    }
+
+    #[test]
+    fn the_first_run_prompt_keeps_a_query_being_typed() {
+        let (_directory, mut app) = with_environments();
+        press(&mut app, KeyCode::Char('e'));
+        typing(&mut app, "rf");
+        let before = app.picker.clone();
+        let mut out = vec![];
+        app.react(
+            vec![robotrun_core::protocol::Effect::PromptEnvironment],
+            std::time::Instant::now(),
+            &mut out,
+        );
+        assert_eq!(app.picker, before);
+        assert_eq!(app.picker.as_ref().unwrap().query, "rf");
     }
 
     #[test]

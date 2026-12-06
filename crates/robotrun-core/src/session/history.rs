@@ -241,7 +241,7 @@ impl Session {
             pinned: false,
             counts,
             // Selecting is locked during a run: this is the run's environment.
-            environment: self.run_environment().map(history::env_record),
+            environment: self.run_env_record(),
         };
         let dir = plan.output_dir.clone();
         let entry = HistoryEntry {
@@ -388,6 +388,7 @@ impl Session {
         let target = Some(RunTarget {
             label: format!("merge of {} runs", sources.len()),
             ids: HashSet::new(),
+            record: None,
         });
         // The program a run would use now: an environment's python, else
         // `--python`, else the robot command (`rebot` beside it).

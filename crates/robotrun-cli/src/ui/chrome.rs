@@ -172,12 +172,15 @@ pub fn modal(
     inner
 }
 
-/// `✓8 ✗2 ↷1`: the aggregate counts, zeros receding. `all` keeps zero
-/// counts (the header); otherwise they are left out (History rows).
+/// `✓8 ✗2 ↷1`: the aggregate counts. Zero counts are left out everywhere
+/// (the header as in History rows), so `✓8 ✗0 ↷0` reads `✓8`. With
+/// `placeholder` (the header) a dim `✓0` stands in when every count is zero
+/// (a run that has not finished a test yet, or a run that found none), so
+/// the aggregate keeps its place instead of vanishing; elsewhere nothing shows.
 pub fn counts(
     app: &App,
     (pass, fail, skip): (usize, usize, usize),
-    all: bool,
+    placeholder: bool,
 ) -> Vec<Span<'static>> {
     let icons = theme::icons(app.tui.icons);
     let mut spans = vec![];
@@ -186,18 +189,21 @@ pub fn counts(
         (fail, icons.fail, theme::FAIL),
         (skip, icons.skip, theme::SKIP),
     ] {
-        if count == 0 && !all {
+        if count == 0 {
             continue;
         }
         if !spans.is_empty() {
             spans.push(Span::raw(" "));
         }
-        let style = match count {
-            0 => theme::dim(),
-            _ if color == theme::FAIL => theme::bold(color),
-            _ => theme::fg(color),
+        let style = if color == theme::FAIL {
+            theme::bold(color)
+        } else {
+            theme::fg(color)
         };
         spans.push(Span::styled(format!("{glyph}{count}"), style));
+    }
+    if spans.is_empty() && placeholder {
+        spans.push(Span::styled(format!("{}0", icons.pass), theme::dim()));
     }
     spans
 }
@@ -558,6 +564,20 @@ fn gauge_spans(
 
 // ---- footer ----
 
+/// A toast's text in `room` cells. An info toast is a head and ` · `
+/// asides (`1 failed · F reruns failures · H history`); the asides name
+/// what is next, which the footer's keys also offer, so when the whole
+/// text does not fit they all go before anything is cut with `…`: the
+/// toast says everything or just its head (`1 failed`), never half its
+/// hints. An error is cut instead: its tail is the reason.
+pub fn toast_text(text: &str, error: bool, room: usize) -> String {
+    let text = match text.split_once(" · ") {
+        Some((head, _)) if !error && Span::raw(text).width() > room => head,
+        _ => text,
+    };
+    truncate(text, room)
+}
+
 pub fn footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let room = usize::from(area.width);
     let mode = app.mode();
@@ -577,7 +597,7 @@ pub fn footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         [
             Span::raw("  "),
             theme::keycap(&binding.hint()),
-            Span::styled(format!(" {}", binding.label), theme::muted()),
+            Span::styled(format!(" {}", binding.label_for(app)), theme::muted()),
         ]
     };
     let reserve = help.map_or(0, |binding| width(&chip(binding)));
@@ -591,7 +611,7 @@ pub fn footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .sum();
     let toast = app.toast.as_ref().map(|toast| {
         let budget = (room / 2).min(room.saturating_sub(used + first + reserve + GAP));
-        let text = truncate(&toast.text, budget.saturating_sub(1));
+        let text = toast_text(&toast.text, toast.error, budget.saturating_sub(1));
         let style = if toast.error {
             theme::bold(theme::FAIL)
         } else if app.clock.now().saturating_duration_since(toast.at)
@@ -868,5 +888,20 @@ mod tests {
         assert_eq!(truncate("short", 10), "short");
         assert_eq!(truncate("a longer text", 6), "a lon…");
         assert_eq!(truncate("x", 0), "");
+    }
+
+    #[test]
+    fn a_toast_drops_its_asides_before_it_is_cut() {
+        let text = "1 failed · F reruns failures · H history";
+        assert_eq!(toast_text(text, false, 60), text);
+        assert_eq!(toast_text(text, false, 39), "1 failed");
+        assert_eq!(toast_text(text, false, 20), "1 failed");
+        assert_eq!(toast_text(text, false, 5), "1 fa…");
+        // An error keeps its reason as far as it fits.
+        let error = "Deleted 2 runs · 1 failed: permission denied";
+        assert_eq!(
+            toast_text(error, true, 30),
+            "Deleted 2 runs · 1 failed: pe…"
+        );
     }
 }

@@ -30,7 +30,16 @@ pub struct Counts {
     pub skipped: usize,
 }
 
-/// The environment a run used.
+/// The environment a run used (the sidecar's `[environment]`; absent when
+/// the run used the configured `robot.command` found on `PATH`).
+///
+/// Besides discovered environments it records what `--python`/`--robot`
+/// (or `robot.python`) ran, in the same format-1 fields:
+/// - an interpreter: `name` is the discovered environment it belongs to, else
+///   the interpreter path as given; `path` its root or the interpreter;
+///   `python`/`robot` the probed versions when known;
+/// - a command (`--robot`): `name` and `path` are the command as given, with
+///   no versions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvRecord {
     pub name: String,

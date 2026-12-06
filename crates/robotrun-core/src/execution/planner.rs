@@ -28,7 +28,7 @@ impl fmt::Display for Scope {
             Self::Selected => "Explicit selection",
             Self::Matching => "All matching tests",
             Self::SelectedMatching => "Selected matching tests",
-            Self::Project => "Complete discovered project",
+            Self::Project => "Whole project",
         })
     }
 }
@@ -567,4 +567,30 @@ fn validate_extra_value(option: &str, value: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Scope;
+    #[test]
+    fn scope_labels_are_short_enough_for_a_history_row() {
+        let labels = [
+            Scope::Selected,
+            Scope::Matching,
+            Scope::SelectedMatching,
+            Scope::Project,
+        ]
+        .map(|scope| scope.to_string());
+        assert_eq!(
+            labels,
+            [
+                "Explicit selection",
+                "All matching tests",
+                "Selected matching tests",
+                "Whole project",
+            ]
+        );
+        // A History row gives the scope about 24 cells at 122 columns.
+        assert!(labels.iter().all(|label| label.len() <= 24), "{labels:?}");
+    }
 }

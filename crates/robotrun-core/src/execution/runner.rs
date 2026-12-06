@@ -134,8 +134,8 @@ async fn probe_version(program: &str, prefix: Vec<&str>, product: &str) -> Resul
     );
     if !matches!(status.code(), Some(0 | 251)) {
         bail!(
-            "{product} version check failed (exit {:?}): {}",
-            status.code(),
+            "{product} version check failed ({}): {}",
+            exit_label(status.code()),
             version.trim()
         );
     }
@@ -458,9 +458,45 @@ async fn bounded_probe_output(input: impl AsyncRead + Unpin) -> Result<Vec<u8>> 
     Ok(output)
 }
 
+/// How a process ended, for messages: `exit 127`, or `killed by signal`
+/// when it has no exit code.
+fn exit_label(code: Option<i32>) -> String {
+    match code {
+        Some(code) => format!("exit {code}"),
+        None => "killed by signal".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exits_read_as_words_not_debug_values() {
+        assert_eq!(exit_label(Some(127)), "exit 127");
+        assert_eq!(exit_label(None), "killed by signal");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_version_check_names_the_exit_code_plainly() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = temp.path().join("robot");
+        std::fs::write(
+            &engine,
+            "#!/bin/sh\necho 'robot: command not found' >&2\nexit 127\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = crate::config::Config {
+            robot: engine.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let error = check_environment(&config).await.unwrap_err().to_string();
+        assert!(error.contains("version check failed (exit 127)"), "{error}");
+        assert!(!error.contains("Some("), "{error}");
+    }
 
     #[test]
     fn live_output_preserves_text_without_terminal_control_sequences() {

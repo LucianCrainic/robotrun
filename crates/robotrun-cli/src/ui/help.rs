@@ -75,7 +75,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, scroll: &mut usize) {
 }
 
 /// The help groups: a context's title and its (keys, label) rows.
-pub fn groups() -> Vec<(&'static str, Vec<(String, &'static str)>)> {
+pub fn groups() -> Vec<(&'static str, Vec<(String, String)>)> {
     keymap::help()
         .into_iter()
         .map(|(context, rows)| (context.title(), rows))

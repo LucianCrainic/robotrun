@@ -14,13 +14,33 @@ use std::{
 #[serde(default)]
 pub struct ProjectState {
     pub version: u32,
-    /// The remembered interpreter.
+    /// The remembered interpreter, or `ROBOT_COMMAND` for `robot.command`
+    /// on `PATH` picked explicitly.
     pub environment: Option<PathBuf>,
     pub results_reset: bool,
     /// Collapsed tree keys (the default is "all expanded").
     pub collapsed: Vec<String>,
     /// One raw table per front-end (`tui`, `gui`).
     pub frontends: BTreeMap<String, toml::Table>,
+}
+
+/// `ProjectState::environment` when the picker's `PATH` row was chosen.
+///
+/// Context: `None` means "nothing remembered", so without a marker an
+/// explicit choice of `robot.command` was forgotten and the first-run picker
+/// prompted again on every launch of a project with two environments with
+/// Robot. Decision: a sentinel in the same field rather than a new key, so
+/// format 1 stays as it is; it is a relative path no discovered interpreter
+/// (always absolute) can equal, and an older robotrun reading it finds no
+/// such environment and falls through to its default resolution.
+/// `--python`/`--robot` still win over it.
+pub const ROBOT_COMMAND: &str = "robot.command";
+
+impl ProjectState {
+    /// The `PATH` row was picked: runs use `robot.command`.
+    pub fn robot_command_picked(&self) -> bool {
+        self.environment.as_deref() == Some(Path::new(ROBOT_COMMAND))
+    }
 }
 
 /// A front-end's own state table, carried by `Command::SetFrontendState`.

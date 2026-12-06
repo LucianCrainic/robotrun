@@ -34,6 +34,16 @@ mod state;
 pub struct RunTarget {
     pub label: String,
     pub ids: HashSet<String>,
+    /// The run's scope in History when it says more than `label`: the
+    /// review reads "Run 2 failed tests", the recorded run "rerun of 2
+    /// failed tests" (a History row has no "Run" before it).
+    record: Option<String>,
+}
+impl RunTarget {
+    /// What History records as the run's scope (`RunMeta::scope`).
+    pub fn recorded_label(&self) -> &str {
+        self.record.as_deref().unwrap_or(&self.label)
+    }
 }
 
 /// Why an open review has no plan to start.
@@ -159,6 +169,13 @@ pub struct Restore {
     pub discovery: Option<DiscoveryInput>,
     /// Startup notices to show (e.g. `ProjectConfigIgnored`).
     pub notices: Vec<Notice>,
+    /// Why the configured `robot.command` may not run, when discovery picks
+    /// the environment (`startup::discovery_picks_environment`): the front end
+    /// checks the command at startup but does not put the outcome in
+    /// `Project::warnings`, since a discovered environment usually runs
+    /// instead. It becomes `environment_warning` only while runs use
+    /// `robot.command` (resolution fell back to `PATH`).
+    pub command_warning: Option<String>,
 }
 
 /// The applied filter state restored when a filter edit is cancelled.
@@ -276,9 +293,10 @@ impl Session {
             state_warning,
             discovery,
             notices,
+            command_warning,
         } = restore;
         let mut effects = self.restore_state(state_path, state, state_warning, notices, now);
-        effects.extend(self.restore_environments(discovery, now));
+        effects.extend(self.restore_environments(discovery, command_warning, now));
         effects.extend(self.restore_history(now));
         effects
     }
@@ -798,7 +816,11 @@ impl Session {
         if ids.is_empty() {
             return notify(Notice::NothingToRun { label });
         }
-        self.open_confirmation(Some(RunTarget { label, ids }))
+        self.open_confirmation(Some(RunTarget {
+            label,
+            ids,
+            record: None,
+        }))
     }
     fn review_node(&mut self, key: &str) -> Vec<Effect> {
         let Some(node) = self.tree.find(key) else {
@@ -848,7 +870,17 @@ impl Session {
             return notify(Notice::NoFailuresToRerun);
         }
         let s = if failed_count == 1 { "" } else { "s" };
-        self.run_target(format!("{failed_count} failed test{s}"), failed_ids)
+        let label = format!("{failed_count} failed test{s}");
+        let record = format!("rerun of {label}");
+        let effects = self.run_target(label, failed_ids);
+        if let Some(Review {
+            target: Some(target),
+            ..
+        }) = &mut self.review
+        {
+            target.record = Some(record);
+        }
+        effects
     }
     /// Review a fresh copy of the last plan; it keeps the current notice.
     fn review_last_run(&mut self) -> Vec<Effect> {
@@ -879,7 +911,7 @@ impl Session {
                 target,
             }) => {
                 self.run_label = match (target, &plan.kind) {
-                    (Some(target), _) => target.label,
+                    (Some(target), _) => target.recorded_label().to_owned(),
                     (None, PlanKind::Merge { sources }) => {
                         format!("merge of {} runs", sources.len())
                     }

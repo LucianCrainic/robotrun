@@ -258,6 +258,11 @@ pub fn rows(buffer: &Buffer) -> Vec<String> {
 pub fn screen(app: &mut App, width: u16, height: u16) -> String {
     rows(&draw(app, width, height)).join("\n")
 }
+/// The footer row at `width` columns, trimmed.
+pub fn footer_row(app: &mut App, width: u16) -> String {
+    let row = rows(&draw(app, width, 24)).pop().unwrap_or_default();
+    row.trim().to_owned()
+}
 
 // ---- session state ----
 

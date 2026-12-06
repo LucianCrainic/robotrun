@@ -66,7 +66,10 @@ pub async fn run_with_filter(
     filter: Filter,
 ) -> Result<()> {
     // Reading the project state is the last fallible step before the terminal.
-    let restore = startup::restore(&project, &config, &Dirs::from_env());
+    let mut restore = startup::restore(&project, &config, &Dirs::from_env());
+    if startup::discovery_picks_environment(&config) {
+        restore.command_warning = startup::command_warning(&config).await;
+    }
     theme::set_accent(tui.accent);
     let mut terminal = ratatui::try_init().context("initializing the terminal")?;
     let _guard = TerminalGuard;

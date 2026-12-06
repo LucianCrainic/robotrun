@@ -5,7 +5,7 @@
 use crate::app::{App, Pane};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use robotrun_core::{
-    execution::results::Status,
+    execution::{PlanKind, results::Status},
     protocol::{FilterField, Operator},
 };
 
@@ -247,6 +247,8 @@ pub enum When {
     FilterPopup,
     /// The open review can start.
     Runnable,
+    /// The open review merges earlier runs (`PlanKind::Merge`).
+    Merging,
     /// The open review has a scope to change (not a fixed target).
     Scoped,
 }
@@ -269,6 +271,9 @@ impl When {
             When::ExplorerFocused => !app.detail_focus,
             When::DetailFocused => app.detail_focus,
             When::Runnable => session.review().is_some_and(|review| review.plan.is_ok()),
+            When::Merging => session.review().is_some_and(|review| {
+                matches!(&review.plan, Ok(plan) if matches!(plan.kind, PlanKind::Merge { .. }))
+            }),
             When::Scoped => session
                 .review()
                 .is_some_and(|review| review.target.is_none()),
@@ -288,8 +293,30 @@ pub struct Binding {
     /// The footer's key text when it differs from the keys (e.g. `j/k`).
     pub hint: &'static str,
     pub when: When,
+    /// Another label while a condition holds: the same key does what the
+    /// state makes of it (`Enter merge` for a merge review).
+    pub relabel: Option<(When, &'static str)>,
 }
 impl Binding {
+    /// The footer's label for `app`'s state.
+    pub fn label_for(&self, app: &App) -> &'static str {
+        match self.relabel {
+            Some((when, label)) if when.holds(app) => label,
+            _ => self.label,
+        }
+    }
+    /// The help screen's label: every label the binding can show.
+    pub fn help_label(&self) -> String {
+        match self.relabel {
+            Some((_, label)) => format!("{} / {label}", self.label),
+            None => self.label.to_owned(),
+        }
+    }
+    /// The same binding labelled `label` while `when` holds.
+    const fn or(mut self, when: When, label: &'static str) -> Self {
+        self.relabel = Some((when, label));
+        self
+    }
     /// The keys as the help screen prints them.
     pub fn keys_label(&self) -> String {
         let labels: Vec<String> = self.keys.iter().map(|key| key.label()).collect();
@@ -327,6 +354,7 @@ const fn b(
         footer,
         hint: "",
         when: When::Always,
+        relabel: None,
     }
 }
 const fn f(
@@ -346,6 +374,7 @@ const fn f(
         footer,
         hint,
         when,
+        relabel: None,
     }
 }
 
@@ -821,7 +850,8 @@ pub static BINDINGS: &[Binding] = &[
         1,
         "",
         When::Runnable,
-    ),
+    )
+    .or(When::Merging, "merge"),
     f(
         C::Review,
         &[Code(Esc), Ch('q')],
@@ -1080,18 +1110,19 @@ pub fn footer(app: &App) -> Vec<&'static Binding> {
 
 /// The help screen: one group per context, rows of (keys, label); adjacent
 /// bindings with the same label share a row.
-pub fn help() -> Vec<(Context, Vec<(String, &'static str)>)> {
+pub fn help() -> Vec<(Context, Vec<(String, String)>)> {
     Context::ALL
         .iter()
         .map(|&context| {
-            let mut rows: Vec<(String, &'static str)> = vec![];
+            let mut rows: Vec<(String, String)> = vec![];
             for binding in BINDINGS.iter().filter(|b| b.context == context) {
+                let help = binding.help_label();
                 match rows.last_mut() {
-                    Some((keys, label)) if *label == binding.label => {
+                    Some((keys, label)) if *label == help => {
                         keys.push(' ');
                         keys.push_str(&binding.keys_label());
                     }
-                    _ => rows.push((binding.keys_label(), binding.label)),
+                    _ => rows.push((binding.keys_label(), help)),
                 }
             }
             (context, rows)
@@ -1102,6 +1133,37 @@ pub fn help() -> Vec<(Context, Vec<(String, &'static str)>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{command, footer_row, press};
+    use crate::ui::history::tests::{passed, scanned};
+    use robotrun_core::protocol::Command;
+
+    #[test]
+    fn enter_says_merge_for_a_merge_review_and_run_otherwise() {
+        let (_directory, mut app) =
+            scanned(|root| vec![passed(root, "run-b", 60), passed(root, "run-a", 7200)]);
+        let ids = vec!["run-b".into(), "run-a".into()];
+        command(&mut app, Command::MergeRuns { ids });
+        let footer = footer_row(&mut app, 120);
+        assert!(footer.starts_with("REVIEW "), "{footer}");
+        assert!(footer.contains("Enter merge"), "{footer}");
+        assert!(!footer.contains("Enter run"), "{footer}");
+        press(&mut app, KeyCode::Esc);
+        command(&mut app, Command::SelectAllMatching);
+        command(&mut app, Command::ReviewSelection);
+        let footer = footer_row(&mut app, 120);
+        assert!(footer.starts_with("REVIEW "), "{footer}");
+        assert!(footer.contains("Enter run"), "{footer}");
+        assert!(!footer.contains("merge"), "{footer}");
+        // The help screen names both.
+        let review = help()
+            .into_iter()
+            .find(|(context, _)| *context == C::Review);
+        let rows = review.unwrap().1;
+        assert!(
+            rows.contains(&("Enter".into(), "run / merge".into())),
+            "{rows:?}"
+        );
+    }
     #[test]
     fn every_context_has_bindings_and_no_key_is_bound_twice_in_one() {
         for context in Context::ALL {

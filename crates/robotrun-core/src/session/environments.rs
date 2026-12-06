@@ -15,7 +15,9 @@ use crate::{
     dirs::expand_tilde,
     environments::{ActiveEnvironment, DiscoveryInput, EnvReason, EnvSource, Environment, Probe},
     execution::{ExecutionPlan, Scope, plan},
+    history::{EnvRecord, env_record},
     protocol::{Command, CoreEvent, Effect, Notice},
+    state::ROBOT_COMMAND,
 };
 use std::{
     borrow::Cow,
@@ -35,6 +37,8 @@ pub(super) struct Selection {
     refreshing: bool,
     /// Whether to prompt was decided (probes settled once after discovery).
     prompt_decided: bool,
+    /// `Restore::command_warning`: why `robot.command` may not run.
+    command_warning: Option<String>,
 }
 
 /// The environment before `restore`: the CLI's executable, else `robot.command` on `PATH`.
@@ -95,6 +99,27 @@ impl Session {
     pub fn environment_warning(&self) -> Option<&str> {
         self.environment_warning.as_deref()
     }
+    /// Whether an environment discovery is under way.
+    ///
+    /// Context: until the first `EnvironmentsDiscovered` arrives the list is
+    /// empty, and a front end cannot tell "nothing found" from "not looked
+    /// yet"; after `RefreshEnvironments` the old list stays shown while the
+    /// new one is gathered.
+    ///
+    /// Decision: true from the `DiscoverEnvironments` effect (`restore` with
+    /// a discovery, or `RefreshEnvironments`) until the next
+    /// `EnvironmentsDiscovered`. Discovery has no failure event: the engine
+    /// answers a failed or panicking discovery with an empty list, which
+    /// ends the scan like any other. Without a discovery (`restore` with
+    /// `discovery: None`) nothing is ever scanning. Pure state: the session
+    /// does no I/O to answer it.
+    ///
+    /// Consequence: an empty list with `environments_scanning() == false` is
+    /// a finished scan that found nothing (the picker's empty state).
+    pub fn environments_scanning(&self) -> bool {
+        let selection = &self.environment_selection;
+        selection.refreshing || (selection.discovery.is_some() && !selection.discovered)
+    }
 
     /// `RefreshEnvironments`, `SelectEnvironment`, `SelectRobotCommand`.
     pub(super) fn apply_environments(&mut self, command: Command, now: Instant) -> Vec<Effect> {
@@ -152,7 +177,7 @@ impl Session {
                     reason: EnvReason::Picked,
                 };
                 self.environment_warning = None;
-                self.state.environment = None;
+                self.state.environment = Some(PathBuf::from(ROBOT_COMMAND));
                 let mut effects = self.save_state();
                 effects.push(Effect::Notify(Notice::EnvironmentSelected {
                     name: robot.clone(),
@@ -201,9 +226,11 @@ impl Session {
     pub(super) fn restore_environments(
         &mut self,
         discovery: Option<DiscoveryInput>,
+        command_warning: Option<String>,
         now: Instant,
     ) -> Vec<Effect> {
         let _ = now;
+        self.environment_selection.command_warning = command_warning;
         let Some(input) = discovery else {
             return vec![];
         };
@@ -267,6 +294,50 @@ impl Session {
             ActiveEnvironment::Environment { interpreter, .. } => {
                 self.find_environment(interpreter)
             }
+            _ => None,
+        }
+    }
+
+    /// What a run started now records as its environment (`EnvRecord`):
+    /// the discovered environment, an interpreter (`--python`, `robot.python`)
+    /// named by the discovered environment that holds it or by its path, a
+    /// `--robot` command by itself; `None` for `robot.command` on `PATH`.
+    /// No I/O: an interpreter outside every discovered environment is named
+    /// by its path, without versions.
+    pub(super) fn run_env_record(&self) -> Option<EnvRecord> {
+        if let Some(environment) = self.run_environment() {
+            return Some(env_record(environment));
+        }
+        match self.effective_environment().as_ref() {
+            ActiveEnvironment::Command {
+                program,
+                python: true,
+                ..
+            } => {
+                let path = Path::new(program);
+                let holder = (self.environments.iter()).find(|environment| {
+                    environment.interpreter == path || path.starts_with(&environment.root)
+                });
+                Some(match holder {
+                    Some(environment) => env_record(environment),
+                    None => EnvRecord {
+                        name: program.clone(),
+                        path: path.to_path_buf(),
+                        python: None,
+                        robot: None,
+                    },
+                })
+            }
+            ActiveEnvironment::Command {
+                program,
+                python: false,
+                reason: EnvReason::Cli,
+            } => Some(EnvRecord {
+                name: program.clone(),
+                path: PathBuf::from(program),
+                python: None,
+                robot: None,
+            }),
             _ => None,
         }
     }
@@ -348,8 +419,14 @@ impl Session {
                     python: true,
                 }]
             }
-            // `robot.command` was checked at startup (`Project::warnings`).
-            ActiveEnvironment::Command { .. } | ActiveEnvironment::Resolving => {
+            // `robot.command` was checked at startup: with discovery its
+            // outcome waits in `Restore::command_warning` until it is what
+            // runs use (`startup::discovery_picks_environment`).
+            ActiveEnvironment::Command { .. } => {
+                self.environment_warning = self.environment_selection.command_warning.clone();
+                vec![]
+            }
+            ActiveEnvironment::Resolving => {
                 self.environment_warning = None;
                 vec![]
             }
@@ -362,6 +439,14 @@ impl Session {
         let fallback = initial_environment(&self.config);
         if self.config.executable_override {
             return fallback;
+        }
+        // A remembered pick of the `PATH` row needs no discovery.
+        if self.state.robot_command_picked() {
+            return ActiveEnvironment::Command {
+                program: self.config.robot.clone(),
+                python: false,
+                reason: EnvReason::Remembered,
+            };
         }
         if !self.environment_selection.discovered && wait {
             return ActiveEnvironment::Resolving;
@@ -461,5 +546,263 @@ impl Session {
             return vec![];
         }
         vec![Effect::PromptEnvironment]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        config::Config,
+        environments::{
+            ActiveEnvironment, DiscoveryInput, EnvReason, EnvSource, Environment, Probe,
+        },
+        history::EnvRecord,
+        model::Project,
+        protocol::{Command, CoreEvent, Effect},
+        session::{Restore, Session},
+    };
+    use std::{path::PathBuf, time::Instant};
+
+    fn discovering(effects: &[Effect]) -> bool {
+        (effects.iter()).any(|effect| matches!(effect, Effect::DiscoverEnvironments(_)))
+    }
+
+    #[test]
+    fn scanning_lasts_from_each_discovery_to_its_answer() {
+        let now = Instant::now();
+        let mut session = Session::new(Project::default(), Config::default(), true);
+        assert!(!session.environments_scanning(), "nothing asked yet");
+        let input = DiscoveryInput {
+            project: PathBuf::from("/project"),
+            home: PathBuf::from("/home/user"),
+            vars: Default::default(),
+            search_paths: vec![],
+            include: vec![],
+        };
+        let restore = Restore {
+            discovery: Some(input),
+            ..Restore::default()
+        };
+        assert!(discovering(&session.restore(restore, now)));
+        assert!(session.environments_scanning(), "before the first list");
+        session.handle(CoreEvent::EnvironmentsDiscovered(vec![]), now);
+        assert!(!session.environments_scanning(), "an empty list ends it");
+        let effects = session.apply(Command::RefreshEnvironments, now);
+        assert!(discovering(&effects));
+        assert!(session.environments_scanning(), "a rescan");
+        session.handle(CoreEvent::EnvironmentsDiscovered(vec![]), now);
+        assert!(!session.environments_scanning());
+    }
+
+    fn restored(command_warning: Option<&str>) -> Session {
+        let mut session = Session::new(Project::default(), Config::default(), true);
+        let restore = Restore {
+            discovery: Some(DiscoveryInput {
+                project: PathBuf::from("/project"),
+                home: PathBuf::from("/home/user"),
+                vars: Default::default(),
+                search_paths: vec![],
+                include: vec![],
+            }),
+            command_warning: command_warning.map(Into::into),
+            ..Restore::default()
+        };
+        session.restore(restore, Instant::now());
+        session
+    }
+
+    #[test]
+    fn the_robot_command_warning_shows_only_when_runs_fall_back_to_it() {
+        let warning = "Robot Framework version check failed (exit 127): robot: command not found";
+        // A project environment with Robot runs: nothing to warn about.
+        let mut session = restored(Some(warning));
+        let venv = Environment {
+            name: ".venv".into(),
+            source: EnvSource::Project,
+            root: PathBuf::from("/project/.venv"),
+            interpreter: PathBuf::from("/project/.venv/bin/python"),
+            probe: Probe::Ready {
+                python: "3.12.7".into(),
+                robot: Some("7.1.1".into()),
+            },
+        };
+        session.handle(
+            CoreEvent::EnvironmentsDiscovered(vec![venv]),
+            Instant::now(),
+        );
+        assert!(matches!(
+            session.environment(),
+            ActiveEnvironment::Environment { .. }
+        ));
+        assert_eq!(session.environment_warning(), None);
+        // Nothing found: runs use `robot.command`, and its check speaks.
+        let mut session = restored(Some(warning));
+        session.handle(CoreEvent::EnvironmentsDiscovered(vec![]), Instant::now());
+        assert!(matches!(
+            session.environment(),
+            ActiveEnvironment::Command {
+                reason: EnvReason::Path,
+                ..
+            }
+        ));
+        assert_eq!(session.environment_warning(), Some(warning));
+        let mut session = restored(None);
+        session.handle(CoreEvent::EnvironmentsDiscovered(vec![]), Instant::now());
+        assert_eq!(session.environment_warning(), None);
+    }
+
+    fn prompts(effects: &[Effect]) -> bool {
+        (effects.iter()).any(|effect| matches!(effect, Effect::PromptEnvironment))
+    }
+    fn with_robot(name: &str) -> Environment {
+        let root = PathBuf::from("/project").join(name);
+        Environment {
+            name: name.into(),
+            source: EnvSource::Project,
+            interpreter: root.join("bin/python"),
+            root,
+            probe: Probe::Ready {
+                python: "3.12.7".into(),
+                robot: Some("7.1.1".into()),
+            },
+        }
+    }
+
+    #[test]
+    fn a_picked_path_row_is_remembered_and_used_without_a_prompt() {
+        let now = Instant::now();
+        // Two environments with Robot: the first run prompts.
+        let mut session = restored(None);
+        let found = vec![with_robot(".venv"), with_robot("venv")];
+        let effects = session.handle(CoreEvent::EnvironmentsDiscovered(found.clone()), now);
+        assert!(prompts(&effects));
+        session.apply(Command::SelectRobotCommand, now);
+        assert!(session.state().robot_command_picked());
+        // The next launch restores that state: `robot.command`, no prompt.
+        let state = session.state().clone();
+        let mut next = Session::new(Project::default(), Config::default(), true);
+        let restore = Restore {
+            state,
+            discovery: Some(DiscoveryInput {
+                project: PathBuf::from("/project"),
+                home: PathBuf::from("/home/user"),
+                vars: Default::default(),
+                search_paths: vec![],
+                include: vec![],
+            }),
+            ..Restore::default()
+        };
+        next.restore(restore, now);
+        let effects = next.handle(CoreEvent::EnvironmentsDiscovered(found), now);
+        assert!(!prompts(&effects), "{effects:?}");
+        assert_eq!(
+            next.environment(),
+            &ActiveEnvironment::Command {
+                program: "robot".into(),
+                python: false,
+                reason: EnvReason::Remembered,
+            }
+        );
+        // Picking an environment replaces the marker.
+        next.apply(
+            Command::SelectEnvironment {
+                interpreter: PathBuf::from("/project/venv/bin/python"),
+            },
+            now,
+        );
+        assert!(!next.state().robot_command_picked());
+    }
+
+    /// A session whose CLI chose `python` or `robot`, after discovery found `.venv`.
+    fn overridden(python: Option<&str>, robot: &str) -> Session {
+        let config = Config {
+            python: python.map(Into::into),
+            robot: robot.into(),
+            executable_override: python.is_some() || robot != "robot",
+            ..Config::default()
+        };
+        let mut session = Session::new(Project::default(), config, true);
+        session.restore(
+            Restore {
+                discovery: Some(DiscoveryInput {
+                    project: PathBuf::from("/project"),
+                    home: PathBuf::from("/home/user"),
+                    vars: Default::default(),
+                    search_paths: vec![],
+                    include: vec![],
+                }),
+                ..Restore::default()
+            },
+            Instant::now(),
+        );
+        let found = vec![with_robot(".venv")];
+        session.handle(CoreEvent::EnvironmentsDiscovered(found), Instant::now());
+        session
+    }
+
+    #[test]
+    fn runs_record_the_interpreter_or_command_the_cli_chose() {
+        // `--python` inside a discovered environment: that environment.
+        let record = overridden(Some("/project/.venv/bin/python"), "robot").run_env_record();
+        let record = record.expect("a record");
+        assert_eq!(record.name, ".venv");
+        assert_eq!(record.robot.as_deref(), Some("7.1.1"));
+        // Elsewhere: the interpreter path, versions unknown.
+        let record = overridden(Some("/opt/py/bin/python3"), "robot").run_env_record();
+        assert_eq!(
+            record,
+            Some(EnvRecord {
+                name: "/opt/py/bin/python3".into(),
+                path: PathBuf::from("/opt/py/bin/python3"),
+                python: None,
+                robot: None,
+            })
+        );
+        // `--robot`: the command, not "PATH".
+        let record = overridden(None, "my-robot")
+            .run_env_record()
+            .expect("a record");
+        assert_eq!((record.name.as_str(), record.python), ("my-robot", None));
+        // `robot.command` on PATH without the CLI: no record (History says PATH).
+        let record = restored(None);
+        assert_eq!(record.run_env_record(), None, "nothing discovered: PATH");
+    }
+
+    #[test]
+    fn the_cli_executable_wins_over_a_remembered_path_row() {
+        let now = Instant::now();
+        let config = Config {
+            python: Some("/usr/bin/python3".into()),
+            executable_override: true,
+            ..Config::default()
+        };
+        let mut session = Session::new(Project::default(), config, true);
+        let mut state = crate::state::ProjectState::default();
+        state.environment = Some(PathBuf::from(crate::state::ROBOT_COMMAND));
+        let restore = Restore {
+            state,
+            ..Restore::default()
+        };
+        session.restore(restore, now);
+        assert!(matches!(
+            session.environment(),
+            ActiveEnvironment::Command {
+                python: true,
+                reason: EnvReason::Cli,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn without_a_discovery_nothing_is_ever_scanning() {
+        let now = Instant::now();
+        let mut session = Session::new(Project::default(), Config::default(), true);
+        session.restore(Restore::default(), now);
+        assert!(!session.environments_scanning());
+        assert!(!discovering(
+            &session.apply(Command::RefreshEnvironments, now)
+        ));
+        assert!(!session.environments_scanning());
     }
 }

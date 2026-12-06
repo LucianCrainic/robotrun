@@ -27,7 +27,6 @@ use ratatui::{
     widgets::Paragraph,
 };
 use robotrun_core::{
-    config::IconStyle,
     execution::results::Status,
     history::Loaded,
     model::normalize,
@@ -297,8 +296,6 @@ const STATUS_COLUMN: usize = 3;
 /// Everything a row needs that is the same for every row in the frame.
 struct RowContext<'a> {
     icons: &'static Icons,
-    /// The selection mark of a partly selected group.
-    partial: &'static str,
     aggregates: &'a Aggregates,
     /// The running test's node.
     running: Option<usize>,
@@ -328,7 +325,6 @@ impl<'a> RowContext<'a> {
         };
         Self {
             icons: theme::icons(app.tui.icons),
-            partial: partial_mark(app.tui.icons),
             aggregates,
             running,
             spinner: theme::spinner(session.elapsed(app.clock.now())),
@@ -339,14 +335,6 @@ impl<'a> RowContext<'a> {
             viewing,
             scoped: session.selection_scoped(),
         }
-    }
-}
-
-/// A half-filled `●`: some of a group's tests are selected.
-fn partial_mark(style: IconStyle) -> &'static str {
-    match style {
-        IconStyle::Unicode => "◐",
-        IconStyle::Nerd => "\u{f042}",
     }
 }
 
@@ -364,7 +352,7 @@ fn tree_row<'a>(
     let mark = match aggregate.selected as usize {
         0 => Span::raw(" "),
         selected if selected >= total => Span::styled(icons.selected, theme::accent()),
-        _ => Span::styled(context.partial, theme::muted()),
+        _ => Span::styled(icons.partial, theme::muted()),
     };
     let running = context
         .running
@@ -1150,8 +1138,10 @@ mod tests {
         select(&mut app, "id1");
         select(&mut app, "id2");
         assert!(marks(&mut app).iter().all(|(mark, _)| mark == "●"));
-        assert_eq!(Span::raw(partial_mark(IconStyle::Nerd)).width(), 1);
-        assert_eq!(Span::raw(partial_mark(IconStyle::Unicode)).width(), 1);
+        assert_eq!(
+            theme::icons(robotrun_core::config::IconStyle::Unicode).partial,
+            "◐"
+        );
     }
 
     #[test]
@@ -1195,8 +1185,8 @@ mod tests {
     fn nerd_icons_keep_the_columns() {
         let (_directory, mut app) = small();
         app.detail_focus = true;
-        app.tui.icons = IconStyle::Nerd;
-        let icons = theme::icons(IconStyle::Nerd);
+        app.tui.icons = robotrun_core::config::IconStyle::Nerd;
+        let icons = theme::icons(robotrun_core::config::IconStyle::Nerd);
         statuses(
             &mut app,
             &[("Test 0", Status::Pass), ("Test 1", Status::Fail)],
@@ -1211,10 +1201,7 @@ mod tests {
         assert!(dir.contains(icons.folder_open) && dir.contains(icons.expanded));
         assert!(line(&buffer, y_of(&buffer, "Suite")).contains(icons.suite));
         let suite = y_of(&buffer, "Suite");
-        assert_eq!(
-            buffer[(MARK_X, suite)].symbol(),
-            partial_mark(IconStyle::Nerd)
-        );
+        assert_eq!(buffer[(MARK_X, suite)].symbol(), icons.partial);
         assert_eq!(
             buffer[(MARK_X, y_of(&buffer, "Test 0"))].symbol(),
             icons.selected
@@ -1314,7 +1301,10 @@ mod tests {
         statuses(&mut app, &[("One", Status::Fail), ("Two", Status::Skip)]);
         let first = app.session.project().tests[0].id.clone();
         select(&mut app, &first);
-        for icons in [IconStyle::Unicode, IconStyle::Nerd] {
+        for icons in [
+            robotrun_core::config::IconStyle::Unicode,
+            robotrun_core::config::IconStyle::Nerd,
+        ] {
             app.tui.icons = icons;
             for durations in [true, false] {
                 app.tui.show_durations = durations;

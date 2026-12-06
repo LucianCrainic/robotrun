@@ -202,6 +202,7 @@ impl App {
             || !self.flashes.is_empty()
             || self.toast.as_ref().is_some_and(|toast| !toast.error)
             || matches!(session.environment(), ActiveEnvironment::Resolving)
+            || (self.picker.is_some() && session.environments_scanning())
             || (self.picker.is_some() || session.environments().len() < 64)
                 && (session.environments().iter())
                     .any(|environment| environment.probe == Probe::Pending)
@@ -282,9 +283,13 @@ impl App {
             }
             notice => notice_text(notice),
         };
-        // The explorer's border counts the selection and the header shows a
-        // starting run: those notices are not repeated in a toast.
-        if matches!(notice, Notice::SelectionChanged { .. } | Notice::Launching) {
+        // The explorer's border counts the selection, the header shows a
+        // starting run and the review dialog its tests or runs: those
+        // notices are not repeated in a toast.
+        if matches!(
+            notice,
+            Notice::SelectionChanged { .. } | Notice::Launching | Notice::Review { .. }
+        ) {
             self.notice = text;
             return;
         }
@@ -331,7 +336,9 @@ impl App {
     pub fn handle(&mut self, event: CoreEvent, now: Instant) -> Vec<Effect> {
         let mut out = vec![];
         let focus = self.focus();
+        let picked = self.picker_identity();
         let effects = self.session.handle(event, now);
+        self.follow_picker(picked);
         self.react(effects, now, &mut out);
         self.refocus(focus);
         self.clamp_history();
@@ -997,7 +1004,7 @@ pub fn notice_text(notice: &Notice) -> String {
         Notice::EnvironmentSelected {
             name,
             robot: Some(robot),
-        } => format!("Using {name} · Robot Framework {robot}"),
+        } => format!("Using {name} · Robot {robot}"),
         Notice::EnvironmentSelected { name, robot: None } => format!("Using {name}"),
         Notice::EnvironmentWithoutRobot { name } => {
             format!("{name} has no Robot Framework installed")

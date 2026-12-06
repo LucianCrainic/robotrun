@@ -12,8 +12,8 @@
 //!   `chrome::modal`. The keys of both dialogs are the keymap's (`Review`,
 //!   `DeleteConfirm` contexts): `Enter`/`Esc`, `y`/`Enter`/`n`/`Esc`.
 //! - Per-run counts in rows are History content (ADR 0002 §7): use
-//!   `chrome::counts(.., false)` so zeros are left out and the header's
-//!   aggregate string is not reproduced by accident.
+//!   `chrome::counts(.., false)`: zeros are left out as in the header, and
+//!   a run without counts shows none (no `✓0` placeholder).
 //! - Never read files while drawing: results come from `HistoryEntry::results`
 //!   (`Loaded`); the core loads them on `FocusRun`/`ViewRun`.
 use super::{chrome, layout::padded, theme};

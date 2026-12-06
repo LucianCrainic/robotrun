@@ -25,7 +25,7 @@ pub fn render(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 1
             }),
             Constraint::Min(1),
-            Constraint::Length(4),
+            Constraint::Length(3),
         ])
         .split(area);
     fields(frame, app, rows[0]);
@@ -356,18 +356,16 @@ fn matches(frame: &mut Frame<'_>, app: &App, area: Rect) {
 fn keycap(key: &str) -> Span<'_> {
     Span::styled(format!(" {key} "), theme::key_style())
 }
+/// The popup's legend and buttons. The footer is the home of context keys
+/// (ADR 0002 §7): the legend names only keys the footer leaves out (the
+/// expression operators, reset), and the buttons are the popup's own answer
+/// (apply or leave), as in every dialog.
 fn hints(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let invalid = app.session.filter_error().is_some();
     let apply_style = Style::default().fg(if invalid { theme::RED } else { theme::CYAN });
     let lines = if app.input.is_some() {
         vec![
             Line::styled("Type to edit; previews update as you type.", theme::muted()),
-            Line::from(vec![
-                keycap("Enter"),
-                Span::styled(" Finish field  ", theme::muted()),
-                keycap("Ctrl+U"),
-                Span::styled(" Clear", theme::muted()),
-            ]),
             Line::raw(""),
             Line::from(vec![
                 keycap("Ctrl+Enter"),
@@ -379,18 +377,12 @@ fn hints(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         vec![
             Line::from(vec![
-                keycap("Space"),
-                Span::styled(" Add tag  ", theme::muted()),
                 keycap("&"),
                 Span::styled(" AND  ", theme::muted()),
                 keycap("|"),
                 Span::styled(" OR  ", theme::muted()),
                 keycap("!"),
-                Span::styled(" NOT", theme::muted()),
-            ]),
-            Line::from(vec![
-                keycap("e"),
-                Span::styled(" Edit expression  ", theme::muted()),
+                Span::styled(" NOT  ", theme::muted()),
                 keycap("( )"),
                 Span::styled(" Group  ", theme::muted()),
                 keycap("u"),
@@ -404,9 +396,7 @@ fn hints(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     apply_style,
                 ),
                 keycap("Esc"),
-                Span::styled(" Cancel  ", theme::muted()),
-                keycap("Tab"),
-                Span::styled(" Fields", theme::muted()),
+                Span::styled(" Cancel", theme::muted()),
             ]),
         ]
     };
@@ -457,6 +447,25 @@ mod tests {
         }
         assert!(rendered(48, 16, true).contains("Ctrl+Enter"));
     }
+    #[test]
+    fn the_legend_leaves_the_footers_keys_to_the_footer() {
+        let (_directory, mut app) = crate::testing::small();
+        crate::testing::press(&mut app, crossterm::event::KeyCode::Char('f'));
+        let screen = crate::testing::screen(&mut app, 120, 35);
+        let (body, footer) = screen.rsplit_once('\n').unwrap();
+        // The footer offers add tag, expression and fields; the popup does not.
+        for (key, label) in [("Space", "add tag"), ("e", "expression"), ("Tab", "fields")] {
+            assert!(footer.contains(&format!("{key} {label}")), "{footer}");
+        }
+        for repeated in ["Add tag", "Edit expression", "Fields"] {
+            assert!(!body.contains(repeated), "{repeated:?} twice:\n{screen}");
+        }
+        // What only the popup says: operators, reset, its buttons.
+        for own in ["AND", "Group", "Reset", "Apply", "Cancel"] {
+            assert!(body.contains(own), "{own:?} missing:\n{screen}");
+        }
+    }
+
     #[test]
     fn tiny_popup_reserves_apply_and_cancel_actions() {
         let text = rendered(30, 6, false);
