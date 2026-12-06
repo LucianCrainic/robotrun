@@ -1,2 +1,869 @@
 //! The synchronous, deterministic product state machine (no I/O, no clock reads).
 pub use crate::protocol::{Command, CoreEvent, Effect, FilterField, Notice, Operator, RunOutcome};
+use crate::{
+    config::Config,
+    execution::{
+        ExecutionPlan, Scope, plan,
+        progress::{ConsoleTest, ProgressTracker},
+        results::{RunResults, Status, TestResult},
+    },
+    filter::{CompiledFilter, Filter},
+    model::Project,
+    tree::{Node, TestTree},
+};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    time::{Duration, Instant},
+};
+
+/// A run of something other than the selection: one test, one node, or the
+/// failures of the last run. The selection is untouched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunTarget {
+    pub label: String,
+    pub ids: HashSet<String>,
+}
+
+/// Why an open review has no plan to start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReviewBlocked {
+    InvalidFilter(String),
+    Plan(String),
+}
+
+/// A run awaiting confirmation. A target fixes the scope to exactly its tests.
+#[derive(Clone, Debug)]
+pub struct Review {
+    pub target: Option<RunTarget>,
+    pub plan: Result<ExecutionPlan, ReviewBlocked>,
+}
+
+/// A pending "stop the run?" question; `quit` exits once the run has stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CancelPrompt {
+    pub quit: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunPhase {
+    Idle,
+    /// Confirmed; the engine is starting the process.
+    Launching,
+    Running,
+}
+
+/// The active or most recent run.
+#[derive(Debug)]
+pub struct RunState {
+    pub phase: RunPhase,
+    pub started: Option<Instant>,
+    /// Final duration; while active use `Session::elapsed`.
+    pub elapsed: Duration,
+    pub exit_code: Option<i32>,
+    pub cancelled: bool,
+    pub quit_after_cancel: bool,
+    /// `(stderr, line)`, newest last.
+    pub logs: VecDeque<(bool, String)>,
+    pub results: Vec<TestResult>,
+    /// Test id to the index of its uniquely associated result.
+    pub result_by_id: HashMap<String, usize>,
+    pub result_error: Option<String>,
+    pub last_plan: Option<ExecutionPlan>,
+    /// Provisional statuses read from the console during the active run.
+    pub live: HashMap<String, Status>,
+    /// Test ids of the active or most recent plan.
+    pub planned: HashSet<String>,
+    tracker: ProgressTracker,
+    /// Per result: the project test `result_by_id` maps to it.
+    result_tests: Vec<Option<usize>>,
+}
+impl RunState {
+    fn idle() -> Self {
+        Self {
+            phase: RunPhase::Idle,
+            started: None,
+            elapsed: Duration::ZERO,
+            exit_code: None,
+            cancelled: false,
+            quit_after_cancel: false,
+            logs: VecDeque::new(),
+            results: vec![],
+            result_by_id: HashMap::new(),
+            result_error: None,
+            last_plan: None,
+            live: HashMap::new(),
+            planned: HashSet::new(),
+            tracker: ProgressTracker::default(),
+            result_tests: vec![],
+        }
+    }
+    pub fn active(&self) -> bool {
+        self.phase != RunPhase::Idle
+    }
+}
+
+/// The applied filter state restored when a filter edit is cancelled.
+#[derive(Debug)]
+struct FilterSnapshot {
+    filter: Filter,
+    compiled: CompiledFilter,
+    matching: Vec<usize>,
+    filter_error: Option<String>,
+}
+
+/// Everything a front-end shows besides its own view state (ADR 0001 D3).
+#[derive(Debug)]
+pub struct Session {
+    project: Project,
+    config: Config,
+    respect_gitignore: bool,
+    filter: Filter,
+    compiled: CompiledFilter,
+    filter_error: Option<String>,
+    matching: Vec<usize>,
+    snapshot: Option<FilterSnapshot>,
+    selected: HashSet<String>,
+    scope: Scope,
+    tree: TestTree,
+    review: Option<Review>,
+    cancel_prompt: Option<CancelPrompt>,
+    run: RunState,
+    refreshing: bool,
+}
+
+impl Session {
+    pub const MAX_LOG_LINES: usize = 5_000;
+    pub const MAX_LINE_CHARS: usize = 4_096;
+
+    pub fn new(project: Project, config: Config, respect_gitignore: bool) -> Self {
+        Self::with_filter(project, config, respect_gitignore, Filter::default())
+    }
+    /// An invalid `filter` is kept as the draft with its error; nothing is hidden.
+    pub fn with_filter(
+        project: Project,
+        config: Config,
+        respect_gitignore: bool,
+        filter: Filter,
+    ) -> Self {
+        let (compiled, filter_error) = match filter.compile() {
+            Ok(compiled) => (compiled, None),
+            Err(err) => (CompiledFilter::default(), Some(err.to_string())),
+        };
+        let matching = compiled.matching(&project);
+        let tree = TestTree::new(&project, &matching);
+        Self {
+            project,
+            config,
+            respect_gitignore,
+            filter,
+            compiled,
+            filter_error,
+            matching,
+            snapshot: None,
+            selected: HashSet::new(),
+            scope: Scope::SelectedMatching,
+            tree,
+            review: None,
+            cancel_prompt: None,
+            run: RunState::idle(),
+            refreshing: false,
+        }
+    }
+
+    pub fn apply(&mut self, command: Command, now: Instant) -> Vec<Effect> {
+        match command {
+            Command::ToggleExpanded { key } => self.tree.toggle_expanded(&key),
+            Command::SetExpanded { key, expanded } => self.tree.set_expanded(&key, expanded),
+            Command::ExpandAll => {
+                self.tree.expand_all();
+                return notify(Notice::ExpandedAll);
+            }
+            Command::CollapseAll => {
+                self.tree.collapse_all();
+                return notify(Notice::CollapsedAll);
+            }
+            Command::ToggleSelection { key } => return self.toggle_selection(&key),
+            Command::SelectAllMatching => {
+                for &i in &self.matching {
+                    self.selected.insert(self.project.tests[i].id.clone());
+                }
+            }
+            Command::ClearSelection => self.selected.clear(),
+            Command::CycleScope { forward } => match &self.review {
+                // A target has a fixed scope: exactly its tests.
+                Some(review) if review.target.is_some() => {}
+                Some(_) => {
+                    self.change_scope(forward);
+                    return self.update_preview(None);
+                }
+                None => self.change_scope(forward),
+            },
+            Command::BeginFilterEdit => {
+                if self.snapshot.is_none() {
+                    self.snapshot = Some(FilterSnapshot {
+                        filter: self.filter.clone(),
+                        compiled: self.compiled.clone(),
+                        matching: self.matching.clone(),
+                        filter_error: self.filter_error.clone(),
+                    });
+                }
+            }
+            Command::SetFilterField { field, value } => {
+                *self.field_mut(field) = value;
+                self.refresh_filter();
+            }
+            Command::AddTag { tag } => self.add_tag(&tag),
+            Command::AppendOperator(operator) => self.append_operator(operator.token()),
+            Command::RemoveLastTerm => {
+                // The last space-separated word, even inside a quoted tag.
+                self.filter.expression = self
+                    .filter
+                    .expression
+                    .trim_end()
+                    .rsplit_once(' ')
+                    .map(|(left, _)| left.to_string())
+                    .unwrap_or_default();
+                self.refresh_filter();
+            }
+            Command::ClearFilter => {
+                self.filter = Filter::default();
+                self.refresh_filter();
+            }
+            Command::ApplyFilterEdit => {
+                if self.filter_error.is_some() {
+                    return notify(Notice::FilterInvalidForApply);
+                }
+                self.snapshot = None;
+                return notify(Notice::FiltersApplied {
+                    matching: self.matching.len(),
+                    selected_matching: self.selected_matching(),
+                });
+            }
+            Command::CancelFilterEdit => {
+                if let Some(snapshot) = self.snapshot.take() {
+                    self.filter = snapshot.filter;
+                    self.compiled = snapshot.compiled;
+                    self.matching = snapshot.matching;
+                    self.filter_error = snapshot.filter_error;
+                    self.tree.rebuild(self.project.tests.len(), &self.matching);
+                }
+                return notify(Notice::FiltersCancelled);
+            }
+            Command::ReviewSelection => return self.open_confirmation(None),
+            Command::ReviewNode { key } => return self.review_node(&key),
+            Command::ReviewResult { index } => return self.review_result(index),
+            Command::ReviewFailed => return self.review_failed(),
+            Command::ReviewLastRun => return self.review_last_run(),
+            Command::CloseReview => self.review = None,
+            Command::ConfirmRun => return self.confirm_run(now),
+            Command::RequestCancel => {
+                if self.run.active() {
+                    self.cancel_prompt = Some(CancelPrompt { quit: false });
+                }
+            }
+            Command::ConfirmCancel => {
+                if let Some(CancelPrompt { quit }) = self.cancel_prompt.take() {
+                    self.run.quit_after_cancel = quit;
+                    return vec![Effect::Notify(Notice::Cancelling { quit }), Effect::Cancel];
+                }
+            }
+            Command::DismissCancel => self.cancel_prompt = None,
+            Command::Quit => {
+                if !self.run.active() {
+                    return vec![Effect::Exit];
+                }
+                self.cancel_prompt = Some(CancelPrompt { quit: true });
+            }
+            Command::Refresh => {
+                if !self.refreshing && !self.run.active() {
+                    self.refreshing = true;
+                    return vec![
+                        Effect::Notify(Notice::Refreshing),
+                        Effect::Refresh {
+                            root: self.project.root.clone(),
+                            respect_gitignore: self.respect_gitignore,
+                        },
+                    ];
+                }
+            }
+        }
+        vec![]
+    }
+
+    pub fn handle(&mut self, event: CoreEvent, now: Instant) -> Vec<Effect> {
+        match event {
+            CoreEvent::Launched => {
+                if self.run.phase == RunPhase::Launching {
+                    self.run.phase = RunPhase::Running;
+                }
+                vec![]
+            }
+            CoreEvent::StartFailed { error } => {
+                self.run.phase = RunPhase::Idle;
+                self.cancel_prompt = None;
+                self.run.result_error = Some(error.clone());
+                self.exit_after_cancel(vec![Effect::Notify(Notice::StartFailed { error })])
+            }
+            CoreEvent::StartCancelled => {
+                self.run.phase = RunPhase::Idle;
+                self.run.cancelled = true;
+                self.run.elapsed = self
+                    .run
+                    .started
+                    .map(|started| now.saturating_duration_since(started))
+                    .unwrap_or_default();
+                self.exit_after_cancel(notify(Notice::StartCancelled))
+            }
+            CoreEvent::StartLost => {
+                self.run.phase = RunPhase::Idle;
+                notify(Notice::StartLost)
+            }
+            CoreEvent::Output { stderr, line } => self.append_output(stderr, line),
+            CoreEvent::Finished {
+                code,
+                cancelled,
+                elapsed,
+                results,
+            } => self.finish(code, cancelled, elapsed, results),
+            CoreEvent::RunLost => {
+                self.run.phase = RunPhase::Idle;
+                notify(Notice::RunLost)
+            }
+            CoreEvent::CancelFailed { error } => {
+                self.run.quit_after_cancel = false;
+                notify(Notice::CancelFailed { error })
+            }
+            CoreEvent::Refreshed(project) => {
+                self.replace_project(project);
+                notify(Notice::Refreshed {
+                    tests: self.project.tests.len(),
+                    elapsed: self.project.discovery_elapsed,
+                })
+            }
+            CoreEvent::RefreshFailed { error } => {
+                self.refreshing = false;
+                notify(Notice::RefreshFailed { error })
+            }
+        }
+    }
+
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+    pub fn respect_gitignore(&self) -> bool {
+        self.respect_gitignore
+    }
+    /// The draft filter; it is also the applied one outside a filter edit.
+    pub fn filter(&self) -> &Filter {
+        &self.filter
+    }
+    pub fn filter_error(&self) -> Option<&str> {
+        self.filter_error.as_deref()
+    }
+    /// The last valid compiled filter.
+    pub fn compiled(&self) -> &CompiledFilter {
+        &self.compiled
+    }
+    pub fn matching(&self) -> &[usize] {
+        &self.matching
+    }
+    pub fn editing_filter(&self) -> bool {
+        self.snapshot.is_some()
+    }
+    pub fn selected(&self) -> &HashSet<String> {
+        &self.selected
+    }
+    pub fn scope(&self) -> Scope {
+        self.scope
+    }
+    pub fn tree(&self) -> &TestTree {
+        &self.tree
+    }
+    pub fn review(&self) -> Option<&Review> {
+        self.review.as_ref()
+    }
+    pub fn cancel_prompt(&self) -> Option<CancelPrompt> {
+        self.cancel_prompt
+    }
+    pub fn run(&self) -> &RunState {
+        &self.run
+    }
+    pub fn refreshing(&self) -> bool {
+        self.refreshing
+    }
+    pub fn selected_matching(&self) -> usize {
+        self.matching
+            .iter()
+            .filter(|&&i| self.selected.contains(&self.project.tests[i].id))
+            .count()
+    }
+    pub fn selected_in(&self, node: &Node) -> usize {
+        node.tests
+            .iter()
+            .filter(|&&i| self.selected.contains(&self.project.tests[i].id))
+            .count()
+    }
+    /// Whether a selection review runs only the selection, so tests outside it stay idle.
+    pub fn selection_scoped(&self) -> bool {
+        matches!(self.scope, Scope::Selected | Scope::SelectedMatching) && !self.selected.is_empty()
+    }
+    /// Final status from output.xml, else the provisional console status.
+    pub fn status_of(&self, test: usize) -> Option<Status> {
+        let id = &self.project.tests[test].id;
+        self.run
+            .result_by_id
+            .get(id)
+            .map(|&i| self.run.results[i].status)
+            .or_else(|| self.run.live.get(id).copied())
+    }
+    /// The test Robot is executing now: the first planned test without a
+    /// status in the innermost open suite (Robot runs suites in source order).
+    pub fn running_test(&self) -> Option<usize> {
+        if !self.run.active() {
+            return None;
+        }
+        let suite = self.run.tracker.current_suite()?;
+        self.project.tests.iter().position(|test| {
+            suite.matches(&test.suite_name)
+                && self.run.planned.contains(&test.id)
+                && !self.run.live.contains_key(&test.id)
+        })
+    }
+    /// Progress through the plan: (passed, failed, skipped, planned).
+    pub fn progress(&self) -> (usize, usize, usize, usize) {
+        let mut counts = [0; 3];
+        let mut count = |status: Status| {
+            counts[match status {
+                Status::Pass => 0,
+                Status::Fail => 1,
+                Status::Skip => 2,
+            }] += 1
+        };
+        let active = self.run.active();
+        if active {
+            self.run.live.values().copied().for_each(&mut count);
+        } else {
+            self.run
+                .results
+                .iter()
+                .map(|r| r.status)
+                .for_each(&mut count);
+        }
+        let planned = if active || self.run.results.is_empty() {
+            self.run.planned.len()
+        } else {
+            self.run.results.len()
+        };
+        (counts[0], counts[1], counts[2], planned)
+    }
+    /// Time spent by the active run up to `now`, else the last run's duration.
+    pub fn elapsed(&self, now: Instant) -> Duration {
+        if self.run.active() {
+            self.run
+                .started
+                .map(|started| now.saturating_duration_since(started))
+                .unwrap_or_default()
+        } else {
+            self.run.elapsed
+        }
+    }
+    /// The test id associated with result `index` (the reverse of `result_by_id`).
+    pub fn result_test_id(&self, index: usize) -> Option<&str> {
+        let test = (*self.run.result_tests.get(index)?)?;
+        Some(&self.project.tests[test].id)
+    }
+
+    fn field_mut(&mut self, field: FilterField) -> &mut String {
+        match field {
+            FilterField::Search => &mut self.filter.search,
+            FilterField::Suite => &mut self.filter.suite,
+            FilterField::Directory => &mut self.filter.directory,
+            FilterField::Expression => &mut self.filter.expression,
+        }
+    }
+    /// A valid draft replaces the matches; an invalid one keeps the last valid ones.
+    fn refresh_filter(&mut self) {
+        match self.filter.compile() {
+            Ok(compiled) => {
+                self.compiled = compiled;
+                self.matching = self.compiled.matching(&self.project);
+                self.filter_error = None;
+                self.tree.rebuild(self.project.tests.len(), &self.matching);
+            }
+            Err(err) => self.filter_error = Some(err.to_string()),
+        }
+    }
+    fn add_tag(&mut self, tag: &str) {
+        let quoted = format!("\"{}\"", tag.replace('\\', "\\\\").replace('"', "\\\""));
+        let expression = self.filter.expression.trim_end();
+        // A raw, case-sensitive suffix check (`BRAND` counts as ending in `AND`).
+        let separator = if expression.is_empty()
+            || expression.ends_with('(')
+            || expression.ends_with("AND")
+            || expression.ends_with("OR")
+            || expression.ends_with("NOT")
+        {
+            " "
+        } else {
+            " AND "
+        };
+        self.filter.expression = format!("{expression}{separator}{quoted}")
+            .trim_start()
+            .to_string();
+        self.refresh_filter();
+    }
+    fn append_operator(&mut self, operator: &str) {
+        if !self.filter.expression.is_empty() {
+            self.filter.expression.push(' ');
+        }
+        self.filter.expression.push_str(operator);
+        self.refresh_filter();
+    }
+    fn change_scope(&mut self, forward: bool) {
+        let scopes = [
+            Scope::SelectedMatching,
+            Scope::Selected,
+            Scope::Matching,
+            Scope::Project,
+        ];
+        let at = scopes
+            .iter()
+            .position(|s| *s == self.scope)
+            .unwrap_or_default();
+        self.scope = scopes[(at + if forward { 1 } else { 3 }) % scopes.len()];
+    }
+    /// Selects every test of the node, hidden ones included, unless all of
+    /// them are selected already; then deselects them.
+    fn toggle_selection(&mut self, key: &str) -> Vec<Effect> {
+        let Some(node) = self.tree.find(key) else {
+            return vec![];
+        };
+        let ids: Vec<_> = node
+            .tests
+            .iter()
+            .map(|&i| self.project.tests[i].id.clone())
+            .collect();
+        let all_selected = ids.iter().all(|id| self.selected.contains(id));
+        for id in ids {
+            if all_selected {
+                self.selected.remove(&id);
+            } else {
+                self.selected.insert(id);
+            }
+        }
+        notify(Notice::SelectionChanged {
+            selected: self.selected.len(),
+            selected_matching: self.selected_matching(),
+        })
+    }
+    /// Plan the review for `target` (or the selection and scope); the review
+    /// opens even when it cannot run.
+    fn update_preview(&mut self, target: Option<RunTarget>) -> Vec<Effect> {
+        let (plan, notice) = if let Some(error) = &self.filter_error {
+            (
+                Err(ReviewBlocked::InvalidFilter(error.clone())),
+                Notice::FilterInvalidForRun {
+                    error: error.clone(),
+                },
+            )
+        } else {
+            let (selected, scope) = match &target {
+                Some(target) => (&target.ids, Scope::Selected),
+                None => (&self.selected, self.scope),
+            };
+            match plan(&self.project, &self.config, selected, &self.compiled, scope) {
+                Ok(plan) => {
+                    let tests = plan.test_ids.len();
+                    (Ok(plan), Notice::Review { tests })
+                }
+                Err(err) => {
+                    let error = err.to_string();
+                    (
+                        Err(ReviewBlocked::Plan(error.clone())),
+                        Notice::PlanFailed { error },
+                    )
+                }
+            }
+        };
+        self.review = Some(Review { target, plan });
+        notify(notice)
+    }
+    fn open_confirmation(&mut self, target: Option<RunTarget>) -> Vec<Effect> {
+        if self.run.active() {
+            return vec![Effect::Notify(Notice::RunAlreadyActive), Effect::ShowOutput];
+        }
+        self.update_preview(target)
+    }
+    /// Review a run of exactly these tests without changing the selection.
+    fn run_target(&mut self, label: String, ids: HashSet<String>) -> Vec<Effect> {
+        if self.run.active() {
+            return notify(Notice::WaitForActiveRun);
+        }
+        if ids.is_empty() {
+            return notify(Notice::NothingToRun { label });
+        }
+        self.open_confirmation(Some(RunTarget { label, ids }))
+    }
+    fn review_node(&mut self, key: &str) -> Vec<Effect> {
+        let Some(node) = self.tree.find(key) else {
+            return vec![];
+        };
+        let label = node.label.trim_end_matches('/').to_owned();
+        let ids = node
+            .tests
+            .iter()
+            .map(|&i| self.project.tests[i].id.clone())
+            .collect();
+        self.run_target(label, ids)
+    }
+    fn review_result(&mut self, index: usize) -> Vec<Effect> {
+        let Some(result) = self.run.results.get(index) else {
+            return notify(Notice::NoResultToRerun);
+        };
+        let label = result.name.clone();
+        match self.result_test_id(index) {
+            Some(id) => {
+                let ids = HashSet::from([id.to_owned()]);
+                self.run_target(label, ids)
+            }
+            None => notify(Notice::ResultNotAssociated { label }),
+        }
+    }
+    fn review_failed(&mut self) -> Vec<Effect> {
+        if self.run.active() {
+            return notify(Notice::WaitForActiveRun);
+        }
+        let failed_ids: HashSet<_> = self
+            .run
+            .result_by_id
+            .iter()
+            .filter(|(_, index)| self.run.results[**index].status == Status::Fail)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let failed_count = self
+            .run
+            .results
+            .iter()
+            .filter(|r| r.status == Status::Fail)
+            .count();
+        if failed_ids.is_empty() || failed_ids.len() != failed_count {
+            return notify(Notice::NoFailuresToRerun);
+        }
+        let s = if failed_count == 1 { "" } else { "s" };
+        self.run_target(format!("{failed_count} failed test{s}"), failed_ids)
+    }
+    /// Review a fresh copy of the last plan; it keeps the current notice.
+    fn review_last_run(&mut self) -> Vec<Effect> {
+        if self.run.active() {
+            return notify(Notice::RunAlreadyActive);
+        }
+        let Some(previous) = &self.run.last_plan else {
+            return notify(Notice::NoPreviousRun);
+        };
+        match previous.fresh_run() {
+            Ok(next) => {
+                self.scope = next.scope;
+                self.review = Some(Review {
+                    target: None,
+                    plan: Ok(next),
+                });
+                vec![]
+            }
+            Err(err) => notify(Notice::PlanFailed {
+                error: err.to_string(),
+            }),
+        }
+    }
+    fn confirm_run(&mut self, now: Instant) -> Vec<Effect> {
+        match self.review.take() {
+            Some(Review { plan: Ok(plan), .. }) => {
+                self.start_state(plan.clone(), now);
+                vec![
+                    Effect::RunStarted,
+                    Effect::Notify(Notice::Launching),
+                    Effect::Start(Box::new(plan)),
+                ]
+            }
+            review => {
+                self.review = review;
+                vec![]
+            }
+        }
+    }
+    fn start_state(&mut self, plan: ExecutionPlan, now: Instant) {
+        let run = &mut self.run;
+        run.planned = plan.test_ids.iter().cloned().collect();
+        run.live.clear();
+        run.tracker = ProgressTracker::default();
+        run.phase = RunPhase::Launching;
+        run.started = Some(now);
+        run.elapsed = Duration::ZERO;
+        run.quit_after_cancel = false;
+        run.cancelled = false;
+        run.exit_code = None;
+        run.result_error = None;
+        run.results.clear();
+        run.result_by_id.clear();
+        run.result_tests.clear();
+        run.logs.clear();
+        run.last_plan = Some(plan);
+        self.review = None;
+        self.cancel_prompt = None;
+    }
+    fn append_output(&mut self, stderr: bool, line: String) -> Vec<Effect> {
+        if self.run.logs.len() == Self::MAX_LOG_LINES {
+            self.run.logs.pop_front();
+        }
+        let line: String = line
+            .chars()
+            .filter(|c| !c.is_control() || *c == '\t')
+            .take(Self::MAX_LINE_CHARS)
+            .collect();
+        let mut effects = vec![];
+        if !stderr
+            && self.run.active()
+            && let Some(event) = self.run.tracker.feed(&line)
+            && let Some((id, status)) = self.record_console(event)
+        {
+            effects.push(Effect::StatusChanged { id, status });
+        }
+        self.run.logs.push_back((stderr, line));
+        effects
+    }
+    /// Mark a planned test from the console; ambiguous names mark nothing
+    /// (output.xml settles them).
+    fn record_console(&mut self, event: ConsoleTest) -> Option<(String, Status)> {
+        let mut candidates = self.project.tests.iter().filter(|test| {
+            self.run.planned.contains(&test.id)
+                && event.suite.matches(&test.suite_name)
+                && event.test.matches(&test.name)
+                && !self.run.live.contains_key(&test.id)
+        });
+        let id = candidates.next()?.id.clone();
+        if candidates.next().is_some() {
+            return None;
+        }
+        self.run.live.insert(id.clone(), event.status);
+        Some((id, event.status))
+    }
+    fn finish(
+        &mut self,
+        code: Option<i32>,
+        cancelled: bool,
+        elapsed: Duration,
+        results: Result<RunResults, String>,
+    ) -> Vec<Effect> {
+        // Only the cancel prompt closes; an open review stays.
+        self.run.phase = RunPhase::Idle;
+        self.cancel_prompt = None;
+        self.run.elapsed = elapsed;
+        self.run.exit_code = code;
+        self.run.cancelled = cancelled;
+        match results {
+            Ok(results) => {
+                self.run.results = results.tests;
+                self.run.result_error = None;
+            }
+            Err(error) => {
+                self.run.results.clear();
+                self.run.result_error = Some(error);
+            }
+        }
+        self.associate_results();
+        // Final statuses the console could not report or reported differently.
+        let mut effects: Vec<_> = (self.run.result_tests.iter().enumerate())
+            .filter_map(|(index, test)| {
+                let id = &self.project.tests[(*test)?].id;
+                let status = self.run.results[index].status;
+                (self.run.live.get(id) != Some(&status)).then(|| Effect::StatusChanged {
+                    id: id.clone(),
+                    status,
+                })
+            })
+            .collect();
+        self.run.live.clear();
+        let outcome = if cancelled {
+            RunOutcome::Cancelled
+        } else if self.run.result_error.is_some() {
+            RunOutcome::ReconciliationFailed
+        } else if self.run.results.iter().any(|r| r.status == Status::Fail) {
+            RunOutcome::Failures
+        } else {
+            RunOutcome::Passed
+        };
+        effects.push(Effect::RunEnded);
+        effects.push(Effect::Notify(Notice::RunFinished(outcome)));
+        self.exit_after_cancel(effects)
+    }
+    fn exit_after_cancel(&self, mut effects: Vec<Effect>) -> Vec<Effect> {
+        if self.run.quit_after_cancel {
+            effects.push(Effect::Exit);
+        }
+        effects
+    }
+    /// Associate results with tests only on a unique `(long_name, source?, line?)` identity.
+    fn associate_results(&mut self) {
+        let mut identities: HashMap<String, Vec<usize>> =
+            HashMap::with_capacity(self.project.tests.len());
+        for (index, test) in self.project.tests.iter().enumerate() {
+            identities
+                .entry(format!("{}.{}", test.suite_name, test.name))
+                .or_default()
+                .push(index);
+        }
+        // Test index to result index; a later result for the same test wins.
+        let mut by_test: HashMap<usize, usize> = HashMap::new();
+        for (result_index, result) in self.run.results.iter().enumerate() {
+            let Some(indices) = identities.get(&result.long_name) else {
+                continue;
+            };
+            let mut candidates = indices.iter().copied().filter(|&index| {
+                let test = &self.project.tests[index];
+                result.source.as_ref().is_none_or(|path| path == &test.path)
+                    && result.line.is_none_or(|line| line == test.start_line)
+            });
+            if let Some(test) = candidates.next()
+                && candidates.next().is_none()
+            {
+                by_test.insert(test, result_index);
+            }
+        }
+        self.run.result_by_id.clear();
+        self.run.result_tests.clear();
+        self.run.result_tests.resize(self.run.results.len(), None);
+        for (test, result_index) in by_test {
+            self.run
+                .result_by_id
+                .insert(self.project.tests[test].id.clone(), result_index);
+            self.run.result_tests[result_index] = Some(test);
+        }
+    }
+    fn replace_project(&mut self, project: Project) {
+        self.project = project;
+        let ids: HashSet<_> = self.project.tests.iter().map(|t| t.id.as_str()).collect();
+        self.selected.retain(|id| ids.contains(id.as_str()));
+        // An invalid draft keeps the last valid compiled filter (ADR 0001 D10).
+        match self.filter.compile() {
+            Ok(compiled) => {
+                self.compiled = compiled;
+                self.filter_error = None;
+            }
+            Err(err) => self.filter_error = Some(err.to_string()),
+        }
+        self.matching = self.compiled.matching(&self.project);
+        // Snapshot matches index the old project's tests.
+        if let Some(snapshot) = &mut self.snapshot {
+            snapshot.matching = snapshot.compiled.matching(&self.project);
+        }
+        self.tree.replace_project(&self.project, &self.matching);
+        self.associate_results();
+        self.refreshing = false;
+    }
+}
+
+fn notify(notice: Notice) -> Vec<Effect> {
+    vec![Effect::Notify(notice)]
+}
