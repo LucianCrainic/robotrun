@@ -15,6 +15,7 @@ use crate::{
     dirs::expand_tilde,
     environments::{ActiveEnvironment, DiscoveryInput, EnvReason, EnvSource, Environment, Probe},
     execution::{ExecutionPlan, Scope, plan},
+    history::{EnvRecord, env_record},
     protocol::{Command, CoreEvent, Effect, Notice},
     state::ROBOT_COMMAND,
 };
@@ -297,6 +298,50 @@ impl Session {
         }
     }
 
+    /// What a run started now records as its environment (`EnvRecord`):
+    /// the discovered environment, an interpreter (`--python`, `robot.python`)
+    /// named by the discovered environment that holds it or by its path, a
+    /// `--robot` command by itself; `None` for `robot.command` on `PATH`.
+    /// No I/O: an interpreter outside every discovered environment is named
+    /// by its path, without versions.
+    pub(super) fn run_env_record(&self) -> Option<EnvRecord> {
+        if let Some(environment) = self.run_environment() {
+            return Some(env_record(environment));
+        }
+        match self.effective_environment().as_ref() {
+            ActiveEnvironment::Command {
+                program,
+                python: true,
+                ..
+            } => {
+                let path = Path::new(program);
+                let holder = (self.environments.iter()).find(|environment| {
+                    environment.interpreter == path || path.starts_with(&environment.root)
+                });
+                Some(match holder {
+                    Some(environment) => env_record(environment),
+                    None => EnvRecord {
+                        name: program.clone(),
+                        path: path.to_path_buf(),
+                        python: None,
+                        robot: None,
+                    },
+                })
+            }
+            ActiveEnvironment::Command {
+                program,
+                python: false,
+                reason: EnvReason::Cli,
+            } => Some(EnvRecord {
+                name: program.clone(),
+                path: PathBuf::from(program),
+                python: None,
+                robot: None,
+            }),
+            _ => None,
+        }
+    }
+
     fn find_environment(&self, interpreter: &Path) -> Option<&Environment> {
         self.environments
             .iter()
@@ -511,6 +556,7 @@ mod tests {
         environments::{
             ActiveEnvironment, DiscoveryInput, EnvReason, EnvSource, Environment, Probe,
         },
+        history::EnvRecord,
         model::Project,
         protocol::{Command, CoreEvent, Effect},
         session::{Restore, Session},
@@ -665,6 +711,61 @@ mod tests {
             now,
         );
         assert!(!next.state().robot_command_picked());
+    }
+
+    /// A session whose CLI chose `python` or `robot`, after discovery found `.venv`.
+    fn overridden(python: Option<&str>, robot: &str) -> Session {
+        let config = Config {
+            python: python.map(Into::into),
+            robot: robot.into(),
+            executable_override: python.is_some() || robot != "robot",
+            ..Config::default()
+        };
+        let mut session = Session::new(Project::default(), config, true);
+        session.restore(
+            Restore {
+                discovery: Some(DiscoveryInput {
+                    project: PathBuf::from("/project"),
+                    home: PathBuf::from("/home/user"),
+                    vars: Default::default(),
+                    search_paths: vec![],
+                    include: vec![],
+                }),
+                ..Restore::default()
+            },
+            Instant::now(),
+        );
+        let found = vec![with_robot(".venv")];
+        session.handle(CoreEvent::EnvironmentsDiscovered(found), Instant::now());
+        session
+    }
+
+    #[test]
+    fn runs_record_the_interpreter_or_command_the_cli_chose() {
+        // `--python` inside a discovered environment: that environment.
+        let record = overridden(Some("/project/.venv/bin/python"), "robot").run_env_record();
+        let record = record.expect("a record");
+        assert_eq!(record.name, ".venv");
+        assert_eq!(record.robot.as_deref(), Some("7.1.1"));
+        // Elsewhere: the interpreter path, versions unknown.
+        let record = overridden(Some("/opt/py/bin/python3"), "robot").run_env_record();
+        assert_eq!(
+            record,
+            Some(EnvRecord {
+                name: "/opt/py/bin/python3".into(),
+                path: PathBuf::from("/opt/py/bin/python3"),
+                python: None,
+                robot: None,
+            })
+        );
+        // `--robot`: the command, not "PATH".
+        let record = overridden(None, "my-robot")
+            .run_env_record()
+            .expect("a record");
+        assert_eq!((record.name.as_str(), record.python), ("my-robot", None));
+        // `robot.command` on PATH without the CLI: no record (History says PATH).
+        let record = restored(None);
+        assert_eq!(record.run_env_record(), None, "nothing discovered: PATH");
     }
 
     #[test]

@@ -241,7 +241,7 @@ impl Session {
             pinned: false,
             counts,
             // Selecting is locked during a run: this is the run's environment.
-            environment: self.run_environment().map(history::env_record),
+            environment: self.run_env_record(),
         };
         let dir = plan.output_dir.clone();
         let entry = HistoryEntry {
