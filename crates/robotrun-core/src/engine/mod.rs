@@ -1,6 +1,10 @@
 //! Carries out engine effects on Tokio and reports `CoreEvent`s (ADR 0001 D3).
 //! One actor task owns the launch, the run and the discovery cache. Requests are
 //! unbounded so `execute` never blocks; events are bounded like the runner's.
+//!
+//! ADR 0002 work (history, state, environments) runs as background jobs: each
+//! feature's submodule turns its effects into `Job`s, and the actor emits each
+//! job's events, in order, when it completes.
 use crate::{
     discovery::DiscoveryCache,
     execution::{
@@ -14,6 +18,7 @@ use anyhow::{Result, anyhow};
 use std::{
     collections::VecDeque,
     future::{Future, pending},
+    pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -22,6 +27,17 @@ use tokio::{
     sync::mpsc,
     task::{JoinError, JoinHandle, JoinSet},
 };
+
+mod environments;
+mod history;
+mod state;
+
+/// Background work for one effect: its events, emitted in order once it completes.
+/// Blocking work belongs in `tokio::task::spawn_blocking` inside the job.
+pub(crate) type Job = Pin<Box<dyn Future<Output = Vec<CoreEvent>> + Send + 'static>>;
+
+/// How long shutdown waits for pending jobs (a `SaveState` sent before `Quit`).
+const JOB_GRACE: Duration = Duration::from_secs(2);
 
 /// The front-end's handle on the engine actor.
 pub struct Engine {
@@ -73,8 +89,10 @@ impl Engine {
     }
 
     /// Reap exactly like the old TUI loop: wait ≤10 s for a pending launch, cancel the
-    /// run, wait ≤6 s for `Finished`. Requests sent before it are carried out first;
-    /// events from here on are not delivered. With no run it returns at once.
+    /// run, wait ≤6 s for `Finished`; then wait ≤2 s for background jobs (so a
+    /// `SaveState` sent before it lands) and abort the rest. Requests sent before
+    /// it are carried out first; events from here on are not delivered. With no
+    /// run and no jobs it returns at once.
     pub async fn shutdown(self) -> ShutdownReport {
         drop(self.requests);
         match self.actor.await {
@@ -112,6 +130,7 @@ enum Step {
     Launched(Result<Result<RunHandle>, JoinError>),
     Run(Option<RunEvent>),
     Refreshed(Result<Result<Project>, JoinError>),
+    Job(Result<Vec<CoreEvent>, JoinError>),
 }
 
 struct Actor<L> {
@@ -123,6 +142,11 @@ struct Actor<L> {
     run: Option<RunHandle>,
     cache: Arc<Mutex<DiscoveryCache>>,
     refreshes: JoinSet<Result<Project>>,
+    /// Background jobs of ADR 0002 effects.
+    jobs: JoinSet<Vec<CoreEvent>>,
+    history: history::History,
+    state: state::State,
+    environments: environments::Environments,
 }
 
 impl<L: Launch> Actor<L> {
@@ -135,6 +159,10 @@ impl<L: Launch> Actor<L> {
             run: None,
             cache: Arc::default(),
             refreshes: JoinSet::new(),
+            jobs: JoinSet::new(),
+            history: Default::default(),
+            state: Default::default(),
+            environments: Default::default(),
         }
     }
 
@@ -158,6 +186,9 @@ impl<L: Launch> Actor<L> {
                 Some(result) = self.refreshes.join_next(), if idle && !self.refreshes.is_empty() => {
                     Step::Refreshed(result)
                 }
+                Some(result) = self.jobs.join_next(), if idle && !self.jobs.is_empty() => {
+                    Step::Job(result)
+                }
             };
             match step {
                 Step::Request(Some(effect)) => self.handle(effect).await,
@@ -169,6 +200,7 @@ impl<L: Launch> Actor<L> {
                 }
                 Step::Run(event) => self.run_event(event),
                 Step::Refreshed(result) => self.refreshed(result),
+                Step::Job(result) => self.job_done(result),
             }
         }
     }
@@ -200,7 +232,39 @@ impl<L: Launch> Actor<L> {
                         .and_then(|mut cache| cache.discover(&root, respect_gitignore))
                 });
             }
+            effect @ (Effect::ScanHistory { .. }
+            | Effect::LoadRun { .. }
+            | Effect::RecordRun { .. }
+            | Effect::UpdateRunMeta { .. }
+            | Effect::DeleteRuns { .. }) => {
+                let jobs = self.history.start(effect);
+                self.spawn_jobs(jobs);
+            }
+            effect @ Effect::SaveState { .. } => {
+                let jobs = self.state.start(effect);
+                self.spawn_jobs(jobs);
+            }
+            effect @ (Effect::DiscoverEnvironments(_)
+            | Effect::ProbeEnvironments(_)
+            | Effect::CheckEnvironment { .. }) => {
+                let jobs = self.environments.start(effect);
+                self.spawn_jobs(jobs);
+            }
             _ => {}
+        }
+    }
+
+    fn spawn_jobs(&mut self, jobs: Vec<Job>) {
+        for job in jobs {
+            self.jobs.spawn(job);
+        }
+    }
+
+    /// Emit a finished job's events in order. A job that panicked or was aborted
+    /// reports nothing; a job that must always answer catches its own failures.
+    fn job_done(&mut self, result: Result<Vec<CoreEvent>, JoinError>) {
+        for event in result.unwrap_or_default() {
+            self.emit(event);
         }
     }
 
@@ -312,6 +376,13 @@ impl<L: Launch> Actor<L> {
             .await
             .unwrap_or(false);
         }
+        // Let pending jobs (e.g. a `SaveState` sent before `Quit`) land; their
+        // events are not delivered. What is still running after the grace is aborted.
+        let _ = tokio::time::timeout(JOB_GRACE, async {
+            while self.jobs.join_next().await.is_some() {}
+        })
+        .await;
+        self.jobs.abort_all();
         report
     }
 }
@@ -715,5 +786,92 @@ mod tests {
         tx.send(finished(true)).await.unwrap();
         // The actor read Finished while reaping, then exited without delivering it.
         assert!(events.recv().await.is_none());
+    }
+
+    fn output(line: &str) -> CoreEvent {
+        CoreEvent::Output {
+            stderr: false,
+            line: line.into(),
+        }
+    }
+
+    fn lines(events: &[CoreEvent]) -> Vec<&str> {
+        events
+            .iter()
+            .map(|event| match event {
+                CoreEvent::Output { line, .. } => line.as_str(),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn job_events_are_emitted_in_order_and_a_panicking_job_reports_nothing() {
+        let (events, received) = mpsc::channel(Engine::EVENT_CAPACITY);
+        let (requests, inbox) = mpsc::unbounded_channel();
+        let mut actor = Actor::new(never, events);
+        let (release, released) = oneshot::channel::<()>();
+        actor.spawn_jobs(vec![
+            Box::pin(async { panic!("job panicked") }),
+            Box::pin(async {
+                let _ = released.await;
+                vec![output("1"), output("2"), output("3")]
+            }),
+        ]);
+        let actor = tokio::spawn(actor.run(inbox));
+        tokio::task::yield_now().await;
+        release.send(()).unwrap();
+        let mut received = received;
+        let mut delivered = Vec::new();
+        while delivered.len() < 3 {
+            delivered.push(received.recv().await.expect("an event"));
+        }
+        assert_eq!(lines(&delivered), ["1", "2", "3"]);
+        drop(requests);
+        assert_eq!(actor.await.unwrap(), ShutdownReport::default());
+        assert!(drain(received).await.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_waits_briefly_for_pending_jobs_then_aborts_them() {
+        struct Dropped(Arc<AtomicBool>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let (events, received) = mpsc::channel(Engine::EVENT_CAPACITY);
+        let mut actor = Actor::new(never, events);
+        let landed = Arc::new(AtomicBool::new(false));
+        let aborted = Arc::new(AtomicBool::new(false));
+        let (flag, guard) = (landed.clone(), Dropped(aborted.clone()));
+        actor.spawn_jobs(vec![
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                flag.store(true, Ordering::SeqCst);
+                vec![output("saved")]
+            }),
+            Box::pin(async move {
+                let _guard = guard;
+                pending::<()>().await;
+                vec![]
+            }),
+        ]);
+        let started = tokio::time::Instant::now();
+        assert_eq!(actor.reap().await, ShutdownReport::default());
+        let waited = started.elapsed();
+        assert!(landed.load(Ordering::SeqCst), "the short job finished");
+        assert!(waited >= JOB_GRACE && waited < JOB_GRACE + Duration::from_secs(1));
+        for _ in 0..100 {
+            if aborted.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(aborted.load(Ordering::SeqCst), "the stuck job was aborted");
+        assert!(
+            drain(received).await.is_empty(),
+            "nothing is delivered while reaping"
+        );
     }
 }
