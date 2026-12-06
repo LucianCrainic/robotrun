@@ -14,6 +14,8 @@ pub mod keymap;
 #[cfg(test)]
 mod keymap_tests;
 pub mod layout;
+pub mod mouse;
+pub mod osc;
 mod output;
 pub mod picker;
 #[cfg(test)]
@@ -25,7 +27,10 @@ pub mod tree;
 use crate::app::{App, View};
 use crate::config::TuiConfig;
 use anyhow::{Context, Result};
-use crossterm::event::{Event, EventStream};
+use crossterm::{
+    event::{DisableMouseCapture, EnableMouseCapture, Event, EventStream, MouseEventKind},
+    execute,
+};
 use futures_util::StreamExt;
 use ratatui::{
     DefaultTerminal, Frame,
@@ -43,14 +48,47 @@ use robotrun_core::{
     session::Session,
     startup,
 };
-use std::time::{Duration, Instant};
+use std::{
+    io::Write,
+    time::{Duration, Instant},
+};
 use tokio::sync::mpsc::Receiver;
 
-struct TerminalGuard;
+/// Gives the terminal back however the session ends: mouse capture off
+/// (when `tui.mouse` turned it on), then ratatui's restore.
+struct TerminalGuard {
+    mouse: bool,
+}
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
+        if self.mouse {
+            let _ = execute!(std::io::stdout(), DisableMouseCapture);
+        }
         ratatui::restore();
     }
+}
+
+/// `tui.mouse`: capture the mouse, and release it before ratatui's panic
+/// hook restores the terminal, so a panic never leaves the shell capturing.
+fn capture_mouse(terminal: &mut DefaultTerminal) -> Result<()> {
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(std::io::stdout(), DisableMouseCapture);
+        hook(info);
+    }));
+    execute!(terminal.backend_mut(), EnableMouseCapture).context("enabling mouse capture")
+}
+
+/// Write the queued escape sequences (clipboard, notification) after a
+/// frame, through the terminal's own writer.
+pub fn write_escapes(out: &mut impl Write, escapes: &mut Vec<String>) -> std::io::Result<()> {
+    if escapes.is_empty() {
+        return Ok(());
+    }
+    for sequence in escapes.drain(..) {
+        out.write_all(sequence.as_bytes())?;
+    }
+    out.flush()
 }
 
 pub async fn run(project: Project, config: Config, respect_gitignore: bool) -> Result<()> {
@@ -72,7 +110,10 @@ pub async fn run_with_filter(
     }
     theme::set_accent(tui.accent);
     let mut terminal = ratatui::try_init().context("initializing the terminal")?;
-    let _guard = TerminalGuard;
+    let _guard = TerminalGuard { mouse: tui.mouse };
+    if tui.mouse {
+        capture_mouse(&mut terminal)?;
+    }
     let session = Session::with_filter(project, config, respect_gitignore, filter);
     let mut app = App::with_config(session, tui);
     let (engine, mut events) = Engine::spawn();
@@ -108,6 +149,8 @@ async fn event_loop(
                 .context("drawing the terminal")?;
             dirty = false;
         }
+        write_escapes(terminal.backend_mut(), &mut app.escapes)
+            .context("writing to the terminal")?;
         let effects = tokio::select! {
             event = input.next() => match event {
                 Some(Ok(Event::Key(key))) => {
@@ -117,6 +160,16 @@ async fn event_loop(
                 Some(Ok(Event::Resize(_, _))) => {
                     dirty = true;
                     vec![]
+                }
+                // Capture reports every motion too; only clicks and the wheel act.
+                Some(Ok(Event::Mouse(mouse))) => {
+                    dirty |= matches!(
+                        mouse.kind,
+                        MouseEventKind::Down(_)
+                            | MouseEventKind::ScrollDown
+                            | MouseEventKind::ScrollUp
+                    );
+                    app.mouse(mouse, Instant::now())
                 }
                 Some(Ok(_)) => vec![],
                 Some(Err(err)) => return Err(err).context("reading terminal input"),
@@ -149,6 +202,8 @@ async fn event_loop(
 
 pub fn render(frame: &mut Frame<'_>, app: &mut App) {
     let area = frame.area();
+    // Filled in by the views below; a click reads what this frame drew.
+    app.regions = mouse::Regions::default();
     frame.render_widget(Block::default().style(theme::text()), area);
     app.layout.width = Some(area.width);
     if area.width < layout::MIN_WIDTH || area.height < layout::MIN_HEIGHT {

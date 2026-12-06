@@ -318,6 +318,11 @@ fn cases() -> Vec<Case> {
         case(At::Running, c('R'), |_| vec![Command::Refresh], same),
         case(At::Running, c('c'), |_| vec![Command::RequestCancel], same),
         case(At::Tree, c('c'), |_| vec![Command::RequestCancel], same),
+        // The clipboard is an escape sequence and a toast, not view state.
+        case(At::Tree, c('y'), nothing, same),
+        case(At::Output, c('y'), nothing, same),
+        case(At::History, c('y'), nothing, same),
+        case(At::HistoryDetail, c('y'), nothing, same),
         // ---- explorer ----
         case(At::Tree, c('j'), nothing, |v| (v.cursor, v.source_scroll) = (3, 0)),
         case(At::Tree, c('k'), nothing, |v| (v.cursor, v.source_scroll) = (1, 0)),
@@ -357,6 +362,7 @@ fn cases() -> Vec<Case> {
         case(At::Source, k(End), nothing, |v| v.source_scroll = usize::from(u16::MAX)),
         // No run is viewed: a toast says so.
         case(At::Source, k(Enter), nothing, same),
+        case(At::Source, c('Y'), nothing, same),
         // ---- output ----
         case(At::Output, c('r'), |_| vec![Command::ReviewLastRun], |v| v.dialog_scroll = 0),
         case(At::Running, c('r'), |_| vec![Command::ReviewLastRun], |v| v.dialog_scroll = 0),

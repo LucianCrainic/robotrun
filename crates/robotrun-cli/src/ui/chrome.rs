@@ -692,6 +692,7 @@ pub fn explorer(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     block = block.title_bottom(lead(bottom, border));
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    app.regions.explorer = Some(area);
     let mut body = inner;
     if let Some(error) = app.session.filter_error() {
         // A broken draft explains itself above the matches it kept.
@@ -786,7 +787,19 @@ pub fn detail(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         }
     };
     let border = theme::border(focused);
-    let mut block = pane(focused).title(lead(tabs(app, area.width), border));
+    let (tabs, spots) = tabs(app, area.width);
+    // The title starts after the corner and `lead`'s rule.
+    let start = area.x.saturating_add(2);
+    let end = area.right().saturating_sub(1);
+    app.regions.detail = Some((area, app.pane));
+    app.regions.tabs = (spots.into_iter())
+        .filter_map(|(offset, width, pane)| {
+            let x = start.saturating_add(offset);
+            let width = width.min(end.saturating_sub(x));
+            (width > 0).then_some((Rect::new(x, area.y, width, 1), pane))
+        })
+        .collect();
+    let mut block = pane(focused).title(lead(tabs, border));
     if let Some(badge) = badge
         && area.width >= 50
     {
@@ -804,11 +817,13 @@ pub fn detail(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     }
 }
 
-/// `1 Source ─ 2 Output ─ 3 History`; narrow frames keep the active label only.
-fn tabs(app: &App, area_width: u16) -> Line<'static> {
+/// `1 Source ─ 2 Output ─ 3 History`; narrow frames keep the active label
+/// only. Also where each tab's label is: (offset in the line, width, tab).
+fn tabs(app: &App, area_width: u16) -> (Line<'static>, Vec<(u16, u16, Pane)>) {
     let focused = app.detail_focus;
     let full = area_width >= 40;
     let mut spans = vec![Span::raw(" ")];
+    let mut spots = vec![];
     for (at, pane) in Pane::ALL.into_iter().enumerate() {
         if at > 0 {
             spans.push(Span::styled(" ─ ", theme::border(focused)));
@@ -824,10 +839,14 @@ fn tabs(app: &App, area_width: u16) -> Line<'static> {
             (true, false) => theme::bold(theme::FG),
             (false, _) => theme::muted(),
         };
-        spans.push(Span::styled(label, style));
+        let offset = u16::try_from(width(&spans)).unwrap_or(u16::MAX);
+        let label = Span::styled(label, style);
+        let label_width = u16::try_from(label.width()).unwrap_or(u16::MAX);
+        spots.push((offset, label_width, pane));
+        spans.push(label);
     }
     spans.push(Span::raw(" "));
-    Line::from(spans)
+    (Line::from(spans), spots)
 }
 
 /// Whether the detail shows History's list (else its detail) with the keys.

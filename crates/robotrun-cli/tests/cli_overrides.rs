@@ -1,7 +1,7 @@
 use clap::{Parser, error::ErrorKind};
 use robotrun::{
     cli::Cli,
-    config::{Layout, TuiConfig, print_config},
+    config::{Layout, Notify, TuiConfig, print_config},
 };
 use robotrun_core::config::{Accent, Config, ConfigFile, DEFAULT_FILE, IconStyle};
 use std::path::{Path, PathBuf};
@@ -178,7 +178,7 @@ fn loaded(text: &str) -> Config {
 #[test]
 fn tui_config_reads_every_key_and_flags_override_icons_and_accent() {
     let config = loaded(
-        "[robot]\ncommand = 'robot'\n[tui]\nicons = 'nerd'\naccent = 'red'\nlayout = 'stacked'\nsplit = 30\nshow_durations = false\nslow_test_secs = 2\nsyntax_highlighting = false\nfollow_running = false\nmouse = true\n",
+        "[robot]\ncommand = 'robot'\n[tui]\nicons = 'nerd'\naccent = 'red'\nlayout = 'stacked'\nsplit = 30\nshow_durations = false\nslow_test_secs = 2\nsyntax_highlighting = false\nfollow_running = false\nmouse = true\nnotify = 'osc'\n",
     );
     let expected = TuiConfig {
         icons: IconStyle::Nerd,
@@ -190,6 +190,7 @@ fn tui_config_reads_every_key_and_flags_override_icons_and_accent() {
         syntax_highlighting: false,
         follow_running: false,
         mouse: true,
+        notify: Notify::Osc,
     };
     assert_eq!(TuiConfig::load(&config, None, None).unwrap(), expected);
     assert_eq!(
@@ -238,7 +239,7 @@ fn tui_config_errors_name_file_line_and_key() {
     let cases = [
         (
             "[robot]\n\n[tui]\nicon = 'nerd'\n",
-            "/cfg/config.toml:4: [tui].icon: unknown field `icon`, expected one of `icons`, `accent`, `layout`, `split`, `show_durations`, `slow_test_secs`, `syntax_highlighting`, `follow_running`, `mouse`",
+            "/cfg/config.toml:4: [tui].icon: unknown field `icon`, expected one of `icons`, `accent`, `layout`, `split`, `show_durations`, `slow_test_secs`, `syntax_highlighting`, `follow_running`, `mouse`, `notify`",
         ),
         (
             "[tui]\nsplit = 80\n",
@@ -267,6 +268,10 @@ fn tui_config_errors_name_file_line_and_key() {
         (
             "[tui]\nmouse = 1\n",
             "/cfg/config.toml:2: [tui].mouse: invalid type: integer `1`, expected a boolean",
+        ),
+        (
+            "[tui]\nnotify = 'desktop'\n",
+            "/cfg/config.toml:2: [tui].notify: unknown variant `desktop`, expected one of `off`, `bell`, `osc`",
         ),
     ];
     for (text, expected) in cases {

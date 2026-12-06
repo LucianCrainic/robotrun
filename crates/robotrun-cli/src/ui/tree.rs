@@ -64,6 +64,11 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         app.tree_offset = app.cursor + 1 - height;
     }
     app.tree_offset = app.tree_offset.min(rows.saturating_sub(height));
+    app.regions.tree = Some(super::mouse::Rows {
+        area,
+        offset: app.tree_offset,
+        total: rows,
+    });
     let app = &*app;
     let session = &app.session;
     let tree = session.tree();

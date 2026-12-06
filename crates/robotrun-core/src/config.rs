@@ -71,8 +71,10 @@ slow_test_secs = 1.0
 syntax_highlighting = true
 # The cursor follows the running test until you move it.
 follow_running = true
-# Mouse clicks and scrolling.
+# Mouse clicks and wheel; hold Shift (Option in iTerm2) to select text while it is on.
 mouse = false
+# When a run finishes: "off", "bell" (terminal bell) or "osc" (desktop notification, OSC 9).
+notify = "off"
 "#;
 
 /// The effective, resolved configuration.

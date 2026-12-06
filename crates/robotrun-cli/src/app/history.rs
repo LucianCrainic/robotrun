@@ -192,7 +192,7 @@ impl App {
     /// Put the cursor on `row` (clamped); a new row is focused in the core,
     /// which loads its results when they are not loaded yet (`FocusRun` on a
     /// loaded, loading or broken run changes nothing, so every move sends it).
-    fn history_move(&mut self, row: usize) -> Vec<Command> {
+    pub(crate) fn history_move(&mut self, row: usize) -> Vec<Command> {
         let length = self.session.history().len();
         let row = row.min(length.saturating_sub(1));
         let moved = row != self.history.cursor;

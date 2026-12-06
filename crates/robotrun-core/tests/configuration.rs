@@ -436,7 +436,7 @@ fn default_file_parses_to_the_built_in_defaults() {
             assert!(lines[index - 1].starts_with("# "), "{line} has no comment");
         }
     }
-    assert_eq!(keys, 5 + 4 + 2 + 9);
+    assert_eq!(keys, 5 + 4 + 2 + 10);
 }
 #[test]
 fn unknown_key_is_an_error_naming_the_file() {
