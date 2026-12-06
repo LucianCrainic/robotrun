@@ -1,0 +1,201 @@
+# TUI v2 — screen design
+
+Decisions are in [ADR 0002](../adr/0002-tui-v2.md). This file is the visual spec the
+render code and the snapshot reviews are checked against. "Before" screenshots are in
+[before/](before/), "after" in [after/](after/).
+
+## Tokens
+
+Only the terminal's ANSI palette is used, so the app follows the user's theme.
+
+| Token | Colour | Use |
+|---|---|---|
+| `fg` | `Reset` | text |
+| `muted` | `DarkGray` | unfocused borders, secondary text, guides |
+| `dim` | `DarkGray` + `DIM` | idle statuses, faded rows, empty states |
+| `accent` | `[tui].accent` slot (`default` = `Reset` + bold) | focus border, cursor marker, selection `●`, keys, running row |
+| `pass` / `fail` / `skip` | `Green` / `Red` / `Yellow` | **only** test status (rows, pills, counts, gauge segments) |
+| `cursor` | `REVERSED` on the row text when focused, `muted` bar when not | cursor row (full width) |
+
+Chrome: `BorderType::Rounded` everywhere; no dashed rules; 1 column inner padding; titles
+set into the top border; the focused pane has an `accent` border and a bold title, others
+`muted`. Overflowing content gets a `Scrollbar` on the right border. Empty states are one
+centred `dim` line with a key hint.
+
+Glyphs (unicode / nerd): idle `·`, queued `◌`, running spinner `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`, pass `✓`,
+fail `✗`, skip `↷`, not in viewed run `·` dim, selection `●`, chevrons `▸ ▾`, guides
+`│ ├ └`, merge `⋈`, pin `⚑`, viewed `»`, environment `⬢`.
+
+## Frame
+
+```
+row 0      header: ◆ robotrun project · N tests · M suites     ⬢ env chip     run state
+rows 1..   body: layout mode (split | stacked | explorer | detail)
+last row   footer: MODE pill · context keys …                     toast
+```
+
+## 1. Idle, no runs yet (split, 120×35)
+
+```
+ ◆ robotrun  demo · 11 tests · 3 suites          ⬢ .venv · RF 7.1.1 · project                    no runs yet
+╭─ Explorer ─────────────────────────── 2 selected ─╮╭─ 1 Source ─ 2 Output ─ 3 History ──────────────────────────╮
+│   · ▾ T01 Authentication                          ││ Demo › T01 Authentication · T01_Authentication.robot:7     │
+│ ● · ├ T01-TC01 Valid Login                        ││ inherited tags  #demo  #authentication                     │
+│   · ├ T01-TC02 Invalid Password                   ││                                                            │
+│ ● · ├ T01-TC03 Account Locks After Three Attempts ││   7  T01-TC01 Valid Login                                  │
+│   · └ T01-TC04 Session Expired                    ││   8      [Documentation]    A passing smoke test with …    │
+│   · ▾ T02 Data Validation                         ││   9      [Tags]    smoke    regression                     │
+│   · ├ T02-TC01 Required Fields Are Enforced       ││  10      Should Be Equal    welcome    welcome             │
+│   …                                               ││                                                            │
+╰─ run selected matching ───────────────────────────╯╰────────────────────────────────────────────────────────────╯
+ EXPLORER  Space select  t run  r review  f filter  / search  e env  ? help
+```
+
+- Header right owns the run state; with no run it is a dim "no runs yet".
+- Explorer title right: selection count (only when something is selected). Bottom
+  border left: scope, then active filters (`tags: smoke AND NOT slow · search: login`).
+- The cursor row is a full-width highlight; `●` only on selected rows; status column
+  fixed at column 3, aligned for every depth.
+- Source: meta line (suite path · file:line), then **only what the source does not show**:
+  inherited tags, inherited setup/teardown. Documentation and explicit `[Tags]` are
+  highlighted in the source itself (never repeated in the meta block).
+
+## 2. Running (split)
+
+```
+ ◆ robotrun  demo · 11 tests · 3 suites        ⬢ .venv · RF 7.1.1     ⠹ ━━━━━━━━━╸──────── 6/11  ✓4 ✗1 ↷1  3.2s
+╭─ Explorer ───────────────────── 11 selected ─╮╭─ 1 Source ─ 2 Output ─ 3 History ──────────── following ─╮
+│ ● ✗ ▾ T01 Authentication               4/4    ││ ==============================================================│
+│ ● ✓ ├ T01-TC01 Valid Login            0.01s   ││ Demo.T01 Authentication                                      │
+│ ● ✗ ├ T01-TC02 Invalid Password       0.02s   ││ T01-TC01 Valid Login                                  | PASS | │
+│ ● ✓ ├ T01-TC03 Account Locks …        0.01s   ││ T01-TC02 Invalid Password                             | FAIL | │
+│ ● ↷ └ T01-TC04 Session Expired        0.00s   ││ …                                                            │
+│ ● ⠹ ▾ T02 Data Validation              1/4    ││                                                              │
+│ ● ✓ ├ T02-TC01 Required Fields …      0.30s   ││                                                              │
+│ ●▐⠹ ├ T02-TC02 Email Addresses …              ││                                                              │
+│ ● ◌ ├ T02-TC03 Literal * Question ?           ││                                                              │
+╰─ run selected matching ──────────────────────╯╰──────────────────────────────────────────────────────────────╯
+ OUTPUT  c cancel  j/k scroll  G follow  Tab explorer  ? help                               Running 11 tests…
+```
+
+- Header right: spinner, a gauge whose filled part is split pass/fail/skip by hue, done/
+  planned, aggregate counts, elapsed. Nowhere else.
+- Running row: accent `▐` marker at the status column's left, spinner glyph. Suites with
+  a running child spin; suites aggregate the worst child status and a dim `done/total`.
+- Planned but not yet run: `◌`. Tests outside the plan: dim `·` and faded name.
+- Output: no counts in the title; only a small `following`/`paused` badge.
+
+## 3. Finished with failures
+
+```
+ ◆ robotrun  demo · 11 tests · 3 suites        ⬢ .venv · RF 7.1.1               ✓8 ✗2 ↷1 · 4.1s   FAILED 
+ …tree with ✓ ✗ ↷ and durations, failed suites red…
+ EXPLORER  F rerun failed  H history  t run  r review  ? help         2 failed · F reruns failures · H history
+```
+
+- Verdict pill (`FAILED` red reverse, `PASSED` green reverse, `CANCELLED`/`ERROR` yellow/red)
+  at the far right of the header. Toast names the next action.
+
+## 4. Source with a result banner
+
+```
+╭─ 1 Source ─ 2 Output ─ 3 History ─────────────────────────────╮
+│ Demo › T01 Authentication · T01_Authentication.robot:12       │
+│ ✗ FAIL  0.02s  Expected 'denied' but got 'welcome'            │
+│               (wrapped, at most 3 lines)          Enter history│
+│                                                               │
+│  12  T01-TC02 Invalid Password                                │
+│  13      [Tags]    smoke                                      │
+│  14      Should Be Equal    ${result}    denied               │
+╰───────────────────────────────────────────────────────────────╯
+```
+
+Highlight kinds: section headers bold accent; test/keyword names bold; settings
+(`[Tags]`, `Documentation`) `muted` bold; keyword calls `fg` bold; arguments `fg`;
+variables `accent` (or `Cyan` when accent is `default`); comments `dim` italic; control
+words (`FOR`, `IF`, `END` …) `Magenta`; continuation `...` `muted`; tags underlined.
+(Magenta/Cyan are syntax hues, not statuses; red/green/yellow stay reserved.)
+`tui.syntax_highlighting = false` renders plain `fg` text.
+
+## 5. History
+
+```
+╭─ 1 Source ─ 2 Output ─ 3 History ─────────────────────────── 5 runs ─╮
+│ » ● ✗ FAILED   2m ago   ✓8 ✗2 ↷1   4.1s   selected matching · .venv  │
+│   ● ✓ PASSED   1m ago   ✓2         0.9s   2 failed tests · .venv     │
+│     ⋈ PASSED  just now  ✓10 ↷1     0.3s   merge of 2 · .venv       ⚑ │
+│     ✗ FAILED   1h ago   ✓3 ✗1      1.2s   T01 Authentication · PATH  │
+│     ! broken   3d ago   output.xml missing                           │
+│──────────────────────────────────────────────────────────────────────│  (solid rule)
+│ run-20261206-184803-0001 · merge of 2 (oldest first):                │
+│   run-20261206-184540-0001, run-20261206-184720-0001                 │
+│ T01 Authentication                                                   │
+│   ✓ T01-TC01 Valid Login                                     0.01s   │
+│   ✓ T01-TC02 Invalid Password                                0.02s   │
+│     Re-executed test has been merged. …                              │
+│ report  .robotrun/results/run-…/report.html   (o)                    │
+│ log     .robotrun/results/run-…/log.html      (O)                    │
+╰──────────────────────────────────────────────────────────────────────╯
+ HISTORY  Enter view  Space mark  m merge  p pin  d delete  x failures  ? help
+```
+
+- Row: viewed `»` · merge mark `●` · glyph (`⋈` merged, status glyph otherwise) · verdict
+  pill · time ago · mini counts · duration · scope label · environment · pin `⚑`.
+- Detail: grouped by suite; `x` filters to failures; artifact paths at the bottom.
+- Merge dialog (the review dialog for a merge plan):
+
+```
+            ╭─ Merge 2 runs with rebot ─────────────────────────────╮
+            │ rebot merges in this order (later replaces earlier):  │
+            │   1  run-20261206-184540-0001   ✓8 ✗2 ↷1   2m ago     │
+            │   2  run-20261206-184720-0001   ✓2         1m ago     │
+            │ python -m robot.rebot --merge --outputdir …           │
+            │                                                       │
+            │            Enter merge      Esc cancel                │
+            ╰───────────────────────────────────────────────────────╯
+```
+
+- Delete confirm lists the directories that will be removed and names merged entries
+  whose sources disappear; `y`/`Enter` delete, `n`/`Esc` keep.
+
+## 6. Environment picker
+
+```
+              ╭─ Environment ───────────────────────────────────────────╮
+              │ › ven▏                                                  │
+              │ Project                                                 │
+              │ » .venv        ~/w/demo/.venv          3.12.3  RF 7.1.1 │
+              │   venv         ~/w/demo/venv           3.11.9  no robot │
+              │ pyenv                                                   │
+              │   3.12.3       ~/.pyenv/versions/3.12.3  ⠹              │
+              │ PATH                                                    │
+              │   robot        robot                            RF 7.0.1│
+              ╰─ Enter use · Ctrl+R rescan · Esc cancel ────────────────╯
+```
+
+- Fuzzy filter (subsequence, case-insensitive, matches name and path); groups keep the
+  source order; current marked `»`; `no robot` dim but selectable (warning toast).
+- Rows spin until their probe finishes; the modal never blocks.
+- Empty state: "No virtual environments found in the project, $VIRTUAL_ENV, ~/.virtualenvs,
+  pyenv, Poetry, Pipenv, conda or Hatch. Add directories to environments.search_paths."
+
+## 7. Layout modes
+
+- `split` (default ≥ 100 columns): explorer left `split`% wide.
+- `stacked` (automatic below 100 columns unless the user picked a mode): explorer on top
+  `split`% high, detail below.
+- `explorer` / `detail`: one pane maximised; `z` zooms the focused pane and restores.
+- Narrow 80×24 uses `stacked`; the header drops the suite count, then the chip reason,
+  then shortens the chip to the env name; the footer drops lowest-priority keys first.
+
+## 8. Footer and toasts
+
+`MODE` pill (EXPLORER, SOURCE, OUTPUT, HISTORY, FILTERS, HELP, ENVIRONMENT, REVIEW…), then
+keys by priority until the width runs out, then the toast right-aligned. Info toasts
+fade after 4 s; error toasts (start failures, plan errors, refresh/history/state failures)
+stay until the next key and are red.
+
+## 9. Help (`?`)
+
+A full-screen rounded pane listing the keymap table of ADR 0002 §6 grouped by context,
+generated from `ui/keymap.rs`.
