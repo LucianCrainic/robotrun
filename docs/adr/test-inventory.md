@@ -1,0 +1,365 @@
+# Test inventory
+
+Generated from `cargo test --all-features -- --list`. Every row must be present at each
+gate, either at its current path or at the destination named here (or replaced by an
+equivalent named in the ADR). The count may only go up.
+
+## Gate 0 — 120 tests (97 baseline + 23 characterization), 0 skipped
+
+Real-engine tests ran with Robot Framework 7.5.1 (`ROBOTRUN_TEST_PYTHON` set).
+
+| Target | Test | Destination |
+|---|---|---|
+| `unittests` | `app::tests::characterize_ambiguous_console_names_mark_nothing` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::characterize_filter_view_builds_tag_expressions` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::characterize_filter_view_fields_reset_and_clear` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::characterize_finish_stores_the_outcome_and_chooses_one_of_four_notices` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::characterize_initial_filter_narrows_the_tree_and_invalid_keeps_matches` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::characterize_only_active_stdout_feeds_live_status` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::characterize_output_is_sanitized_truncated_and_bounded` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::characterize_progress_status_selection_scope_and_running_test` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::characterize_refresh_keeps_existing_selection_and_expansion_and_reassociates_results` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::characterize_refresh_key_is_blocked_while_refreshing_or_active` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::characterize_rerun_failed_and_run_this_guards` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::characterize_rerun_from_the_output_pane_uses_a_fresh_copy_of_the_last_plan` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::characterize_review_reports_filter_and_plan_errors_but_still_opens` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::characterize_review_scope_cycles_and_updates_the_preview` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::characterize_review_while_active_and_start_clears_review_state` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::characterize_run_this_targets_every_test_of_the_node_regardless_of_filters` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::characterize_start_state_resets_the_previous_run` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::characterize_stop_dialog_and_quit_keys` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::characterize_tree_navigation_expansion_and_selection` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::collapse_navigation_and_search_preserve_selection` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::console_progress_marks_live_status_and_running_test_then_flashes` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::family_codes_share_a_column_and_rails_close_each_group` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::filter_popup_previews_then_applies_or_restores_the_workspace` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::invalid_popup_draft_cannot_apply_and_shortcuts_remain_text` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::minus_collapses_everything_onto_the_cursor_family_and_plus_restores` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::output_is_bounded_and_cancel_requires_confirmation` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::pane_shortcuts_keep_the_tree_and_selection_and_switch_focus` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::recursive_selection_has_no_duplicates_and_clears` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::result_association_requires_a_unique_source_identity` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::results_rerun_the_highlighted_test_and_failures_keep_the_selection` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::run_this_targets_the_cursor_without_changing_the_selection` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `app::tests::starting_an_execution_opens_output_in_the_same_workspace` | core tests/session.rs or src/tree.rs (product) / cli keymap tests (key bindings) — Gate 3/4 |
+| `unittests` | `execution::progress::tests::current_suite_follows_headers_and_failure_messages_are_ignored` | crates/robotrun-core/src/execution/** (same module) |
+| `unittests` | `execution::progress::tests::demo_console_yields_tests_in_their_innermost_suite` | crates/robotrun-core/src/execution/** (same module) |
+| `unittests` | `execution::progress::tests::truncated_names_match_by_prefix` | crates/robotrun-core/src/execution/** (same module) |
+| `unittests` | `execution::results::tests::final_status_ignores_nested_keyword_status_and_statistics` | crates/robotrun-core/src/execution/** (same module) |
+| `unittests` | `execution::results::tests::preserves_literal_entity_text_and_cdata_failure_messages` | crates/robotrun-core/src/execution/** (same module) |
+| `unittests` | `execution::results::tests::rejects_invalid_result_hierarchies_and_ambiguous_statuses` | crates/robotrun-core/src/execution/** (same module) |
+| `unittests` | `execution::results::tests::rejects_truncated_and_missing_status` | crates/robotrun-core/src/execution/** (same module) |
+| `unittests` | `execution::runner::tests::existing_artifacts_are_never_reused_or_overwritten` | crates/robotrun-core/src/execution/** (same module) |
+| `unittests` | `execution::runner::tests::live_output_preserves_text_without_terminal_control_sequences` | crates/robotrun-core/src/execution/** (same module) |
+| `unittests` | `execution::runner::tests::version_probe_output_is_bounded` | crates/robotrun-core/src/execution/** (same module) |
+| `unittests` | `model::tests::codes_split_from_titles` | crates/robotrun-core/src/model/** (same module) |
+| `unittests` | `model::tests::ordinary_names_have_no_code` | crates/robotrun-core/src/model/** (same module) |
+| `unittests` | `ui::execution::tests::console_highlights_status_words_without_modifying_original_text` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::execution::tests::narrow_console_shrinks_padding_and_clips_rules_to_keep_markers_inline` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::execution::tests::narrow_console_wraps_right_aligned_markers_and_keeps_counts_pending` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::execution::tests::narrow_results_allow_scrolling_the_complete_execution_error` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::execution::tests::narrow_results_stack_complete_status_labels_above_failure_details` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::execution::tests::results_and_execution_adapt_to_short_and_narrow_panes` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::execution::tests::suite_footers_are_recognized_from_below_the_viewport` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::execution::tests::wrapped_console_preserves_unicode_graphemes_tabs_and_original_spacing` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::explorer::tests::a_selection_run_dims_what_it_leaves_out` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::explorer::tests::deep_and_tiny_trees_never_panic` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::explorer::tests::demo_families_render_as_a_tree_with_codes` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::explorer::tests::every_result_colors_its_test_name` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::explorer::tests::highlighting_preserves_unicode_source` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::explorer::tests::long_trees_show_a_scrollbar_and_the_cursor_trail` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::explorer::tests::search_matches_are_emphasised_in_the_tree` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::explorer::tests::search_matches_map_back_to_the_original_label` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::filters::tests::popup_has_apply_cancel_and_visible_tag_counts_at_narrow_sizes` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::filters::tests::tiny_popup_reserves_apply_and_cancel_actions` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::help::tests::tiny_help_keeps_close_hint_visible` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::tests::all_panes_overlays_and_tiny_terminal_render` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::tests::explorer_and_invalid_filter_explain_current_state` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::tests::focus_reads_through_border_shape` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::tests::run_counts_appear_once_and_imply_the_verdict` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::tests::shortcut_keys_have_contrasting_badges_at_wide_and_narrow_widths` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::tests::workspace_preserves_explorer_for_output_and_results` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::theme::tests::accent_defaults_to_the_terminal_foreground` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::theme::tests::colors_come_from_the_terminal_palette` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::theme::tests::every_glyph_is_one_cell_wide` | crates/robotrun-cli/src/ui/** (same module) |
+| `unittests` | `ui::theme::tests::flashes_tint_then_settle_and_the_cursor_band_covers_the_row` | crates/robotrun-cli/src/ui/** (same module) |
+| `tests/configuration.rs` | `configuration_paths_are_relative_to_opened_project_and_cli_overrides` | crates/robotrun-core/tests/configuration.rs (Gate 1/2) |
+| `tests/configuration.rs` | `missing_explicit_config_and_unknown_keys_are_errors` | crates/robotrun-core/tests/configuration.rs (Gate 1/2) |
+| `tests/discovery.rs` | `cache_refreshes_changed_and_deleted_files` | crates/robotrun-core/tests/discovery.rs |
+| `tests/discovery.rs` | `continuation_lines_can_cross_blank_lines_and_comments` | crates/robotrun-core/tests/discovery.rs |
+| `tests/discovery.rs` | `directory_stamps_track_initializers_without_output_directory_churn` | crates/robotrun-core/tests/discovery.rs |
+| `tests/discovery.rs` | `discovers_hierarchy_and_inherited_static_metadata_without_imports` | crates/robotrun-core/tests/discovery.rs |
+| `tests/discovery.rs` | `escaped_identities_are_preserved_for_safe_execution_rejection` | crates/robotrun-core/tests/discovery.rs |
+| `tests/discovery.rs` | `escaped_tags_are_removed_before_runtime_unescaping` | crates/robotrun-core/tests/discovery.rs |
+| `tests/discovery.rs` | `excludes_resources_init_outputs_venvs_and_gitignored_paths` | crates/robotrun-core/tests/discovery.rs |
+| `tests/discovery.rs` | `flags_dynamic_metadata_and_duplicate_normalized_identities` | crates/robotrun-core/tests/discovery.rs |
+| `tests/discovery.rs` | `ignored_initializers_still_contribute_native_root_context` | crates/robotrun-core/tests/discovery.rs |
+| `tests/discovery.rs` | `malformed_sections_are_diagnosed_and_non_suites_rejected` | crates/robotrun-core/tests/discovery.rs |
+| `tests/discovery.rs` | `opening_a_file_does_not_inherit_initializers_above_root` | crates/robotrun-core/tests/discovery.rs |
+| `tests/discovery.rs` | `parses_tabs_pipes_comments_and_distinct_duplicate_names` | crates/robotrun-core/tests/discovery.rs |
+| `tests/discovery.rs` | `pipe_literals_and_robot_suite_title_casing_match_native_rules` | crates/robotrun-core/tests/discovery.rs |
+| `tests/discovery.rs` | `selection_identity_survives_line_insertion_and_tag_removal_precedes_addition` | crates/robotrun-core/tests/discovery.rs |
+| `tests/discovery.rs` | `static_discovery_matches_robot_7_parser_model` | crates/robotrun-core/tests/discovery.rs |
+| `tests/discovery.rs` | `tag_index_merges_equivalent_spellings_across_tests` | crates/robotrun-core/tests/discovery.rs |
+| `tests/discovery.rs` | `tag_removal_character_classes_treat_brackets_and_ranges_correctly` | crates/robotrun-core/tests/discovery.rs |
+| `tests/discovery.rs` | `tags_override_default_tags_and_support_glob_removals` | crates/robotrun-core/tests/discovery.rs |
+| `tests/execution.rs` | `cancellation_terminates_process_group_and_reports_user_cancellation` | crates/robotrun-core/tests/execution.rs |
+| `tests/execution.rs` | `demo_boolean_plan_matches_actual_results_and_legacy_xml` | crates/robotrun-core/tests/execution.rs |
+| `tests/execution.rs` | `exact_selection_retains_root_context_wildcards_duplicates_and_paths_with_spaces` | crates/robotrun-core/tests/execution.rs |
+| `tests/execution.rs` | `missing_engine_is_actionable` | crates/robotrun-core/tests/execution.rs |
+| `tests/filtering.rs` | `all_browsing_fields_combine_without_affecting_selection` | crates/robotrun-core/tests/filtering.rs |
+| `tests/filtering.rs` | `expressions_honor_boolean_precedence_and_grouping` | crates/robotrun-core/tests/filtering.rs |
+| `tests/filtering.rs` | `rejects_malformed_and_oversized_expressions` | crates/robotrun-core/tests/filtering.rs |
+| `tests/filtering.rs` | `tag_names_are_literal_normalized_and_quoted` | crates/robotrun-core/tests/filtering.rs |
+| `tests/list_output.rs` | `demo_list_output_applies_tag_and_search_filters` | crates/robotrun-cli/tests/list_output.rs |
+| `tests/list_output.rs` | `demo_list_output_matches_the_fixture` | crates/robotrun-cli/tests/list_output.rs |
+| `tests/planning.rs` | `additional_args_cannot_override_selection_or_artifacts` | crates/robotrun-core/tests/planning.rs |
+| `tests/planning.rs` | `custom_console_modules_cannot_change_selection` | crates/robotrun-core/tests/planning.rs |
+| `tests/planning.rs` | `discovery_and_confirmation_snapshots_detect_source_changes` | crates/robotrun-core/tests/planning.rs |
+| `tests/planning.rs` | `dynamic_tags_cannot_decide_boolean_execution_scopes` | crates/robotrun-core/tests/planning.rs |
+| `tests/planning.rs` | `fresh_reruns_preserve_selection_and_artifacts` | crates/robotrun-core/tests/planning.rs |
+| `tests/planning.rs` | `generated_output_directories_do_not_invalidate_source_snapshot` | crates/robotrun-core/tests/planning.rs |
+| `tests/planning.rs` | `large_selections_use_native_argument_files_and_fresh_reruns` | crates/robotrun-core/tests/planning.rs |
+| `tests/planning.rs` | `literal_wildcards_spaces_and_python_are_separate_arguments` | crates/robotrun-core/tests/planning.rs |
+| `tests/planning.rs` | `native_argument_file_selects_exact_large_project` | crates/robotrun-core/tests/planning.rs |
+| `tests/planning.rs` | `native_selection_handles_literal_pattern_characters_in_paths` | crates/robotrun-core/tests/planning.rs |
+| `tests/planning.rs` | `refuses_normalized_and_short_full_name_collisions` | crates/robotrun-core/tests/planning.rs |
+| `tests/planning.rs` | `rejects_unicode_casefold_collisions_and_unknown_dynamic_names` | crates/robotrun-core/tests/planning.rs |
+| `tests/planning.rs` | `resolves_each_scope_without_zero_test_fallback` | crates/robotrun-core/tests/planning.rs |
+| `tests/planning.rs` | `run_directories_are_unique_and_stale_selection_is_rejected` | crates/robotrun-core/tests/planning.rs |
+| `tests/terminal.rs` | `cancelling_during_launch_kills_the_version_probe` | crates/robotrun-cli/tests/terminal.rs |
+| `tests/terminal.rs` | `quitting_during_an_active_run_reaps_the_engine_and_restores_the_terminal` | crates/robotrun-cli/tests/terminal.rs |
+| `tests/terminal.rs` | `real_terminal_navigation_input_and_exit_restore_raw_mode` | crates/robotrun-cli/tests/terminal.rs |
+
+## Gate 1/2 — 153 tests (120 from Gate 0 + 33 new), 0 skipped
+
+Generated from `cargo test --workspace --all-features -- --list`. Real-engine tests ran
+with Robot Framework 7.5.1 (`ROBOTRUN_TEST_PYTHON` set). Every Gate 0 test exists under
+its unchanged name; only the target moved. No test was removed or skipped.
+
+### Moved (old target → new target)
+
+| Old target | Tests | New target |
+|---|---|---|
+| `unittests` (`robotrun` src/lib.rs) | `execution::progress::tests::*` (3), `execution::results::tests::*` (4), `execution::runner::tests::*` (3), `model::tests::*` (2) | `robotrun-core` unittests (crates/robotrun-core/src/lib.rs) |
+| `unittests` (`robotrun` src/lib.rs) | `app::tests::*` (32), `ui::tests::*` (6), `ui::execution::tests::*` (8), `ui::explorer::tests::*` (8), `ui::filters::tests::*` (2), `ui::help::tests::*` (1), `ui::theme::tests::*` (4) | `robotrun` unittests (crates/robotrun-cli/src/lib.rs) |
+| `tests/configuration.rs` | `configuration_paths_are_relative_to_opened_project_and_cli_overrides`, `missing_explicit_config_and_unknown_keys_are_errors` (rewritten against `Config::load(input, config_path, &ConfigOverrides)`, same assertions) | crates/robotrun-core/tests/configuration.rs |
+| `tests/discovery.rs` | all 18 | crates/robotrun-core/tests/discovery.rs |
+| `tests/execution.rs` | all 4 | crates/robotrun-core/tests/execution.rs |
+| `tests/filtering.rs` | all 4 | crates/robotrun-core/tests/filtering.rs |
+| `tests/planning.rs` | all 14 | crates/robotrun-core/tests/planning.rs |
+| `tests/list_output.rs` | all 2 (fixtures moved to crates/robotrun-cli/tests/fixtures/) | crates/robotrun-cli/tests/list_output.rs |
+| `tests/terminal.rs` | all 3 | crates/robotrun-cli/tests/terminal.rs |
+
+### New
+
+| Target | Test |
+|---|---|
+| `robotrun-core` unittests | `model::tests::relative_paths_show_the_root_name_and_keep_outside_paths` |
+| crates/robotrun-core/tests/configuration.rs | `toml_sets_every_field` |
+| crates/robotrun-core/tests/configuration.rs | `defaults_apply_without_a_configuration_file` |
+| crates/robotrun-core/tests/configuration.rs | `relative_paths_resolve_against_an_opened_directory` |
+| crates/robotrun-core/tests/configuration.rs | `relative_paths_resolve_against_the_directory_of_an_opened_file` |
+| crates/robotrun-core/tests/configuration.rs | `explicit_executable_paths_are_anchored_and_bare_commands_use_path` |
+| crates/robotrun-core/tests/configuration.rs | `robot_override_clears_configured_python` |
+| crates/robotrun-core/tests/configuration.rs | `python_override_replaces_configured_python_and_keeps_robot` |
+| crates/robotrun-core/tests/configuration.rs | `scalar_overrides_replace_configured_values` |
+| crates/robotrun-core/tests/configuration.rs | `list_overrides_extend_after_configured_values` |
+| crates/robotrun-core/tests/configuration.rs | `explicit_configuration_replaces_the_project_file` |
+| crates/robotrun-core/tests/configuration.rs | `example_configuration_parses` |
+| crates/robotrun-core/tests/configuration.rs | `unknown_key_is_an_error_naming_the_file` |
+| crates/robotrun-core/tests/configuration.rs | `missing_explicit_config_is_an_error` |
+| crates/robotrun-core/tests/configuration.rs | `missing_input_is_an_error` |
+| crates/robotrun-core/tests/configuration.rs | `invalid_working_directory_is_an_error` |
+| crates/robotrun-core/tests/configuration.rs | `icon_style_and_accent_parse_every_variant_like_toml` |
+| crates/robotrun-core/tests/configuration.rs | `icon_style_and_accent_reject_unknown_values` |
+| crates/robotrun-core/tests/startup.rs | `discover_finds_the_demo_project` |
+| crates/robotrun-core/tests/startup.rs | `discover_rejects_a_project_without_executable_tests` |
+| crates/robotrun-core/tests/startup.rs | `discover_reports_a_missing_path` |
+| crates/robotrun-core/tests/startup.rs | `failed_environment_probe_becomes_a_warning` |
+| crates/robotrun-core/tests/dependencies.rs | `core_has_no_ui_dependencies` |
+| crates/robotrun-cli/tests/cli_overrides.rs | `every_flag_maps_to_config_overrides` |
+| crates/robotrun-cli/tests/cli_overrides.rs | `python_flag_maps_to_config_overrides` |
+| crates/robotrun-cli/tests/cli_overrides.rs | `absent_flags_leave_overrides_empty` |
+| crates/robotrun-cli/tests/cli_overrides.rs | `non_override_flags_stay_on_the_cli` |
+| crates/robotrun-cli/tests/cli_overrides.rs | `robot_conflicts_with_python` |
+| crates/robotrun-cli/tests/cli_overrides.rs | `icons_and_accent_accept_every_variant` |
+| crates/robotrun-cli/tests/cli_overrides.rs | `invalid_icons_and_accent_values_are_rejected` |
+| crates/robotrun-cli/tests/help_output.rs | `help_output_is_unchanged` (fixture captured from the pre-move binary) |
+| crates/robotrun-cli/tests/help_output.rs | `invalid_icons_error_is_unchanged` (fixture captured from the pre-move binary) |
+| crates/robotrun-cli/tests/help_output.rs | `misspelled_accent_error_suggests_the_value` (fixture captured from the pre-move binary) |
+
+### Skipped
+
+None.
+
+## Gate 3 — 236 tests (153 at Gate 1/2 + 2 protocol + 81 Phase 3), 0 skipped
+
+All Gate 1/2 tests unchanged. The 32 `app.rs` tests still run against the old `App`
+(it is replaced in Phase 4); their product behaviour is now also pinned against `Session`
+in `crates/robotrun-core/tests/session.rs` under the same names (mapping: ADR 0001 §11).
+Engine race/shutdown and end-to-end tests: 20/20 consecutive passes.
+
+New tests:
+
+- `a_missing_engine_fails_to_start_with_an_actionable_message`
+- `characterize_ambiguous_console_names_mark_nothing`
+- `characterize_filter_view_builds_tag_expressions`
+- `characterize_filter_view_fields_reset_and_clear`
+- `characterize_finish_stores_the_outcome_and_chooses_one_of_four_notices`
+- `characterize_initial_filter_narrows_the_tree_and_invalid_keeps_matches`
+- `characterize_only_active_stdout_feeds_live_status`
+- `characterize_output_is_sanitized_truncated_and_bounded`
+- `characterize_progress_status_selection_scope_and_running_test`
+- `characterize_refresh_keeps_existing_selection_and_expansion_and_reassociates_results`
+- `characterize_refresh_key_is_blocked_while_refreshing_or_active`
+- `characterize_rerun_failed_and_run_this_guards`
+- `characterize_rerun_from_the_output_pane_uses_a_fresh_copy_of_the_last_plan`
+- `characterize_review_reports_filter_and_plan_errors_but_still_opens`
+- `characterize_review_scope_cycles_and_updates_the_preview`
+- `characterize_review_while_active_and_start_clears_review_state`
+- `characterize_run_this_targets_every_test_of_the_node_regardless_of_filters`
+- `characterize_start_state_resets_the_previous_run`
+- `characterize_stop_dialog_and_quit_keys`
+- `characterize_tree_navigation_expansion_and_selection`
+- `collapse_navigation_and_search_preserve_selection`
+- `command_begin_filter_edit_snapshots_only_once`
+- `command_close_review_keeps_the_selection_and_scope`
+- `command_confirm_run_starts_after_run_started_and_launching`
+- `command_cycle_scope_without_a_review_changes_only_the_scope`
+- `command_review_node_without_tests_has_nothing_to_run`
+- `command_set_filter_field_without_begin_edits_the_applied_filter`
+- `command_toggle_selection_reaches_hidden_nodes_and_ignores_unknown_keys`
+- `command_tree_commands_ignore_unknown_keys`
+- `console_progress_marks_live_status_and_running_test_then_flashes`
+- `discover_select_plan_run_and_associate_results_on_the_demo`
+- `elapsed_is_computed_from_the_instants_passed_in`
+- `engine::tests::a_dropped_engine_cancels_its_run_and_exits`
+- `engine::tests::a_launch_that_won_the_race_with_cancel_is_kept_and_cancelled`
+- `engine::tests::a_panicking_launch_is_reported_as_lost`
+- `engine::tests::a_poisoned_discovery_cache_fails_the_refresh`
+- `engine::tests::a_run_stream_that_closes_without_finished_is_lost`
+- `engine::tests::cancel_while_running_requests_cancellation_once`
+- `engine::tests::cancel_with_nothing_active_and_front_end_effects_do_nothing`
+- `engine::tests::cancelling_a_launch_that_never_resolves_aborts_it`
+- `engine::tests::run_events_are_forwarded_and_the_handle_is_dropped_after_finished`
+- `engine::tests::shutdown_completes_when_the_front_end_stopped_draining`
+- `engine::tests::shutdown_gives_up_on_a_launch_after_the_grace_period`
+- `engine::tests::shutdown_gives_up_on_a_run_that_never_finishes`
+- `engine::tests::start_failures_are_reported_with_their_full_context`
+- `event_cancel_failed_clears_quit_after_cancel`
+- `event_finished_reports_changed_statuses_then_ends_then_exits_after_quit`
+- `event_launched_moves_a_launching_run_to_running`
+- `event_refresh_failed_ends_the_refresh`
+- `event_refreshed_during_a_filter_edit_restores_against_the_new_project`
+- `event_refreshed_with_an_invalid_draft_rebuilds_with_the_last_valid_filter`
+- `event_start_cancelled_measures_elapsed_from_now_and_exits_after_quit`
+- `event_start_failed_closes_the_prompt_records_the_error_and_exits_after_quit`
+- `event_start_lost_and_run_lost_end_the_run_without_exiting`
+- `fake::a_run_reports_launched_then_its_output_then_finished`
+- `fake::cancelling_a_run_finishes_it_as_cancelled_and_kills_it`
+- `fake::cancelling_during_launch_kills_the_version_probe`
+- `fake::shutdown_reaps_a_running_engine`
+- `fake::shutdown_waits_for_a_pending_launch_then_reaps_its_run`
+- `filter_popup_previews_then_applies_or_restores_the_workspace`
+- `invalid_popup_draft_cannot_apply_and_shortcuts_remain_text`
+- `minus_collapses_everything_onto_the_cursor_family_and_plus_restores`
+- `output_is_bounded_and_cancel_requires_confirmation`
+- `protocol::tests::only_start_cancel_and_refresh_are_engine_effects`
+- `protocol::tests::operators_append_their_tokens`
+- `real_robot_run_finishes_with_its_results`
+- `recursive_selection_has_no_duplicates_and_clears`
+- `refresh_reports_the_rediscovered_project_or_the_failure`
+- `refresh_round_trips_through_the_engine`
+- `result_association_requires_a_unique_source_identity`
+- `results_rerun_the_highlighted_test_and_failures_keep_the_selection`
+- `run_this_targets_the_cursor_without_changing_the_selection`
+- `starting_an_execution_opens_output_in_the_same_workspace`
+- `tree::tests::expanding_a_test_key_is_kept_like_any_other_key`
+- `tree::tests::family_codes_share_a_column_and_rails_close_each_group`
+- `tree::tests::generation_changes_only_when_rows_are_rebuilt`
+- `tree::tests::new_expands_every_group_and_directories_collect_their_tests`
+- `tree::tests::parent_row_is_the_nearest_shallower_row_above`
+- `tree::tests::refocus_keeps_a_visible_key_else_clamps_the_previous_row`
+- `tree::tests::replace_project_keeps_expanded_and_new_groups_start_collapsed`
+- `tree::tests::root_row_is_the_depth_zero_row_at_or_above_the_clamped_row`
+- `tree::tests::row_and_row_of_address_visible_rows_only`
+- `tree::tests::rows_follow_the_matching_tests`
+
+## Gate 4 — 253 tests (236 at Gate 3 + 17 new), 0 skipped
+
+The TUI runs on `Session` and `Engine`. Every Gate 3 test exists under its unchanged name
+(`--list` compared before and after); none was removed. The 32 `app::tests::*` tests moved
+to crates/robotrun-cli/src/app/tests.rs and now drive the session through keys, commands
+and engine events, reading product state through `app.session`; assertions keep their
+meaning. One assertion changed by design: a confirmed run is active at once (ADR 0001 §3),
+not after the launch. The `ui::*` render tests keep their assertions; only their setup
+reaches state through commands and events. In `narrow_console_wraps_right_aligned_markers_and_keeps_counts_pending`
+the session clears earlier results when a run starts, so the stale results the old setup
+injected under an active run cannot exist. PTY tests: 10/10 consecutive passes.
+Real-engine tests ran with Robot Framework 7 (`ROBOTRUN_TEST_PYTHON` set).
+
+New tests:
+
+- `app::tests::apply_returns_only_engine_work_and_exit`
+- `app::tests::dialog_scroll_moves_in_a_review_and_resets_when_one_opens`
+- `app::tests::expansion_keys_reset_the_inspector_even_when_nothing_is_rebuilt`
+- `app::tests::help_scrolls_and_closes_and_tree_paging_clamps`
+- `app::tests::notice_text_words_every_notice_like_the_pre_core_tui`
+- `app::tests::pane_keys_scroll_the_focused_pane`
+- `app::tests::rebuilds_keep_the_focused_row_and_reset_the_inspector`
+- `app::tests::release_events_are_ignored`
+- `app::tests::run_effects_reset_per_run_view_state_and_show_the_output`
+- `app::tests::search_field_edits_the_applied_filter_without_a_draft`
+- `cancelling_a_running_test_stops_robot_and_reports_it` (crates/robotrun-cli/tests/end_to_end.rs)
+- `filter_select_review_run_and_rerun_failures_through_the_keymap` (crates/robotrun-cli/tests/end_to_end.rs)
+- `quitting_with_ctrl_c_during_a_run_reaps_the_engine` (crates/robotrun-cli/tests/terminal.rs)
+- `ui::keymap_tests::every_key_in_each_shortcut_bar_has_a_case_in_that_context`
+- `ui::keymap_tests::every_key_in_the_help_screen_has_a_case`
+- `ui::keymap_tests::every_shortcut_sends_its_commands_and_changes_only_its_view_state`
+- `ui::render_tests::every_view_pane_overlay_and_dialog_renders_its_key_text_at_every_size`
+
+## Gate 5 — robotrun-gui: 25 tests (23 at the GUI merge + 2 parity), 0 skipped
+
+The 253 tests outside the GUI are unchanged. The GUI crate is outside `default-members`;
+run it with `cargo test -p robotrun-gui`. Every GUI test:
+
+- `an_invalid_tag_expression_disables_apply_and_cancel_restores`
+- `cancel_during_a_run_asks_then_routes_cancel`
+- `clicking_a_checkbox_sends_toggle_selection`
+- `closing_an_idle_window_reaps_the_engine`
+- `closing_during_a_run_asks_first`
+- `fake::dropping_the_bridge_also_reaps_the_run`
+- `fake::shutdown_reaps_the_run_and_joins_the_runtime_thread`
+- `normalise_collapses_only_consecutive_edits_of_one_field`
+- `refresh_round_trips_through_the_runtime_thread`
+- `run_selected_shows_the_plan_and_confirm_starts_it`
+- `tests::flags_map_to_config_overrides`
+- `the_tree_renders_exactly_core_visible_rows`
+- `tui_and_gui_drive_the_core_identically`
+- `typing_a_search_filters_live`
+- `view_model::tests::apply_is_enabled_only_for_a_valid_expression`
+- `view_model::tests::cancel_tags_resyncs_the_inputs_from_the_restored_filter`
+- `view_model::tests::every_notice_has_gui_text`
+- `view_model::tests::every_ui_action_maps_to_its_commands`
+- `view_model::tests::focusing_the_tags_box_during_an_edit_sends_nothing`
+- `view_model::tests::progress_text_counts_and_times_the_run`
+- `view_model::tests::review_view_shows_the_plan_or_why_it_is_blocked`
+- `view_model::tests::route_view_switches_tabs_and_closes_on_exit`
+- `view_model::tests::status_roles_map_statuses_and_running`
+- `view_model::tests::tree_row_checkbox_is_all_some_or_none`
+- `view_model::tests::tree_rows_follow_core_visible_nodes_and_split_codes`
+
+## Gate 6 — 255 tests outside the GUI (253 at Gate 4 + 2 new) and 25 GUI tests, 0 skipped
+
+Every Gate 4 name is present (`--list` compared). Added after the independent review
+(ADR 0001 §14):
+
+- `ending_a_run_closes_a_cancel_prompt_reopened_meanwhile` (crates/robotrun-core/tests/session.rs)
+- `verdict_ranks_the_run_and_treats_robot_error_codes_as_execution_errors` (crates/robotrun-core/tests/session.rs)
+
+Changed: `cancelling_during_launch_kills_the_version_probe` (core) and
+the PTY test of the same name wait for the probe's process group to
+disappear instead of checking once; `shutdown_waits_for_a_pending_launch_then_reaps_its_run`
+uses a 3 s probe; the GUI's `progress_text_counts_and_times_the_run` expects the verdict
+("Failed") instead of "Idle" once the run has finished.

@@ -1,0 +1,8 @@
+macOS 26 (Darwin 25.6.0) arm64
+Apple M4
+rustc 1.93.1 (01f6ddf75 2026-02-11)
+
+tests,discovery_ms,cached_refresh_ms,filter_us_per_query,first_frame_ms,startup_ms,peak_rss_bytes
+100,1.368,0.884,1.890,0.682,5.273,5685248
+1000,4.160,2.234,3.536,0.369,8.620,8388608
+10000,38.088,20.694,26.180,1.327,48.754,32538624

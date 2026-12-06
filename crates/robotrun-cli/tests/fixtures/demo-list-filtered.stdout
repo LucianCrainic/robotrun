@@ -1,0 +1,4 @@
+Demo.T01 Authentication.T01-TC01 Valid Login	{ROOT}/T01_Authentication.robot:7	authentication, demo, regression, smoke
+Demo.T01 Authentication.T01-TC04 Session Expired	{ROOT}/T01_Authentication.robot:22	authentication, demo, smoke
+Demo.T02 Data Validation.T02-TC01 Required Fields Are Enforced	{ROOT}/T02_Data_Validation.robot:6	demo, smoke, validation
+Demo.T03 System Integration.T03-TC01 System Initialization	{ROOT}/T03_System_Integration.robot:8	demo, integration, smoke

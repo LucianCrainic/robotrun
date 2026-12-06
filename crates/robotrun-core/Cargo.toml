@@ -1,0 +1,27 @@
+[package]
+name = "robotrun-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Robot Framework static discovery, tag filtering, safe execution planning and result parsing behind RobotRun"
+license.workspace = true
+readme = "../../README.md"
+repository.workspace = true
+keywords = ["robotframework", "testing", "discovery", "runner"]
+categories = ["development-tools::testing"]
+
+[dependencies]
+anyhow.workspace = true
+ignore.workspace = true
+quick-xml.workspace = true
+serde.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "process", "io-util", "sync", "time"] }
+toml.workspace = true
+unicode-casefold.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util", "macros"] }

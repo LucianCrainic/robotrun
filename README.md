@@ -11,3 +11,18 @@
 </p>
 
 <p align="center">RobotRun is currently under heavy development.</p>
+
+## Workspace
+
+| Crate | What it is |
+|---|---|
+| `crates/robotrun-core` | Discovery, filters, planning, execution and results, plus the UI-agnostic `Session` and `Engine` that every front-end drives. |
+| `crates/robotrun-cli` | The `robotrun` terminal UI and CLI (package name `robotrun`). |
+| `crates/robotrun-gui` | An **experimental** GPUI desktop window. Not published; CI builds and tests it on macOS and Linux only. |
+
+```sh
+cargo run -p robotrun -- examples/demo        # terminal UI
+cargo run -p robotrun-gui -- examples/demo    # experimental desktop GUI
+```
+
+`cargo build` and `cargo test` cover the core and the TUI; pass `-p robotrun-gui` for the GUI. On Linux the GUI needs the system libraries listed in `.github/workflows/ci.yml`. See [docs/architecture.md](docs/architecture.md) for how the crates fit together.
