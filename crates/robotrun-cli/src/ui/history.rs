@@ -10,7 +10,7 @@
 //!   ids, screen)` while `Session::pending_delete()` is `Some(ids)`. `screen`
 //!   is the region to dim and centre the modal in; open it with
 //!   `chrome::modal`. The keys of both dialogs are the keymap's (`Review`,
-//!   `DeleteConfirm` contexts): `Enter`/`Esc`, `y`/`Enter`/`n`/`Esc`.
+//!   `DeleteConfirm` contexts): `Enter`/`Esc`, `y`/`n`/`Esc` (and `j`/`k`).
 //! - Per-run counts in rows are History content (ADR 0002 §7): use
 //!   `chrome::counts(.., false)`: zeros are left out as in the header, and
 //!   a run without counts shows none (no `✓0` placeholder).
@@ -44,8 +44,6 @@ const PINNED_ARTIFACTS: u16 = 12;
 const SCOPE_ROOM: usize = 6;
 /// The widest the merge review and the delete confirmation get.
 const DIALOG_WIDTH: u16 = 84;
-/// Directories the delete confirmation lists before "… N more".
-const DELETE_LISTED: usize = 8;
 
 /// An entry's verdict: its sidecar's, else what its results show.
 pub fn entry_verdict(entry: &HistoryEntry) -> Verdict {
@@ -900,43 +898,81 @@ fn losing_sources<'a>(app: &'a App, ids: &[String]) -> Vec<(&'a str, Vec<&'a str
         .collect()
 }
 
-/// The confirmation before `ids` are deleted from disk.
-pub fn delete_confirm(frame: &mut Frame<'_>, app: &App, ids: &[String], screen: Rect) {
+/// `text` cut into pieces of at most `width` cells, anywhere (a path).
+fn chunks(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut pieces = vec![String::new()];
+    let mut used = 0;
+    for c in text.chars() {
+        let cell = Span::raw(c.to_string()).width();
+        if used > 0 && used + cell > width {
+            pieces.push(String::new());
+            used = 0;
+        }
+        if let Some(piece) = pieces.last_mut() {
+            piece.push(c);
+        }
+        used += cell;
+    }
+    pieces
+}
+
+/// The confirmation before `ids` are deleted from disk: what happens and how
+/// much (every run counted, pinned ones too), then every directory and the
+/// merged runs that lose a source, scrolled with `j`/`k` when they do not
+/// fit; the keys stay at the bottom. Clamps `App::dialog_scroll`.
+pub fn delete_confirm(frame: &mut Frame<'_>, app: &mut App, ids: &[String], screen: Rect) {
+    let width = usize::from(DIALOG_WIDTH.min(screen.width.saturating_sub(2)))
+        .saturating_sub(6)
+        .max(1);
     let session = &app.session;
-    let mut lines = vec![Line::styled(
-        format!(
-            "{} will be removed from disk:",
-            if ids.len() == 1 {
-                "This run directory"
-            } else {
-                "These run directories"
-            }
-        ),
-        theme::text(),
-    )];
-    for id in ids.iter().take(DELETE_LISTED) {
+    let intro = if ids.len() == 1 {
+        "This run directory will be removed from disk:"
+    } else {
+        "These run directories will be removed from disk:"
+    };
+    let mut head: Vec<Line> = (wrap(intro, width).into_iter())
+        .map(|line| Line::styled(line, theme::text()))
+        .collect();
+    let pinned = (ids.iter())
+        .filter(|id| session.history_entry(id).is_some_and(HistoryEntry::pinned))
+        .count();
+    let summary = format!(
+        "{} run{} · {}",
+        ids.len(),
+        plural(ids.len()),
+        if pinned == 0 {
+            "none pinned".to_owned()
+        } else {
+            format!("{pinned} pinned")
+        }
+    );
+    head.extend(
+        (chunks(&summary, width).into_iter()).map(|line| Line::styled(line, theme::muted())),
+    );
+    head.push(Line::raw(""));
+    let mut body: Vec<Line> = vec![];
+    let icons = theme::icons(app.tui.icons);
+    for id in ids {
         let entry = session.history_entry(id);
         let path = entry.map_or_else(|| id.clone(), |entry| app.display_path(&entry.dir));
-        let mut spans = vec![Span::styled(format!("  {path}"), theme::bold(theme::FG))];
-        if entry.is_some_and(HistoryEntry::pinned) {
-            let icons = theme::icons(app.tui.icons);
-            spans.push(Span::styled(
-                format!("  {} pinned", icons.pin),
-                theme::muted(),
-            ));
+        let pieces = chunks(&path, width.saturating_sub(2));
+        let last = pieces.len() - 1;
+        for (at, piece) in pieces.into_iter().enumerate() {
+            let mut spans = vec![Span::styled(format!("  {piece}"), theme::bold(theme::FG))];
+            if at == last && entry.is_some_and(HistoryEntry::pinned) {
+                spans.push(Span::styled(
+                    format!("  {} pinned", icons.pin),
+                    theme::muted(),
+                ));
+            }
+            body.push(Line::from(spans));
         }
-        lines.push(Line::from(spans));
-    }
-    if ids.len() > DELETE_LISTED {
-        lines.push(Line::styled(
-            format!("  … {} more", ids.len() - DELETE_LISTED),
-            theme::dim(),
-        ));
     }
     let losing = losing_sources(app, ids);
     if !losing.is_empty() {
-        lines.push(Line::raw(""));
-        lines.push(Line::styled(
+        body.push(Line::raw(""));
+        body.push(Line::styled(
             if losing.len() == 1 {
                 "This merged run loses a source:"
             } else {
@@ -944,8 +980,6 @@ pub fn delete_confirm(frame: &mut Frame<'_>, app: &App, ids: &[String], screen: 
             },
             theme::muted(),
         ));
-        // Laid out here so a long list wraps under its run, not the margin.
-        let inner = usize::from(DIALOG_WIDTH.min(screen.width.saturating_sub(2))).saturating_sub(6);
         for (id, lost) in losing {
             let mut pieces = vec![
                 Span::styled(format!("  {id}"), theme::text()),
@@ -955,22 +989,45 @@ pub fn delete_confirm(frame: &mut Frame<'_>, app: &App, ids: &[String], screen: 
                 let comma = if at + 1 < lost.len() { "," } else { "" };
                 pieces.push(Span::styled(format!(" {source}{comma}"), theme::dim()));
             }
-            lines.extend(flow(pieces, inner, 4));
+            body.extend(flow(pieces, width, 4));
         }
     }
-    lines.push(Line::raw(""));
-    lines.push(Line::from(
-        [
-            chrome::button("y/Enter", "delete", theme::FAIL),
-            vec![Span::raw("    ")],
-            chrome::button("n/Esc", "keep", theme::MUTED),
-        ]
-        .concat(),
-    ));
-    let height = modal_height(&lines, DIALOG_WIDTH, screen);
+    let mut foot = vec![
+        Line::raw(""),
+        Line::from(
+            [
+                chrome::button("y", "delete", theme::FAIL),
+                vec![Span::raw("    ")],
+                chrome::button("n/Esc", "keep", theme::MUTED),
+            ]
+            .concat(),
+        ),
+    ];
+    let wanted = head.len() + body.len() + foot.len() + 3;
+    let height = u16::try_from(wanted).unwrap_or(u16::MAX);
     let title = format!("Delete {} run{}?", ids.len(), plural(ids.len()));
     let inner = chrome::modal(frame, screen, DIALOG_WIDTH, height, dialog_block(title));
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    // The keys first, then what happens; the list gets the rest.
+    let room = usize::from(inner.height);
+    let foot_rows = foot.len().min(room);
+    let head_rows = head.len().min(room - foot_rows);
+    let body_rows = room - foot_rows - head_rows;
+    let total = body.len();
+    let scroll = app.dialog_scroll.min(total.saturating_sub(body_rows));
+    app.dialog_scroll = scroll;
+    let rows = |at: usize, count: usize| Rect {
+        y: inner.y + u16::try_from(at).unwrap_or(u16::MAX),
+        height: u16::try_from(count).unwrap_or(u16::MAX),
+        ..inner
+    };
+    head.truncate(head_rows);
+    frame.render_widget(Paragraph::new(head), rows(0, head_rows));
+    let list = rows(head_rows, body_rows);
+    let visible: Vec<Line> = body.into_iter().skip(scroll).take(body_rows).collect();
+    frame.render_widget(Paragraph::new(visible), list);
+    chrome::scrollbar(frame, list, scroll, body_rows, total, true);
+    foot.drain(..foot.len() - foot_rows);
+    frame.render_widget(Paragraph::new(foot), rows(room - foot_rows, foot_rows));
 }
 
 #[cfg(test)]
@@ -1459,14 +1516,85 @@ pub(crate) mod tests {
             "results/run-a",
             "This merged run loses a source:",
             "run-m  loses run-a, run-b",
-            "y/Enter  delete",
+            " y  delete",
             "n/Esc  keep",
         ] {
             assert!(screen.contains(text), "{text:?} in\n{screen}");
         }
+        assert!(!screen.contains("Enter"), "Enter does not delete\n{screen}");
         // The destructive action is the red one.
-        let (x, y) = find(&buffer, "y/Enter").unwrap();
+        let (x, y) = find(&buffer, "y  delete").unwrap();
         assert_eq!(buffer[(x, y)].fg, theme::FAIL);
+    }
+
+    #[test]
+    fn the_delete_confirmation_lists_every_directory_scrolls_and_counts_every_pinned_run() {
+        let (_directory, mut app) = scanned(|root| {
+            (0..12)
+                .map(|i| {
+                    let mut entry = passed(root, &format!("run-{i:02}"), 10 + i);
+                    // Pinned runs at both ends: the last one is not on the first screen.
+                    entry.meta.as_mut().unwrap().pinned = i == 0 || i == 11;
+                    entry
+                })
+                .collect()
+        });
+        let ids: Vec<String> = (0..12).map(|i| format!("run-{i:02}")).collect();
+        command(&mut app, Command::DeleteRuns { ids });
+        crate::testing::after_pause(&mut app);
+        let screen = crate::testing::screen(&mut app, 80, 20);
+        for text in [
+            "Delete 12 runs?",
+            "12 runs · 2 pinned",
+            "results/run-00  ⚑ pinned",
+        ] {
+            assert!(screen.contains(text), "{text:?} in\n{screen}");
+        }
+        assert!(!screen.contains("more"), "{screen}");
+        assert!(!screen.contains("run-11"), "{screen}");
+        assert!(screen.contains(" y  delete"), "{screen}");
+        // A scrollbar says there is more; `j`/End-of-list shows the rest, keys stay.
+        assert!(screen.contains('┃'), "{screen}");
+        for _ in 0..30 {
+            crate::testing::press(&mut app, crossterm::event::KeyCode::Char('j'));
+        }
+        let screen = crate::testing::screen(&mut app, 80, 20);
+        assert!(screen.contains("results/run-11  ⚑ pinned"), "{screen}");
+        assert!(screen.contains("12 runs · 2 pinned"), "{screen}");
+        assert!(screen.contains(" y  delete"), "{screen}");
+        // The scroll is clamped to the list, so `k` moves at once.
+        let bottom = app.dialog_scroll;
+        assert!(bottom > 0 && bottom < 30, "{bottom}");
+        crate::testing::press(&mut app, crossterm::event::KeyCode::Char('k'));
+        assert_eq!(app.dialog_scroll, bottom - 1);
+        // Nothing pinned says so.
+        command(&mut app, Command::DismissDelete);
+        let ids = vec!["run-03".into()];
+        command(&mut app, Command::DeleteRuns { ids });
+        let screen = crate::testing::screen(&mut app, 80, 20);
+        assert!(screen.contains("1 run · none pinned"), "{screen}");
+        assert!(
+            screen.contains("This run directory will be removed"),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn y_waits_for_a_terminal_large_enough_to_show_what_is_deleted() {
+        let (_directory, mut app) =
+            scanned(|root| vec![passed(root, "run-b", 10), passed(root, "run-a", 20)]);
+        crate::testing::press(&mut app, crossterm::event::KeyCode::Char('d'));
+        crate::testing::after_pause(&mut app);
+        let screen = crate::testing::screen(&mut app, 30, 10);
+        assert!(screen.contains("Delete waits for a larger"), "{screen}");
+        assert!(!screen.contains("results/run-b"), "{screen}");
+        let y = crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Char('y'));
+        assert_eq!(app.map_key(y), []);
+        assert!(app.session.pending_delete().is_some());
+        assert!(app.toast.as_ref().unwrap().text.contains("Enlarge"));
+        // Large enough again, `y` deletes.
+        crate::testing::screen(&mut app, 80, 24);
+        assert_eq!(app.map_key(y), [Command::ConfirmDelete]);
     }
 
     #[test]

@@ -64,6 +64,16 @@ pub fn sanitize(text: &str) -> String {
     words.join(" ")
 }
 
+/// What `y`/`Y` put on the clipboard: `text` without C0 controls, DEL and
+/// C1 controls, which a shell would act on when the clipboard is pasted (an
+/// `ESC [ 201 ~` ends bracketed paste, a CR runs what came before). A
+/// `multiline` text (a result message) keeps its line breaks and tabs.
+pub fn clipboard_text(text: &str, multiline: bool) -> String {
+    text.chars()
+        .filter(|&c| !c.is_control() || (multiline && matches!(c, '\n' | '\t')))
+        .collect()
+}
+
 /// `ESC ] 9 ; <text> BEL`: a desktop notification (iTerm2, WezTerm, kitty,
 /// Windows Terminal, ...), its text sanitized and at most 200 bytes.
 pub fn notification(text: &str) -> String {
@@ -115,6 +125,21 @@ mod tests {
         assert_eq!(payload, base64("é".repeat(MAX_COPY / 2).as_bytes()));
         // An odd cap cuts before the character it would split.
         assert_eq!(super::cut("aé", 2), "a");
+    }
+
+    #[test]
+    fn the_clipboard_gets_no_control_characters() {
+        let hostile = "Name \x1b[201~\rtouch /tmp/pwned\r end\x07\u{7f}\u{9b}2J\u{85}";
+        let text = clipboard_text(hostile, false);
+        assert_eq!(text, "Name [201~touch /tmp/pwned end2J");
+        assert!(!text.chars().any(char::is_control), "{text:?}");
+        // A message keeps its lines and tabs, nothing else.
+        let message = "line one\n\tline two\r\n\x1b]0;x\x07end";
+        assert_eq!(
+            clipboard_text(message, true),
+            "line one\n\tline two\n]0;xend"
+        );
+        assert_eq!(clipboard_text("tab\tname\n", false), "tabname");
     }
 
     #[test]

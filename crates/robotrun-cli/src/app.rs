@@ -73,6 +73,9 @@ pub const TOAST: Duration = Duration::from_secs(4);
 pub const TREE_PAGE: isize = 15;
 /// Lines `PageUp`/`PageDown` scroll the source, output and help.
 pub const PAGE: usize = 12;
+/// How long the delete confirmation ignores keys after it opens, so keys
+/// typed ahead (or pasted where bracketed paste is missing) cannot answer it.
+pub const DELETE_PAUSE: Duration = Duration::from_millis(150);
 
 /// A transient notice in the footer's right side.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +149,10 @@ pub struct App {
     /// after the next frame.
     pub escapes: Vec<String>,
     filter_view: Option<ViewSnapshot>,
+    /// When (`clock`) the delete confirmation opened.
+    delete_opened: Option<Instant>,
+    /// The first-run environment prompt waits for the text field in edit.
+    prompt_deferred: bool,
 }
 
 impl App {
@@ -184,6 +191,8 @@ impl App {
             regions: Regions::default(),
             escapes: vec![],
             filter_view: None,
+            delete_opened: None,
+            prompt_deferred: false,
         };
         app.init_layout();
         app
@@ -344,9 +353,12 @@ impl App {
     // ---- the clipboard (OSC 52) ----
 
     /// Queue `text` for the clipboard and say so: `Copied <what>` with what
-    /// was copied as an aside.
-    fn copy(&mut self, what: &str, text: &str, aside: Option<String>) {
-        let (sequence, cut) = osc::copy(text);
+    /// was copied as an aside. Control characters never reach the clipboard
+    /// (a name could otherwise end a bracketed paste in the user's shell);
+    /// `multiline` text keeps its line breaks and tabs.
+    fn copy(&mut self, what: &str, text: &str, aside: Option<String>, multiline: bool) {
+        let text = osc::clipboard_text(text, multiline);
+        let (sequence, cut) = osc::copy(&text);
         self.escapes.push(sequence);
         let mut toast = format!("Copied {what}");
         if cut {
@@ -366,7 +378,7 @@ impl App {
                 Some(dir) => {
                     let text = dir.to_string_lossy().into_owned();
                     let shown = self.display_path(&dir);
-                    self.copy("the run directory", &text, Some(shown));
+                    self.copy("the run directory", &text, Some(shown), false);
                 }
                 None => self.toast_info("No run to copy".into()),
             }
@@ -386,7 +398,7 @@ impl App {
             _ => None,
         };
         match name {
-            Some((what, name)) => self.copy(what, &name, Some(name.clone())),
+            Some((what, name)) => self.copy(what, &name, Some(name.clone()), false),
             None => self.toast_info("Move to a test or a suite to copy its name".into()),
         }
     }
@@ -398,7 +410,7 @@ impl App {
             .map(|result| result.message.clone())
             .filter(|message| !message.trim().is_empty());
         match message {
-            Some(message) => self.copy("the result message", &message, None),
+            Some(message) => self.copy("the result message", &message, None, true),
             None => self.toast_info("No result message to copy".into()),
         }
     }
@@ -419,13 +431,40 @@ impl App {
         let commands = self.map_key(key);
         self.apply(commands, now)
     }
+    /// Pasted text (bracketed paste): it joins the text field in edit or the
+    /// picker's query, as one line; anywhere else it is ignored, so a paste
+    /// can never act as keys.
+    pub fn paste(&mut self, text: &str, now: Instant) -> Vec<Effect> {
+        let text = pasted_line(text);
+        let commands = match self.contexts()[0] {
+            Context::FilterInput => match self.input {
+                Some(field) => {
+                    let mut value = field_value(self.session.filter(), field).to_owned();
+                    value.push_str(&text);
+                    vec![Command::SetFilterField { field, value }]
+                }
+                None => vec![],
+            },
+            Context::Picker => {
+                self.picker_paste(&text);
+                vec![]
+            }
+            _ => vec![],
+        };
+        self.apply(commands, now)
+    }
     /// Apply commands to the session, react to front-end effects; returns engine effects and `Exit`.
     pub fn apply(&mut self, commands: Vec<Command>, now: Instant) -> Vec<Effect> {
         let mut out = vec![];
         for command in commands {
             let cancel = command == Command::CancelFilterEdit;
             let focus = self.focus();
+            let deleting = self.session.pending_delete().is_some();
             let effects = self.session.apply(command, now);
+            if !deleting && self.session.pending_delete().is_some() {
+                self.delete_opened = Some(self.clock.now());
+                self.dialog_scroll = 0;
+            }
             self.react(effects, now, &mut out);
             self.refocus(focus);
             // Esc in the filter popup also returns the workspace to where it was.
@@ -437,6 +476,7 @@ impl App {
             }
         }
         self.clamp_history();
+        self.open_deferred_prompt();
         out
     }
     /// Feed an engine event to the session, react to front-end effects; returns engine effects and `Exit`.
@@ -450,6 +490,7 @@ impl App {
         self.refocus(focus);
         self.clamp_history();
         self.follow();
+        self.open_deferred_prompt();
         out
     }
     /// `Session::restore` once at startup, reacting like `handle`, then the
@@ -524,10 +565,24 @@ impl App {
                     self.notify_finished();
                 }
                 Effect::ShowOutput => self.show_pane(Pane::Output),
+                // Not over a text field in edit: typing would go to the picker.
+                Effect::PromptEnvironment if self.editing_text() => self.prompt_deferred = true,
                 Effect::PromptEnvironment => self.open_picker(),
                 // Engine work and Exit belong to the loop.
                 effect => out.push(effect),
             }
+        }
+    }
+
+    /// A text field is in edit, or the filter popup (made of fields) is open.
+    fn editing_text(&self) -> bool {
+        self.input.is_some() || self.view == View::Filters
+    }
+    /// The first-run prompt deferred while a field was in edit, once it is not.
+    fn open_deferred_prompt(&mut self) {
+        if self.prompt_deferred && !self.editing_text() {
+            self.prompt_deferred = false;
+            self.open_picker();
         }
     }
 
@@ -593,6 +648,14 @@ impl App {
         if key.kind == KeyEventKind::Release {
             return vec![];
         }
+        // Keys typed ahead of the delete confirmation do not answer it.
+        if self.session.pending_delete().is_some()
+            && self.contexts()[0] == Context::DeleteConfirm
+            && (self.delete_opened)
+                .is_some_and(|at| self.clock.now().saturating_duration_since(at) < DELETE_PAUSE)
+        {
+            return vec![];
+        }
         // An error toast stays until the next key.
         if self.toast.as_ref().is_some_and(|toast| toast.error) {
             self.toast = None;
@@ -611,10 +674,7 @@ impl App {
             Context::Output => self.output(action),
             Context::HistoryList | Context::HistoryDetail => self.history_action(action),
             Context::Picker => self.picker_action(action, key),
-            Context::DeleteConfirm => match action {
-                Action::ConfirmDelete => vec![Command::ConfirmDelete],
-                _ => vec![Command::DismissDelete],
-            },
+            Context::DeleteConfirm => self.delete_confirm(action),
             Context::Review => self.review(action),
             Context::Cancel => match action {
                 Action::StopRun => vec![Command::ConfirmCancel],
@@ -886,6 +946,24 @@ impl App {
         vec![]
     }
 
+    /// The delete confirmation: `y` deletes (not while the terminal is too
+    /// small to show what), `n`/`Esc` keep, the list scrolls.
+    fn delete_confirm(&mut self, action: Action) -> Vec<Command> {
+        match action {
+            Action::ConfirmDelete if self.layout.tiny => {
+                self.toast_info("Enlarge the terminal to see what would be deleted".into());
+            }
+            Action::ConfirmDelete => return vec![Command::ConfirmDelete],
+            Action::KeepRuns => return vec![Command::DismissDelete],
+            Action::Down => self.dialog_scroll = self.dialog_scroll.saturating_add(1),
+            Action::Up => self.dialog_scroll = self.dialog_scroll.saturating_sub(1),
+            Action::PageDown => self.dialog_scroll = self.dialog_scroll.saturating_add(PAGE),
+            Action::PageUp => self.dialog_scroll = self.dialog_scroll.saturating_sub(PAGE),
+            _ => {}
+        }
+        vec![]
+    }
+
     fn filters(&mut self, action: Action) -> Vec<Command> {
         match action {
             Action::CancelFilters => {
@@ -1026,6 +1104,20 @@ pub fn display_path(root: &Path, home: Option<&Path>, path: &Path) -> String {
         return Path::new("~").join(relative).display().to_string();
     }
     path.display().to_string()
+}
+
+/// Pasted text as one line of a field: line breaks and tabs become spaces
+/// (a trailing line break is dropped), other control characters go.
+pub fn pasted_line(text: &str) -> String {
+    let text = text.replace("\r\n", "\n");
+    text.trim_end_matches(['\r', '\n'])
+        .chars()
+        .filter_map(|c| match c {
+            '\r' | '\n' | '\t' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect()
 }
 
 /// The text of one filter field.

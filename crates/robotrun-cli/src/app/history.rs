@@ -92,6 +92,24 @@ pub fn open_path(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Why `path` (an artifact of the run directory `dir`) is not opened, if not.
+fn openable(path: &Path, dir: &Path) -> Result<(), &'static str> {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        // A run cancelled early, or one whose files were removed.
+        return Err("the run has no such file");
+    };
+    if metadata.file_type().is_symlink() {
+        return Err("it is a symbolic link");
+    }
+    if !metadata.is_file() {
+        return Err("the run has no such file");
+    }
+    match (path.canonicalize(), dir.canonicalize()) {
+        (Ok(path), Ok(dir)) if path.starts_with(&dir) => Ok(()),
+        _ => Err("it is outside the run directory"),
+    }
+}
+
 impl App {
     /// The entry under the History cursor.
     pub fn history_cursor_entry(&self) -> Option<&HistoryEntry> {
@@ -175,13 +193,15 @@ impl App {
                 self.history.detail_scroll = 0;
             }
             (Detail, Action::OpenReport) => {
-                if let Some(path) = self.history_cursor_entry().map(HistoryEntry::report) {
-                    self.open_artifact(path);
+                if let Some(entry) = self.history_cursor_entry() {
+                    let (path, dir) = (entry.report(), entry.dir.clone());
+                    self.open_artifact(path, &dir);
                 }
             }
             (Detail, Action::OpenLog) => {
-                if let Some(path) = self.history_cursor_entry().map(HistoryEntry::log) {
-                    self.open_artifact(path);
+                if let Some(entry) = self.history_cursor_entry() {
+                    let (path, dir) = (entry.log(), entry.dir.clone());
+                    self.open_artifact(path, &dir);
                 }
             }
             _ => {}
@@ -208,12 +228,13 @@ impl App {
         }
     }
 
-    /// Open a run's report or log, or say why not.
-    fn open_artifact(&mut self, path: PathBuf) {
+    /// Open a run's report or log, or say why not. Only a regular file of
+    /// the run directory `dir` is handed to the opener: never a symbolic
+    /// link, nor a path that resolves outside the run.
+    fn open_artifact(&mut self, path: PathBuf, dir: &Path) {
         let shown = self.display_path(&path);
-        if !path.is_file() {
-            // A run cancelled early, or one whose files were removed.
-            self.toast_error(format!("Cannot open {shown}: the run has no such file"));
+        if let Err(why) = openable(&path, dir) {
+            self.toast_error(format!("Cannot open {shown}: {why}"));
             return;
         }
         match &mut self.opener {
@@ -369,6 +390,7 @@ mod tests {
             app.session.pending_delete(),
             Some(&["run-a".to_owned(), "run-b".to_owned()][..])
         );
+        crate::testing::after_pause(&mut app);
         let effects = press(&mut app, KeyCode::Char('y'));
         assert!(
             effects
@@ -454,6 +476,43 @@ mod tests {
             toast.text,
             "Cannot open results/run-b/log.html: the run has no such file"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn o_never_opens_a_symbolic_link_or_a_file_outside_the_run() {
+        let (directory, mut app) =
+            scanned(|root| vec![passed(root, "run-b", 10), failed(root, "run-a", 300)]);
+        let entry = app.session.history()[0].clone();
+        std::fs::create_dir_all(&entry.dir).unwrap();
+        // A report that points elsewhere (a planted link in a shared results dir).
+        let elsewhere = directory.path().join("elsewhere.html");
+        std::fs::write(&elsewhere, "<script/>").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, entry.report()).unwrap();
+        press(&mut app, KeyCode::Char('l'));
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.opener, Opener::Record(vec![]));
+        let toast = app.toast.clone().expect("a toast");
+        assert!(toast.error);
+        assert_eq!(
+            toast.text,
+            "Cannot open results/run-b/report.html: it is a symbolic link"
+        );
+        // A link to a directory is refused the same way; a real file opens.
+        std::os::unix::fs::symlink(directory.path(), entry.log()).unwrap();
+        press(&mut app, KeyCode::Char('O'));
+        assert_eq!(app.opener, Opener::Record(vec![]));
+        assert!(app.toast.as_ref().unwrap().text.ends_with("symbolic link"));
+        std::fs::remove_file(entry.report()).unwrap();
+        std::fs::write(entry.report(), "<html/>").unwrap();
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.opener, Opener::Record(vec![entry.report()]));
+        // The path must resolve inside the run directory.
+        assert_eq!(
+            openable(&elsewhere, &entry.dir),
+            Err("it is outside the run directory")
+        );
+        assert_eq!(openable(&entry.report(), &entry.dir), Ok(()));
     }
 
     #[test]
