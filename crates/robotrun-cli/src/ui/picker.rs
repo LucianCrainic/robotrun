@@ -376,11 +376,13 @@ pub fn render(frame: &mut Frame<'_>, app: &App, screen: Rect) {
         Span::styled(" cancel ", theme::muted()),
     ]);
 
-    // The explanation above the rows, if any.
+    // The explanation above the rows, if any. While discovery runs, an
+    // empty list is not yet "none found": a spinner says it is looking.
     let none_found = session.environments().is_empty();
+    let scanning = session.environments_scanning();
     let explain = if found.is_empty() {
         Some(format!("No environment matches '{}'", picker.query))
-    } else if none_found {
+    } else if none_found && !scanning {
         Some(NONE_FOUND.to_owned())
     } else {
         None
@@ -404,7 +406,20 @@ pub fn render(frame: &mut Frame<'_>, app: &App, screen: Rect) {
             .max(screen.width.min(10))
             .saturating_sub(4),
     );
-    let explain: Vec<String> = explain.map(|text| wrap(&text, room)).unwrap_or_default();
+    let mut explain: Vec<Line<'static>> = (explain.map(|text| wrap(&text, room)))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|text| Line::styled(text, theme::dim()))
+        .collect();
+    if scanning {
+        explain.insert(
+            0,
+            Line::from(vec![
+                Span::styled(spinner, theme::accent()),
+                Span::styled(" scanning…", theme::dim()),
+            ]),
+        );
+    }
 
     // Group headings, then rows: `Some(row)` for a row.
     let mut items: Vec<(Option<usize>, Line<'static>)> = vec![];
@@ -422,11 +437,12 @@ pub fn render(frame: &mut Frame<'_>, app: &App, screen: Rect) {
     }
     let blank = usize::from(!explain.is_empty() && !items.is_empty());
     let fixed = 1 + explain.len() + blank;
-    let explained = if none_found {
-        wrap(NONE_FOUND, room).len() + 1
-    } else {
-        0
-    };
+    let explained = usize::from(scanning)
+        + if none_found {
+            wrap(NONE_FOUND, room).len() + 1
+        } else {
+            0
+        };
     let height = (1 + explained + all.len() + headings).max(fixed + items.len()) + 2;
     let tall = usize::from(screen.height) * 7 / 10;
     let cap = tall.max(usize::from(screen.height.saturating_sub(2)).min(16));
@@ -468,11 +484,7 @@ pub fn render(frame: &mut Frame<'_>, app: &App, screen: Rect) {
         Span::styled(picker.query.clone(), theme::text()),
         Span::styled("▏", theme::accent()),
     ])];
-    lines.extend(
-        explain
-            .into_iter()
-            .map(|text| Line::styled(text, theme::dim())),
-    );
+    lines.extend(explain);
     if blank > 0 {
         lines.push(Line::raw(""));
     }
@@ -526,7 +538,10 @@ mod tests {
         environments::EnvSource,
         protocol::{Command, CoreEvent},
     };
-    use std::time::{Duration, UNIX_EPOCH};
+    use std::{
+        path::PathBuf,
+        time::{Duration, UNIX_EPOCH},
+    };
 
     /// The picker open over the small project with `with_environments()`.
     fn open() -> (tempfile::TempDir, App) {
@@ -751,6 +766,41 @@ mod tests {
         let text = screen(&mut app, 80, 24).join("\n");
         assert!(text.contains("No environment matches 'zzz'"), "{text}");
         assert!(text.contains(" 0 of 6 "));
+    }
+
+    #[test]
+    fn a_scan_under_way_spins_instead_of_saying_nothing_was_found() {
+        let (_directory, mut app) = small();
+        let root = app.session.project().root.clone();
+        let restore = robotrun_core::session::Restore {
+            discovery: Some(robotrun_core::environments::DiscoveryInput {
+                project: root,
+                home: PathBuf::from("/home/user"),
+                vars: Default::default(),
+                search_paths: vec![],
+                include: vec![],
+            }),
+            ..Default::default()
+        };
+        app.restore(restore, std::time::Instant::now());
+        app.clock.wall = Some(UNIX_EPOCH + Duration::from_millis(240));
+        press(&mut app, KeyCode::Char('e'));
+        assert!(app.animating(), "the spinner turns");
+        let buffer = draw(&mut app, 122, 35);
+        let text = rows(&buffer).join("\n");
+        let spinner = theme::spinner(Duration::from_millis(240));
+        assert!(text.contains(&format!("{spinner} scanning…")), "{text}");
+        assert!(!text.contains("No virtual environments"), "{text}");
+        assert!(
+            style_at(&buffer, "scanning…", 0)
+                .add_modifier
+                .contains(Modifier::DIM)
+        );
+        // The scan ends empty: now nothing was found.
+        event(&mut app, CoreEvent::EnvironmentsDiscovered(vec![]));
+        let text = screen(&mut app, 122, 35).join("\n");
+        assert!(!text.contains("scanning…"), "{text}");
+        assert!(text.contains("No virtual environments"), "{text}");
     }
 
     #[test]
