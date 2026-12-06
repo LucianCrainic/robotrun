@@ -46,6 +46,7 @@ The explorer on the left shows directories, suites and tests. The detail pane on
 | `f` · `/` | filter by tags, name, suite or directory · search names |
 | `\` · `z` · `<` `>` | cycle the layout (split, stacked, explorer, detail) · zoom the focused pane · resize |
 | `Tab` · `1` `2` `3` | switch between explorer and detail · show a tab |
+| `y` | copy the test's long name (`Suite.Test`) or, in History, the run directory, via OSC 52 |
 | `?` · `q` | every key, grouped by screen · quit (asks first while a run is active) |
 
 Every run opens a review that shows what will run and the exact command. Nothing starts until you press `Enter`. `c` stops a run in progress, after asking you to confirm.
@@ -100,7 +101,7 @@ Retention: when a run starts, the oldest runs are deleted so that at most `histo
 
 ## Configuration
 
-All settings live in one file shared by every project: `~/.config/robotrun/config.toml` (or `$XDG_CONFIG_HOME/robotrun/config.toml`). Command-line flags win over the file. `--config <file>` reads a different file, and `robotrun --print-config` shows the effective settings. RobotRun also keeps a small state file per project, under `~/.local/state/robotrun/`, for the remembered environment, collapsed tree nodes and layout. See [docs/configuration.md](docs/configuration.md) for every key.
+All settings live in one file shared by every project: `~/.config/robotrun/config.toml` (or `$XDG_CONFIG_HOME/robotrun/config.toml`). Command-line flags win over the file. `--config <file>` reads a different file, and `robotrun --print-config` shows the effective settings. RobotRun also keeps a small state file per project, under `~/.local/state/robotrun/`, for the remembered environment, collapsed tree nodes and layout. See [docs/configuration.md](docs/configuration.md) for every key, including `tui.mouse` (clicks and the wheel, off by default) and `tui.notify` (a bell or a desktop notification when a run finishes).
 
 ## Upgrading from 0.1 (breaking changes)
 

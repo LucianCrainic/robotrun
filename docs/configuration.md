@@ -159,7 +159,12 @@ Settings of the terminal interface. They are read only by `robotrun`.
 | `slow_test_secs` | number ≥ 0 | `1.0` | Durations at or above this many seconds use the normal text color; shorter ones are dim. |
 | `syntax_highlighting` | bool | `true` | Highlight `.robot` syntax in the Source tab. |
 | `follow_running` | bool | `true` | During a run, the explorer cursor follows the running test until you move it. |
-| `mouse` | bool | `false` | Reserved: accepted, but mouse support is not implemented yet and the value has no effect. |
+| `mouse` | bool | `false` | Clicks and the wheel. A click on a tree row moves the cursor there, on a History run moves History's cursor, on a tab title (`1 Source`, `2 Output`, `3 History`) shows that tab; the wheel scrolls the pane under the pointer. While a dialog is open, clicks do nothing. Off by default because capturing the mouse takes plain text selection away from the terminal: hold Shift (Option in iTerm2) to select text while it is on. |
+| `notify` | `"off"` \| `"bell"` \| `"osc"` | `"off"` | What happens when a run finishes. `bell` rings the terminal bell (`BEL`). `osc` sends a desktop notification as OSC 9 (`ESC ] 9 ; robotrun: FAILED · ✓8 ✗2 BEL`), which iTerm2, WezTerm and kitty, among others, show; terminals without it ignore the sequence. tmux does not pass OSC 9 on to the outer terminal; use `bell` there. |
+
+### Copying to the clipboard
+
+`y` copies the Robot long name of the test or suite under the cursor (`Project.Suite.Test`, ready for `--test` or `--suite`), or, with History focused, the directory of the run under History's cursor. In the Source tab, `Y` copies the result message of the test on screen. RobotRun writes OSC 52 (`ESC ] 52 ; c ; <base64> BEL`, at most 48 KiB of text), so this works over SSH, but the terminal must allow programs to set the clipboard: in iTerm2 enable *Applications in terminal may access clipboard*; inside tmux use `set -g set-clipboard on`. A terminal that refuses OSC 52 ignores it, and the toast still says `Copied`.
 
 ## `[gui]`
 
