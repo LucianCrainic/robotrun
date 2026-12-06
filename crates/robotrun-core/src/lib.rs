@@ -4,6 +4,7 @@ pub mod config;
 pub mod dirs;
 pub mod discovery;
 pub mod engine;
+pub mod environments;
 pub mod execution;
 pub mod filter;
 pub mod model;
