@@ -1,45 +1,104 @@
-//! The effective configuration: built-in defaults < configuration file < CLI flags.
-use crate::{dirs::Dirs, environments::EnvSource};
-use serde::Deserialize;
+//! The effective configuration: built-in defaults < the global configuration
+//! file < CLI flags (ADR 0002 D1, D2).
+//!
+//! Core reads `[robot]`, `[environments]` and `[history]`; `[tui]` and `[gui]`
+//! are kept raw for their front-ends, which deserialize them from the original
+//! text (`Config::file`) so their errors carry line numbers too.
+use crate::{
+    dirs::{Dirs, expand_tilde},
+    environments::EnvSource,
+    state::project_name,
+};
+use anyhow::{Context, Result, anyhow};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     str::FromStr,
 };
 
-/// The commented default `config.toml` (`robotrun --init-config`).
-///
-/// Skeleton: empty until Phase 1a writes it.
-pub const DEFAULT_FILE: &str = "";
+/// The commented default `config.toml` (`robotrun --init-config`): every key
+/// set to its built-in default.
+pub const DEFAULT_FILE: &str = r#"# robotrun configuration, shared by every project.
+#
+# Location: $XDG_CONFIG_HOME/robotrun/config.toml, else ~/.config/robotrun/config.toml.
+# `robotrun --config <file>` reads another file instead. Command-line flags win over
+# this file: single values replace, lists extend. `robotrun --print-config` shows the
+# effective result. Every key below is set to its built-in default.
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+[robot]
+# Robot Framework command; used only when no Python environment is selected.
+command = "robot"
+# Variables passed with --variable, e.g. ["ENV:local"].
+variables = []
+# Directories passed with --pythonpath; relative paths are inside the project.
+pythonpath = []
+# Extra Robot options, one argument per item, e.g. ["--loglevel", "DEBUG"].
+extra_args = []
+# Directory Robot runs in; empty = the project root, relative = inside the project.
+working_dir = ""
+
+[environments]
+# Look for the project's and the machine's Python environments.
+auto_detect = true
+# Extra environments, or directories of environments, to list; ~ expands.
+search_paths = []
+# Where to look, in display order; "configured" (search_paths) is implied when set.
+include = ["project", "active", "virtualenvwrapper", "pyenv", "poetry", "pipenv", "conda", "hatch"]
+# Environment name or path used when a project has no remembered choice; empty = none.
+default = ""
+
+[history]
+# Where runs are kept: relative = inside the project, absolute or ~/...; "{project}" = project name.
+dir = ".robotrun/results"
+# Runs kept when a run starts (pinned and merged runs do not count); 0 = keep every run.
+keep = 100
+
+[tui]
+# Glyphs: "unicode" works with any font, "nerd" needs a Nerd Font.
+icons = "unicode"
+# Focus and key color: default (terminal foreground), red, green, yellow, blue, magenta, cyan.
+accent = "default"
+# Layout when a project has none saved yet: split, stacked, explorer or detail.
+layout = "split"
+# Explorer width (split) or height (stacked), in percent of the screen: 25 to 75.
+split = 42
+# Show test and run durations.
+show_durations = true
+# Durations at or above this many seconds are drawn in the normal foreground.
+slow_test_secs = 1.0
+# Highlight .robot syntax in the Source tab.
+syntax_highlighting = true
+# The cursor follows the running test until you move it.
+follow_running = true
+# Mouse clicks and scrolling.
+mouse = false
+"#;
+
+/// The effective, resolved configuration.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Config {
+    /// `robot.command`, or `--robot`.
     pub robot: String,
+    /// `--python` (command line only): run `<python> -m robot`.
     pub python: Option<String>,
+    /// `robot.working_dir`, resolved; `Some` after `load`.
     pub working_dir: Option<PathBuf>,
+    /// `history.dir`, resolved.
     pub output_dir: PathBuf,
+    /// `robot.pythonpath`, resolved.
     pub python_paths: Vec<PathBuf>,
     pub variables: Vec<String>,
     pub extra_args: Vec<String>,
-    /// Glyph set for the explorer and status markers.
-    pub icons: IconStyle,
-    /// Color for focus, cursor and keys; `default` is the terminal foreground.
-    pub accent: Accent,
     /// `[environments]`.
-    #[serde(skip)]
     pub environments: EnvironmentsConfig,
     /// `history.keep`: runs kept when a run starts; 0 keeps every run.
-    #[serde(skip)]
     pub history_keep: usize,
     /// `--robot` or `--python` was given.
-    #[serde(skip)]
     pub executable_override: bool,
     /// Raw front-end sections (`[tui]`, `[gui]`), deserialized by their owners.
-    #[serde(skip)]
     pub frontends: BTreeMap<String, toml::Table>,
     /// The file that was loaded, so front-ends can report errors with line numbers.
-    #[serde(skip)]
     pub file: Option<ConfigFile>,
 }
 
@@ -48,6 +107,84 @@ pub struct Config {
 pub struct ConfigFile {
     pub path: PathBuf,
     pub text: String,
+}
+
+impl ConfigFile {
+    /// `error` (from deserializing `text`) as
+    /// `Invalid configuration <file>:<line>: <key>: <message>`. The line and the
+    /// key come from the error's span; each is left out when unknown.
+    pub fn error(&self, error: &toml::de::Error) -> anyhow::Error {
+        let mut location = self.path.display().to_string();
+        if let Some(span) = error.span() {
+            let start = span.start.min(self.text.len());
+            let line = self.text.as_bytes()[..start]
+                .iter()
+                .filter(|&&byte| byte == b'\n')
+                .count()
+                + 1;
+            location.push_str(&format!(":{line}"));
+            if let Some(key) = key_at(&self.text, start) {
+                location.push_str(&format!(": {key}"));
+            }
+        }
+        anyhow!("Invalid configuration {location}: {}", error.message())
+    }
+}
+
+/// The path of the innermost key or value containing `offset`, e.g.
+/// `[history].keep`, `[environments].include[2]` or `bogus`.
+fn key_at(text: &str, offset: usize) -> Option<String> {
+    use toml::de::{DeTable, DeValue};
+    enum Part {
+        Key(String),
+        Index(usize),
+    }
+    fn table(table: &DeTable<'_>, offset: usize, path: &mut Vec<Part>) -> bool {
+        for (key, value) in table.iter() {
+            path.push(Part::Key(key.get_ref().to_string()));
+            if key.span().contains(&offset) || item(value, offset, path) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+    fn item(value: &toml::Spanned<DeValue<'_>>, offset: usize, path: &mut Vec<Part>) -> bool {
+        let inner = match value.get_ref() {
+            DeValue::Table(entries) => table(entries, offset, path),
+            DeValue::Array(items) => items.iter().enumerate().any(|(index, value)| {
+                path.push(Part::Index(index));
+                let found = item(value, offset, path);
+                if !found {
+                    path.pop();
+                }
+                found
+            }),
+            _ => false,
+        };
+        inner || value.span().contains(&offset)
+    }
+    let root = DeTable::parse(text).ok()?;
+    let mut path = vec![];
+    if !table(root.get_ref(), offset, &mut path) {
+        return None;
+    }
+    let mut parts = path.iter();
+    let mut out = match parts.next()? {
+        Part::Key(key) if path.len() > 1 => format!("[{key}]"),
+        Part::Key(key) => key.clone(),
+        Part::Index(_) => return None,
+    };
+    for part in parts {
+        match part {
+            Part::Key(key) => {
+                out.push('.');
+                out.push_str(key);
+            }
+            Part::Index(index) => out.push_str(&format!("[{index}]")),
+        }
+    }
+    Some(out)
 }
 
 /// `[environments]`: where to look for Python environments.
@@ -80,8 +217,79 @@ impl Default for EnvironmentsConfig {
     }
 }
 
+// The file's sections (ADR 0002 §4); every key has a default.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields, expecting = "a table")]
+struct FileSections {
+    robot: RobotSection,
+    environments: EnvironmentsSection,
+    history: HistorySection,
+    tui: Option<toml::Table>,
+    gui: Option<toml::Table>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields, expecting = "a table")]
+struct RobotSection {
+    command: String,
+    variables: Vec<String>,
+    pythonpath: Vec<PathBuf>,
+    extra_args: Vec<String>,
+    /// Empty = the project root.
+    working_dir: PathBuf,
+}
+impl Default for RobotSection {
+    fn default() -> Self {
+        Self {
+            command: "robot".into(),
+            variables: vec![],
+            pythonpath: vec![],
+            extra_args: vec![],
+            working_dir: PathBuf::new(),
+        }
+    }
+}
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields, expecting = "a table")]
+struct EnvironmentsSection {
+    auto_detect: bool,
+    search_paths: Vec<PathBuf>,
+    include: Vec<EnvSource>,
+    default: String,
+}
+impl Default for EnvironmentsSection {
+    fn default() -> Self {
+        let EnvironmentsConfig {
+            auto_detect,
+            search_paths,
+            include,
+            default,
+        } = EnvironmentsConfig::default();
+        Self {
+            auto_detect,
+            search_paths,
+            include,
+            default,
+        }
+    }
+}
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields, expecting = "a table")]
+struct HistorySection {
+    dir: String,
+    keep: usize,
+}
+impl Default for HistorySection {
+    fn default() -> Self {
+        Self {
+            dir: DEFAULT_HISTORY_DIR.into(),
+            keep: 100,
+        }
+    }
+}
+const DEFAULT_HISTORY_DIR: &str = ".robotrun/results";
+
 /// `unicode` works in any modern terminal font; `nerd` needs a Nerd Font.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum IconStyle {
     #[default]
@@ -91,7 +299,7 @@ pub enum IconStyle {
 /// One of the terminal palette's own slots, so the accent follows the user's
 /// theme. `default` draws focus in the terminal's foreground color and
 /// leaves every hue to mean a test status.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Accent {
     #[default]
@@ -148,19 +356,19 @@ impl FromStr for Accent {
         variant(value, Self::VARIANTS, &Self::ALL, "accent")
     }
 }
-/// Front-end settings applied over `robotrun.toml`: scalars replace, lists extend.
+
+/// Front-end settings applied over the configuration file: scalars replace,
+/// lists extend.
 #[derive(Clone, Debug, Default)]
 pub struct ConfigOverrides {
-    /// Also clears a configured `python`.
     pub robot: Option<String>,
     pub python: Option<String>,
     pub working_dir: Option<PathBuf>,
+    /// Replaces `history.dir`.
     pub output_dir: Option<PathBuf>,
     pub python_paths: Vec<PathBuf>,
     pub variables: Vec<String>,
     pub extra_args: Vec<String>,
-    pub icons: Option<IconStyle>,
-    pub accent: Option<Accent>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -168,12 +376,10 @@ impl Default for Config {
             robot: "robot".into(),
             python: None,
             working_dir: None,
-            output_dir: PathBuf::from(".robotrun/results"),
+            output_dir: PathBuf::from(DEFAULT_HISTORY_DIR),
             python_paths: vec![],
             variables: vec![],
             extra_args: vec![],
-            icons: IconStyle::default(),
-            accent: Accent::default(),
             environments: EnvironmentsConfig::default(),
             history_keep: 100,
             executable_override: false,
@@ -189,103 +395,131 @@ impl Config {
         input: &Path,
         config_path: Option<&Path>,
         overrides: &ConfigOverrides,
-    ) -> anyhow::Result<Self> {
+    ) -> Result<Self> {
         Self::load_with(input, config_path, &Dirs::from_env(), overrides)
     }
 
-    /// `load` with explicit per-user directories (tests).
-    ///
-    /// Skeleton: still reads `<project>/robotrun.toml` and ignores `dirs` (Phase 1a).
+    /// `load` with explicit per-user directories. The file is `--config`, else
+    /// `dirs.config_file()`; a missing default file means built-in defaults, a
+    /// missing explicit one is an error. Relative paths are inside the project
+    /// (the opened directory, or the directory of an opened file).
     pub fn load_with(
         input: &Path,
         config_path: Option<&Path>,
         dirs: &Dirs,
         overrides: &ConfigOverrides,
-    ) -> anyhow::Result<Self> {
-        use anyhow::Context;
-        let _ = dirs;
-        let explicit = config_path;
+    ) -> Result<Self> {
         let input = input
             .canonicalize()
             .with_context(|| format!("Cannot open {}", input.display()))?;
         let project_dir = if input.is_dir() {
-            input.clone()
+            input
         } else {
-            input.parent().unwrap().to_path_buf()
+            input
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| input.clone())
         };
-        let config_path = explicit
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| project_dir.join("robotrun.toml"));
-        let mut config: Self = if config_path.exists() {
-            let text = std::fs::read_to_string(&config_path)
-                .with_context(|| format!("Cannot read {}", config_path.display()))?;
-            let mut config: Self = toml::from_str(&text)
-                .with_context(|| format!("Invalid configuration {}", config_path.display()))?;
-            config.file = Some(ConfigFile {
-                path: config_path.clone(),
-                text,
-            });
-            config
-        } else if explicit.is_some() {
-            anyhow::bail!("Configuration {} does not exist", config_path.display());
+        let path = Self::resolve_path(config_path, dirs);
+        let (sections, file) = if path.exists() {
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("Cannot read {}", path.display()))?;
+            let file = ConfigFile { path, text };
+            let sections: FileSections =
+                toml::from_str(&file.text).map_err(|error| file.error(&error))?;
+            (sections, Some(file))
+        } else if config_path.is_some() {
+            anyhow::bail!("Configuration {} does not exist", path.display());
         } else {
-            Self::default()
+            (FileSections::default(), None)
         };
-        config.executable_override = overrides.robot.is_some() || overrides.python.is_some();
-        if let Some(robot) = &overrides.robot {
-            config.robot = robot.clone();
-            config.python = None;
-        }
-        if let Some(python) = &overrides.python {
-            config.python = Some(python.clone());
-        }
-        if let Some(cwd) = &overrides.working_dir {
-            config.working_dir = Some(cwd.clone());
-        }
-        if let Some(icons) = overrides.icons {
-            config.icons = icons;
-        }
-        if let Some(accent) = overrides.accent {
-            config.accent = accent;
-        }
-        if let Some(output) = &overrides.output_dir {
-            config.output_dir = output.clone();
-        }
-        config.python_paths.extend(overrides.python_paths.clone());
-        config.variables.extend(overrides.variables.clone());
-        config.extra_args.extend(overrides.extra_args.clone());
-        let resolve = |path: PathBuf| {
+        Self::resolve(sections, file, &project_dir, dirs, overrides)
+    }
+
+    fn resolve(
+        sections: FileSections,
+        file: Option<ConfigFile>,
+        project_dir: &Path,
+        dirs: &Dirs,
+        overrides: &ConfigOverrides,
+    ) -> Result<Self> {
+        let FileSections {
+            robot,
+            environments,
+            history,
+            tui,
+            gui,
+        } = sections;
+        let anchor = |path: &Path| {
+            let path = expand_tilde(path, &dirs.home);
             if path.is_absolute() {
                 path
             } else {
                 project_dir.join(path)
             }
         };
-        config.working_dir = Some(
-            resolve(config.working_dir.unwrap_or(project_dir.clone()))
-                .canonicalize()
-                .context("Invalid working directory")?,
-        );
-        if !config.working_dir.as_ref().unwrap().is_dir() {
+        let working_dir = (overrides.working_dir.clone()).unwrap_or(robot.working_dir);
+        let working_dir = if working_dir.as_os_str().is_empty() {
+            project_dir.to_path_buf()
+        } else {
+            anchor(&working_dir)
+        }
+        .canonicalize()
+        .context("Invalid working directory")?;
+        if !working_dir.is_dir() {
             anyhow::bail!("Working directory must be a directory");
         }
-        config.output_dir = resolve(config.output_dir);
-        config.python_paths = config.python_paths.into_iter().map(resolve).collect();
+        let history_dir = match &overrides.output_dir {
+            Some(dir) => dir.clone(),
+            None => PathBuf::from(history.dir),
+        };
+        let history_dir = match history_dir.to_str() {
+            Some(dir) if dir.contains("{project}") => {
+                PathBuf::from(dir.replace("{project}", &project_name(project_dir)))
+            }
+            _ => history_dir,
+        };
+        let python_paths = (robot.pythonpath.iter())
+            .chain(&overrides.python_paths)
+            .map(|path| anchor(path))
+            .collect();
+        let executable_override = overrides.robot.is_some() || overrides.python.is_some();
+        let mut command = overrides.robot.clone().unwrap_or(robot.command);
+        let mut python = overrides.python.clone();
         // Explicit executable paths are anchored to the project, bare commands use PATH.
-        for executable in std::iter::once(&mut config.robot).chain(config.python.iter_mut()) {
-            if std::path::Path::new(executable.as_str())
-                .components()
-                .count()
-                > 1
-                && !std::path::Path::new(executable.as_str()).is_absolute()
-            {
-                *executable = project_dir
-                    .join(&*executable)
-                    .to_string_lossy()
-                    .into_owned();
+        for executable in std::iter::once(&mut command).chain(python.iter_mut()) {
+            let path = Path::new(executable.as_str());
+            if path.components().count() > 1 && !path.is_absolute() {
+                *executable = project_dir.join(path).to_string_lossy().into_owned();
             }
         }
-        Ok(config)
+        let frontends = [("tui", tui), ("gui", gui)]
+            .into_iter()
+            .filter_map(|(name, table)| Some((name.to_owned(), table?)))
+            .collect();
+        let mut variables = robot.variables;
+        variables.extend(overrides.variables.iter().cloned());
+        let mut extra_args = robot.extra_args;
+        extra_args.extend(overrides.extra_args.iter().cloned());
+        Ok(Self {
+            robot: command,
+            python,
+            working_dir: Some(working_dir),
+            output_dir: anchor(&history_dir),
+            python_paths,
+            variables,
+            extra_args,
+            environments: EnvironmentsConfig {
+                auto_detect: environments.auto_detect,
+                search_paths: environments.search_paths,
+                include: environments.include,
+                default: environments.default,
+            },
+            history_keep: history.keep,
+            executable_override,
+            frontends,
+            file,
+        })
     }
 
     /// The configuration file to read: `config_path` (`--config`), else
@@ -297,10 +531,70 @@ impl Config {
     }
 
     /// TOML of the effective core sections and the raw front-end sections
-    /// (`robotrun --print-config`).
-    ///
-    /// Skeleton: empty (Phase 1a).
+    /// (`robotrun --print-config`). Loading the output as the configuration
+    /// file of the same project gives the same settings. `--python` is not a
+    /// file setting; it is shown as a comment.
     pub fn print_effective(&self) -> String {
-        String::new()
+        // Field order is the order of `DEFAULT_FILE`.
+        #[derive(Serialize)]
+        struct Effective<'a> {
+            robot: Robot<'a>,
+            environments: Environments<'a>,
+            history: History,
+        }
+        #[derive(Serialize)]
+        struct Robot<'a> {
+            command: &'a str,
+            variables: &'a [String],
+            pythonpath: Vec<String>,
+            extra_args: &'a [String],
+            working_dir: String,
+        }
+        #[derive(Serialize)]
+        struct Environments<'a> {
+            auto_detect: bool,
+            search_paths: Vec<String>,
+            include: &'a [EnvSource],
+            default: &'a str,
+        }
+        #[derive(Serialize)]
+        struct History {
+            dir: String,
+            keep: usize,
+        }
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let texts = |paths: &[PathBuf]| paths.iter().map(|path| text(path)).collect();
+        let effective = Effective {
+            robot: Robot {
+                command: &self.robot,
+                variables: &self.variables,
+                pythonpath: texts(&self.python_paths),
+                extra_args: &self.extra_args,
+                working_dir: self.working_dir.as_deref().map(text).unwrap_or_default(),
+            },
+            environments: Environments {
+                auto_detect: self.environments.auto_detect,
+                search_paths: texts(&self.environments.search_paths),
+                include: &self.environments.include,
+                default: &self.environments.default,
+            },
+            history: History {
+                dir: text(&self.output_dir),
+                keep: self.history_keep,
+            },
+        };
+        let mut out = String::new();
+        if let Some(python) = &self.python {
+            out.push_str(&format!(
+                "# --python {python:?} runs `-m robot` with this interpreter (command line only)\n"
+            ));
+        }
+        out.push_str(&toml::to_string(&effective).unwrap_or_default());
+        for (name, section) in &self.frontends {
+            let section = toml::Table::from_iter([(name.clone(), section.clone().into())]);
+            out.push('\n');
+            out.push_str(&toml::to_string(&section).unwrap_or_default());
+        }
+        out
     }
 }

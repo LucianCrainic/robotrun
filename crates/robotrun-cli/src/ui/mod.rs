@@ -10,6 +10,7 @@ mod render_tests;
 mod theme;
 
 use crate::app::{App, FLASH, Pane, View, field_value, plural};
+use crate::config::TuiConfig;
 use anyhow::{Context, Result};
 use crossterm::event::{Event, EventStream};
 use futures_util::StreamExt;
@@ -22,12 +23,14 @@ use ratatui::{
 };
 use robotrun_core::{
     config::Config,
+    dirs::Dirs,
     engine::Engine,
     execution::Scope,
     filter::Filter,
     model::Project,
     protocol::{CoreEvent, Effect, FilterField},
     session::{Review, Session},
+    startup,
 };
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::Receiver;
@@ -40,25 +43,31 @@ impl Drop for TerminalGuard {
 }
 
 pub async fn run(project: Project, config: Config, respect_gitignore: bool) -> Result<()> {
-    run_with_filter(project, config, respect_gitignore, Filter::default()).await
+    let tui = TuiConfig::from_config(&config)?;
+    run_with_filter(project, config, tui, respect_gitignore, Filter::default()).await
 }
 
 pub async fn run_with_filter(
     project: Project,
     config: Config,
+    tui: TuiConfig,
     respect_gitignore: bool,
     filter: Filter,
 ) -> Result<()> {
-    theme::set_accent(config.accent);
+    // Reading the project state is the last fallible step before the terminal.
+    let restore = startup::restore(&project, &config, &Dirs::from_env());
+    theme::set_accent(tui.accent);
     let mut terminal = ratatui::try_init().context("initializing the terminal")?;
     let _guard = TerminalGuard;
-    let mut app = App::new(Session::with_filter(
-        project,
-        config,
-        respect_gitignore,
-        filter,
-    ));
+    let session = Session::with_filter(project, config, respect_gitignore, filter);
+    let mut app = App::with_config(session, tui);
     let (engine, mut events) = Engine::spawn();
+    // Before the first frame, routed like every other effect.
+    for effect in app.restore(restore, Instant::now()) {
+        if effect.is_engine() {
+            engine.execute(effect);
+        }
+    }
     let result = event_loop(&mut terminal, &mut app, &engine, &mut events).await;
     // Reap the process before the Tokio runtime and terminal ownership are released.
     engine.shutdown().await;
@@ -192,7 +201,7 @@ fn split_line(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: u16) -
 
 fn header(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let session = &app.session;
-    let icons = theme::icons(session.config().icons);
+    let icons = theme::icons(app.tui.icons);
     let project = session
         .project()
         .root
@@ -283,7 +292,7 @@ fn scope_label(scope: Scope) -> &'static str {
 /// Selection, run scope and active filters: what `r` would run right now.
 fn status_line(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let session = &app.session;
-    let icons = theme::icons(session.config().icons);
+    let icons = theme::icons(app.tui.icons);
     if let Some(error) = session.filter_error() {
         frame.render_widget(
             Paragraph::new(Line::styled(
