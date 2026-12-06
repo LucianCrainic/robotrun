@@ -146,7 +146,9 @@ async fn filter_select_review_run_and_rerun_failures_through_the_keymap() {
     assert_eq!(h.app.session.selected().len(), matching);
     h.press(KeyCode::Char('r'));
     let review = h.app.session.review().expect("an open review");
-    let command = h.app.display_text(&review.plan.as_ref().unwrap().command_display());
+    let command = h
+        .app
+        .display_text(&review.plan.as_ref().unwrap().command_display());
     // The dialog scrolls; read it one line at a time from the top.
     let mut dialog = String::new();
     for _ in 0..80 {

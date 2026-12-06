@@ -181,7 +181,13 @@ fn list_rows(frame: &mut Frame<'_>, app: &App, area: Rect, focused: bool) {
                 if let Some(environment) = &meta.environment {
                     about.push_str(&format!(" · {}", environment.name));
                 }
-                spans.push(Span::styled(format!("   {about}"), theme::muted()));
+                // Room for the scope after the columns, and for the pin.
+                let used: usize = spans.iter().map(Span::width).sum();
+                let room = width.saturating_sub(used + 3 + if entry.pinned() { 3 } else { 1 });
+                if room >= 4 {
+                    let about = chrome::truncate(&about, room);
+                    spans.push(Span::styled(format!("   {about}"), theme::muted()));
+                }
             }
         }
         let mut line = Line::from(spans);
@@ -278,15 +284,19 @@ fn detail_rows(frame: &mut Frame<'_>, app: &mut App, area: Rect, focused: bool) 
                     ));
                 }
                 let color = theme::status_color(test.status);
+                let time = test
+                    .elapsed
+                    .map(|elapsed| format!("{:.2}s", elapsed.as_secs_f64()));
+                // The name gives way to the duration column.
+                let room = width.saturating_sub(4 + time.as_ref().map_or(0, |time| time.len() + 2));
                 let mut spans = vec![
                     Span::styled(
                         format!("  {} ", icons.status(test.status)),
                         theme::bold(color),
                     ),
-                    Span::styled(test.name.clone(), theme::fg(color)),
+                    Span::styled(chrome::truncate(&test.name, room), theme::fg(color)),
                 ];
-                if let Some(elapsed) = test.elapsed {
-                    let time = format!("{:.2}s", elapsed.as_secs_f64());
+                if let Some(time) = time {
                     let used: usize = spans.iter().map(Span::width).sum();
                     let gap = width.saturating_sub(used + time.len()).max(2);
                     spans.push(Span::raw(" ".repeat(gap)));
@@ -358,6 +368,25 @@ fn detail_rows(frame: &mut Frame<'_>, app: &mut App, area: Rect, focused: bool) 
     );
 }
 
+/// The height of a modal at most `width` wide holding `lines` once wrapped
+/// inside its borders, its 2-column side padding and its top padding row.
+fn modal_height(lines: &[Line<'_>], width: u16, screen: Rect) -> u16 {
+    let inner = usize::from(width.min(screen.width.saturating_sub(2)))
+        .saturating_sub(6)
+        .max(1);
+    let rows: usize = (lines.iter())
+        .map(|line| {
+            let text: String = line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect();
+            super::source::wrap(&text, inner).len().max(1)
+        })
+        .sum();
+    u16::try_from(rows + 3).unwrap_or(u16::MAX)
+}
+
 /// The review of a merge plan: which runs rebot merges, in which order.
 pub fn merge_review(frame: &mut Frame<'_>, app: &App, screen: Rect) {
     let Some(review) = app.session.review() else {
@@ -380,13 +409,17 @@ pub fn merge_review(frame: &mut Frame<'_>, app: &App, screen: Rect) {
             Span::styled(id.clone(), theme::text()),
         ];
         if let Some(entry) = app.session.history_entry(id) {
-            if let Some(counts) = entry_counts(entry) {
-                spans.push(Span::raw("   "));
-                spans.extend(chrome::counts(app, counts, false));
-            }
+            // Counts in a column, so the ages line up.
+            let counts = entry_counts(entry)
+                .map(|counts| chrome::counts(app, counts, false))
+                .unwrap_or_default();
+            let width: usize = counts.iter().map(Span::width).sum();
+            spans.push(Span::raw("   "));
+            spans.extend(counts);
+            spans.push(Span::raw(" ".repeat(12usize.saturating_sub(width))));
             if let Some(at) = chrome::started(entry) {
                 spans.push(Span::styled(
-                    format!("   {}", chrome::ago(at, now)),
+                    format!(" {:>8}", chrome::ago(at, now)),
                     theme::muted(),
                 ));
             }
@@ -411,7 +444,7 @@ pub fn merge_review(frame: &mut Frame<'_>, app: &App, screen: Rect) {
         ]
         .concat(),
     ));
-    let height = lines.len() as u16 + 3;
+    let height = modal_height(&lines, 84, screen);
     let block = chrome::modal_block(format!(
         "Merge {} run{} with rebot",
         sources.len(),
@@ -477,7 +510,7 @@ pub fn delete_confirm(frame: &mut Frame<'_>, app: &App, ids: &[String], screen: 
         ]
         .concat(),
     ));
-    let height = lines.len() as u16 + 3;
+    let height = modal_height(&lines, 76, screen);
     let block = chrome::modal_block(format!("Delete {} run{}?", ids.len(), plural(ids.len())))
         .padding(ratatui::widgets::Padding::new(2, 2, 1, 0));
     let inner = chrome::modal(frame, screen, 76, height, block);

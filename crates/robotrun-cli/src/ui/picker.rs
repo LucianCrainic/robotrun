@@ -35,6 +35,16 @@ fn source_label(source: EnvSource) -> &'static str {
     }
 }
 
+/// Width of the name column.
+const NAME: usize = 16;
+
+fn heading(row: &PickerRow) -> &'static str {
+    match row {
+        PickerRow::Environment(environment) => source_label(environment.source),
+        PickerRow::RobotCommand => "PATH",
+    }
+}
+
 pub fn render(frame: &mut Frame<'_>, app: &App, screen: Rect) {
     let Some(picker) = &app.picker else {
         return;
@@ -56,7 +66,11 @@ pub fn render(frame: &mut Frame<'_>, app: &App, screen: Rect) {
     ]);
     let border = theme::fg(theme::accent_color());
     let block = chrome::modal_block("Environment").title_bottom(chrome::lead(keys, border));
-    let wanted = (found.len() as u16 * 2 + 4).clamp(8, 24);
+    // One row per environment and per group heading, the query and borders.
+    let mut headings: Vec<&str> = found.iter().map(heading).collect();
+    headings.dedup();
+    let wanted = u16::try_from(found.len() + headings.len() + 3).unwrap_or(u16::MAX);
+    let wanted = wanted.clamp(6, 24);
     let inner = chrome::modal(frame, screen, 76, wanted, block);
     if inner.is_empty() {
         return;
@@ -91,10 +105,7 @@ pub fn render(frame: &mut Frame<'_>, app: &App, screen: Rect) {
     let mut items: Vec<(Option<usize>, Line<'static>)> = vec![];
     let mut group = None;
     for (at, row) in found.iter().enumerate() {
-        let heading = match row {
-            PickerRow::Environment(environment) => source_label(environment.source),
-            PickerRow::RobotCommand => "PATH",
-        };
+        let heading = heading(row);
         if group != Some(heading) {
             group = Some(heading);
             items.push((None, Line::styled(heading, theme::muted())));
@@ -122,9 +133,13 @@ pub fn render(frame: &mut Frame<'_>, app: &App, screen: Rect) {
                 (command_active, robot.clone(), robot, Span::raw(""))
             }
         };
+        // The name and path give way to the probe column.
+        let name = chrome::truncate(&name, NAME);
+        let room = width.saturating_sub(NAME + 4 + probe.width());
+        let path = chrome::truncate(&path, room);
         let mut spans = vec![
             Span::styled(if current { icons.viewed } else { " " }, theme::accent()),
-            Span::styled(format!(" {name:<14}"), theme::bold(theme::FG)),
+            Span::styled(format!(" {name:<NAME$}"), theme::bold(theme::FG)),
             Span::styled(format!(" {path}"), theme::muted()),
         ];
         let used: usize = spans.iter().map(Span::width).sum();

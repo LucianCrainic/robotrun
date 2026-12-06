@@ -282,6 +282,12 @@ impl App {
             }
             notice => notice_text(notice),
         };
+        // The explorer's border counts the selection and the header shows a
+        // starting run: those notices are not repeated in a toast.
+        if matches!(notice, Notice::SelectionChanged { .. } | Notice::Launching) {
+            self.notice = text;
+            return;
+        }
         self.toast(text, is_error(notice));
     }
 
@@ -381,6 +387,10 @@ impl App {
                     self.flashes.insert(id, (status, now));
                 }
                 Effect::RunStarted => {
+                    // What the review said is done; an error stays to be read.
+                    if self.toast.as_ref().is_some_and(|toast| !toast.error) {
+                        self.toast = None;
+                    }
                     self.flashes.clear();
                     self.finished_at = None;
                     self.log_scroll = 0;

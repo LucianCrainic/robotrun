@@ -581,6 +581,7 @@ pub fn footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         ]
     };
     let reserve = help.map_or(0, |binding| width(&chip(binding)));
+    const GAP: usize = 2;
     // The two most important keys come before the toast; the toast keeps
     // at most half the row; the other keys take what is left.
     let first: usize = keys
@@ -589,7 +590,7 @@ pub fn footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .map(|binding| width(&chip(binding)))
         .sum();
     let toast = app.toast.as_ref().map(|toast| {
-        let budget = (room / 2).min(room.saturating_sub(used + first + reserve + 1));
+        let budget = (room / 2).min(room.saturating_sub(used + first + reserve + GAP));
         let text = truncate(&toast.text, budget.saturating_sub(1));
         let style = if toast.error {
             theme::bold(theme::FAIL)
@@ -609,7 +610,9 @@ pub fn footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
             toast.width()
         }
     });
-    let budget = room.saturating_sub(toast_width + usize::from(toast_width > 0) + reserve);
+    // At least `GAP` columns separate the keys from the toast.
+    let gap = if toast_width > 0 { GAP } else { 0 };
+    let budget = room.saturating_sub(toast_width + gap + reserve);
     for binding in keys {
         let pieces = chip(binding);
         if used + width(&pieces) > budget {
@@ -619,14 +622,14 @@ pub fn footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         spans.extend(pieces);
     }
     if let Some(binding) = help
-        && used + reserve + toast_width <= room
+        && used + reserve + toast_width + gap <= room
     {
         spans.extend(chip(binding));
         used += reserve;
     }
     if let Some(toast) = toast
         && toast_width > 0
-        && used + toast_width < room
+        && used + toast_width + GAP <= room
     {
         spans.push(Span::raw(" ".repeat(room - used - toast_width)));
         spans.push(toast);
