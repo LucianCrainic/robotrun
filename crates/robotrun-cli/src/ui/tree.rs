@@ -12,6 +12,11 @@
 //!   label · right-aligned badge (group `done/total` or size, test duration).
 //! - `chrome::scrollbar(frame, area, …)` draws on the frame's right border.
 //! - Empty state through `chrome::empty`.
+//!
+//! Group rows summarise every test below them (worst status, `done/total`,
+//! selection). Those sums come from [`Aggregates`]: one pass over the nodes,
+//! cached between frames until the statuses, the plan, the selection or the
+//! project change, so a root over 10 000 tests costs the same as a leaf.
 use super::{chrome, theme, theme::Icons};
 use crate::app::App;
 use ratatui::{
@@ -22,11 +27,14 @@ use ratatui::{
     widgets::Paragraph,
 };
 use robotrun_core::{
+    config::IconStyle,
     execution::results::Status,
+    history::Loaded,
     model::normalize,
+    session::{RunPhase, Session, Verdict},
     tree::{Node, NodeKind},
 };
-use std::ops::Range;
+use std::{cell::RefCell, ops::Range, sync::Arc, time::Duration, time::Instant};
 
 pub fn render(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let focused = !app.detail_focus;
@@ -54,40 +62,190 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let app = &*app;
     let session = &app.session;
     let tree = session.tree();
-    let context = RowContext {
-        icons: theme::icons(app.tui.icons),
-        statuses: statuses(app),
-        running: session.running_test(),
-        spinner: theme::spinner(session.elapsed(app.clock.now())),
-        search: normalize(&session.filter().search),
-        durations: app.tui.show_durations,
-    };
     let width = usize::from(area.width);
-    let mut lines = Vec::with_capacity(height);
-    for row in app.tree_offset..(app.tree_offset + height).min(rows) {
-        let node = &tree.nodes()[tree.visible()[row]];
-        let built = tree_row(app, node, tree.rails()[row], &context);
-        let flash = (node.kind == NodeKind::Test)
-            .then(|| app.flash(&session.project().tests[node.tests[0]].id))
-            .flatten();
-        let cursor = (row == app.cursor).then_some(focused);
-        lines.push(theme::row(
-            fit_row(built, width),
-            width,
-            cursor,
-            theme::flash_band(flash),
-        ));
-    }
+    let lines = AGGREGATES.with_borrow_mut(|cache| {
+        let context = RowContext::new(app, Aggregates::current(cache, session));
+        let mut lines = Vec::with_capacity(height);
+        for row in app.tree_offset..(app.tree_offset + height).min(rows) {
+            let index = tree.visible()[row];
+            let node = &tree.nodes()[index];
+            let built = tree_row(app, index, node, tree.rails()[row], &context);
+            let flash = (node.kind == NodeKind::Test)
+                .then(|| app.flash(&session.project().tests[node.tests[0]].id))
+                .flatten();
+            let cursor = (row == app.cursor).then_some(focused);
+            lines.push(theme::row(
+                fit_row(built, width),
+                width,
+                cursor,
+                theme::flash_band(flash),
+            ));
+        }
+        lines
+    });
     frame.render_widget(Paragraph::new(lines), area);
     chrome::scrollbar(frame, area, app.tree_offset, height, rows, focused);
 }
 
-/// Status of every test for this frame: one lookup per test, not per row.
-fn statuses(app: &App) -> Vec<Option<Status>> {
-    let session = &app.session;
-    (0..session.project().tests.len())
-        .map(|i| session.status_of(i))
-        .collect()
+thread_local! {
+    /// The explorer's view state: the aggregates of the last frame drawn on
+    /// this thread, reused while their [`Stamp`] still matches. The TUI draws
+    /// from one thread, and `App` has no room for render caches; unit tests
+    /// each run on their own thread.
+    static AGGREGATES: RefCell<Option<Aggregates>> = const { RefCell::new(None) };
+}
+
+/// What a row knows about the tests at or below it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Aggregate {
+    /// The worst status: fail, then skip, then pass.
+    worst: Option<Status>,
+    /// Tests with a status in the viewed run.
+    done: u32,
+    /// Tests the active run plans that have no status yet.
+    queued: u32,
+    selected: u32,
+    /// One past the node's last descendant in `TestTree::nodes`.
+    end: u32,
+}
+impl Aggregate {
+    fn absorb(&mut self, child: Self) {
+        if rank(child.worst) > rank(self.worst) {
+            self.worst = child.worst;
+        }
+        self.done += child.done;
+        self.queued += child.queued;
+        self.selected += child.selected;
+    }
+}
+fn rank(status: Option<Status>) -> u8 {
+    match status {
+        None => 0,
+        Some(Status::Pass) => 1,
+        Some(Status::Skip) => 2,
+        Some(Status::Fail) => 3,
+    }
+}
+
+/// Every node's [`Aggregate`] for one state of the session.
+struct Aggregates {
+    stamp: Stamp,
+    nodes: Vec<Aggregate>,
+    /// Per project test: its node, `u32::MAX` when it has none.
+    node_of: Vec<u32>,
+}
+
+/// Everything the aggregates depend on, cheap to read every frame. Vectors
+/// and results are compared by address (a replacement is allocated while the
+/// old one is still alive, so it gets a new one) and length; the selection by
+/// size, since every selection command changes it or changes nothing, and the
+/// event loop draws after each one.
+#[derive(Debug, PartialEq)]
+struct Stamp {
+    nodes: (usize, usize),
+    tests: (usize, usize),
+    /// The viewed history entry and the address of its loaded results.
+    viewed: Option<(String, usize)>,
+    reset: bool,
+    active: bool,
+    phase: RunPhase,
+    started: Option<Instant>,
+    results: (usize, usize),
+    live: usize,
+    planned: usize,
+    selected: usize,
+}
+impl Stamp {
+    fn of(session: &Session) -> Self {
+        let run = session.run();
+        let nodes = session.tree().nodes();
+        let tests = &session.project().tests;
+        Self {
+            nodes: (nodes.as_ptr() as usize, nodes.len()),
+            tests: (tests.as_ptr() as usize, tests.len()),
+            viewed: session.viewed().map(|entry| {
+                let results = match &entry.results {
+                    Loaded::Ready(results) => Arc::as_ptr(results) as usize,
+                    _ => 0,
+                };
+                (entry.id.clone(), results)
+            }),
+            reset: session.results_reset(),
+            active: session.viewing_active(),
+            phase: run.phase,
+            started: run.started,
+            results: (run.results.as_ptr() as usize, run.results.len()),
+            live: run.live.len(),
+            planned: run.planned.len(),
+            selected: session.selected().len(),
+        }
+    }
+}
+
+impl Aggregates {
+    /// The cached aggregates, rebuilt first when the session moved on.
+    fn current<'c>(cache: &'c mut Option<Self>, session: &Session) -> &'c Self {
+        let stamp = Stamp::of(session);
+        if cache.as_ref().is_some_and(|cached| cached.stamp != stamp) {
+            *cache = None;
+        }
+        cache.get_or_insert_with(|| Self::build(session, stamp))
+    }
+
+    /// One pass over the nodes, which are in pre-order: each test's own
+    /// aggregate is folded into its parent, and a group into its parent when
+    /// a row at its depth or above closes it.
+    fn build(session: &Session, stamp: Stamp) -> Self {
+        let nodes = session.tree().nodes();
+        let tests = &session.project().tests;
+        let planned = &session.run().planned;
+        let selection = session.selected();
+        let mut aggregates = vec![Aggregate::default(); nodes.len()];
+        let mut node_of = vec![u32::MAX; tests.len()];
+        let close =
+            |aggregates: &mut [Aggregate], group: usize, end: usize, parent: Option<usize>| {
+                aggregates[group].end = end as u32;
+                if let Some(parent) = parent {
+                    let child = aggregates[group];
+                    aggregates[parent].absorb(child);
+                }
+            };
+        let mut open: Vec<usize> = vec![];
+        for (index, node) in nodes.iter().enumerate() {
+            while let Some(&group) = open.last()
+                && nodes[group].depth >= node.depth
+            {
+                open.pop();
+                close(&mut aggregates, group, index, open.last().copied());
+            }
+            if node.kind != NodeKind::Test {
+                open.push(index);
+                continue;
+            }
+            let Some(&test) = node.tests.first() else {
+                continue;
+            };
+            let id = &tests[test].id;
+            let status = session.status_of(test);
+            aggregates[index] = Aggregate {
+                worst: status,
+                done: u32::from(status.is_some()),
+                queued: u32::from(stamp.active && status.is_none() && planned.contains(id)),
+                selected: u32::from(!selection.is_empty() && selection.contains(id)),
+                end: index as u32 + 1,
+            };
+            node_of[test] = index as u32;
+            close(&mut aggregates, index, index + 1, open.last().copied());
+        }
+        while let Some(group) = open.pop() {
+            close(&mut aggregates, group, nodes.len(), open.last().copied());
+        }
+        Self {
+            stamp,
+            nodes: aggregates,
+            node_of,
+        }
+    }
 }
 
 /// One explorer row: `left` never elides, `label` elides from its end, and
@@ -98,33 +256,84 @@ struct Row<'a> {
     badge: Vec<Span<'a>>,
 }
 
+/// The status glyph's index in `Row::left`.
+const STATUS_COLUMN: usize = 3;
+
 /// Everything a row needs that is the same for every row in the frame.
-struct RowContext {
+struct RowContext<'a> {
     icons: &'static Icons,
-    statuses: Vec<Option<Status>>,
+    /// The selection mark of a partly selected group.
+    partial: &'static str,
+    aggregates: &'a Aggregates,
+    /// The running test's node.
     running: Option<usize>,
     spinner: &'static str,
     /// The name filter, normalized, for highlighting matches.
     search: String,
     durations: bool,
+    slow: f64,
+    /// The active run is shown: tests without a status are queued or left out.
+    active: bool,
+    /// A run is shown: tests without a status in it were not part of it.
+    viewing: bool,
+    /// `r` runs the selection, so what is not selected recedes.
+    scoped: bool,
+}
+impl<'a> RowContext<'a> {
+    fn new(app: &App, aggregates: &'a Aggregates) -> Self {
+        let session = &app.session;
+        let running = session
+            .running_test()
+            .and_then(|test| aggregates.node_of.get(test))
+            .filter(|&&node| node != u32::MAX)
+            .map(|&node| node as usize);
+        let viewing = match session.viewed() {
+            Some(entry) => matches!(entry.results, Loaded::Ready(_)),
+            None => session.viewed_verdict() != Verdict::Idle,
+        };
+        Self {
+            icons: theme::icons(app.tui.icons),
+            partial: partial_mark(app.tui.icons),
+            aggregates,
+            running,
+            spinner: theme::spinner(session.elapsed(app.clock.now())),
+            search: normalize(&session.filter().search),
+            durations: app.tui.show_durations,
+            slow: app.tui.slow_test_secs,
+            active: aggregates.stamp.active,
+            viewing,
+            scoped: session.selection_scoped(),
+        }
+    }
 }
 
-fn tree_row<'a>(app: &'a App, node: &'a Node, rails: u128, context: &RowContext) -> Row<'a> {
+/// A half-filled `●`: some of a group's tests are selected.
+fn partial_mark(style: IconStyle) -> &'static str {
+    match style {
+        IconStyle::Unicode => "◐",
+        IconStyle::Nerd => "\u{f042}",
+    }
+}
+
+fn tree_row<'a>(
+    app: &'a App,
+    index: usize,
+    node: &'a Node,
+    rails: u128,
+    context: &RowContext,
+) -> Row<'a> {
     let session = &app.session;
     let icons = context.icons;
-    let selected = session.selected_in(node);
-    let mark = if selected == 0 {
-        Span::raw(" ")
-    } else if selected == node.tests.len() {
-        Span::styled(icons.selected, theme::accent())
-    } else {
-        // Part of the group is selected.
-        Span::styled(icons.selected, theme::muted())
+    let aggregate = context.aggregates.nodes[index];
+    let total = node.tests.len();
+    let mark = match aggregate.selected as usize {
+        0 => Span::raw(" "),
+        selected if selected >= total => Span::styled(icons.selected, theme::accent()),
+        _ => Span::styled(context.partial, theme::muted()),
     };
     let running = context
         .running
-        .is_some_and(|test| node.tests.contains(&test));
-    let run = session.run();
+        .is_some_and(|test| test == index || (index < test && test < aggregate.end as usize));
     let mut left = vec![
         Span::raw(" "),
         mark,
@@ -134,7 +343,7 @@ fn tree_row<'a>(app: &'a App, node: &'a Node, rails: u128, context: &RowContext)
             Span::raw(" ")
         },
     ];
-    let (glyph, glyph_style) = status_glyph(node, context, running, app);
+    let (glyph, glyph_style) = status_glyph(&aggregate, running, context);
     left.push(Span::styled(glyph, glyph_style));
     left.push(Span::raw(" "));
     // Rails join each row to its parent; roots stand alone.
@@ -164,10 +373,9 @@ fn tree_row<'a>(app: &'a App, node: &'a Node, rails: u128, context: &RowContext)
     let (code_style, title_style, found) = match node.kind {
         NodeKind::Test => {
             let test = node.tests[0];
-            let status = context.statuses[test];
             // A result colors the whole test (code and name) the same way for
             // every status, so passes and skips read as clearly as failures.
-            let (code, title) = match status {
+            let (code, title) = match aggregate.worst {
                 _ if running => (theme::text(), theme::bold(theme::FG)),
                 Some(status) => {
                     let style = theme::fg(theme::status_color(status));
@@ -176,11 +384,13 @@ fn tree_row<'a>(app: &'a App, node: &'a Node, rails: u128, context: &RowContext)
                 None => (theme::muted(), theme::text()),
             };
             if context.durations
+                && aggregate.worst.is_some()
                 && let Some(elapsed) = session.test_result(test).and_then(|result| result.elapsed)
             {
+                let slow = elapsed.as_secs_f64() >= context.slow;
                 badge.push(Span::styled(
-                    format!("{:.2}s", elapsed.as_secs_f64()),
-                    theme::dim(),
+                    duration(elapsed),
+                    if slow { theme::text() } else { theme::dim() },
                 ));
             }
             (code, title, find_folded(label, &context.search))
@@ -205,8 +415,13 @@ fn tree_row<'a>(app: &'a App, node: &'a Node, rails: u128, context: &RowContext)
                 left.push(Span::styled(icon, theme::muted()));
                 left.push(Span::raw(" "));
             }
-            badge = group_badge(node, context, run.active());
-            (theme::bold(theme::FG), theme::bold(theme::FG), None)
+            badge = group_badge(&aggregate, total, context.active);
+            // A failed group reads red from afar; others keep the foreground.
+            let style = match aggregate.worst {
+                Some(Status::Fail) if !running => theme::bold(theme::FAIL),
+                _ => theme::bold(theme::FG),
+            };
+            (style, style, None)
         }
     };
     // The code column: the part repeated from the parent recedes.
@@ -235,15 +450,17 @@ fn tree_row<'a>(app: &'a App, node: &'a Node, rails: u128, context: &RowContext)
         title_style,
         found.as_ref(),
     );
-    // What a run leaves out recedes: tests outside the active plan, and
-    // while `r` runs the selection, what is not selected.
-    let outside_plan = run.active()
-        && node.kind == NodeKind::Test
-        && !run
-            .planned
-            .contains(&session.project().tests[node.tests[0]].id);
-    if (session.selection_scoped() && selected == 0) || outside_plan {
-        for span in left.iter_mut().skip(1).chain(&mut title).chain(&mut badge) {
+    // What the shown run left out recedes (outside the active plan, or not
+    // run in the viewed run), and while `r` runs the selection, what is not
+    // selected. The status glyph keeps its color.
+    let left_out = context.viewing && !running && aggregate.done == 0 && aggregate.queued == 0;
+    if left_out || (context.scoped && aggregate.selected == 0) {
+        let faded = (left.iter_mut().enumerate())
+            .filter(|(column, _)| *column != 0 && *column != STATUS_COLUMN)
+            .map(|(_, span)| span)
+            .chain(&mut title)
+            .chain(&mut badge);
+        for span in faded {
             span.style = span.style.add_modifier(Modifier::DIM);
         }
     }
@@ -254,40 +471,45 @@ fn tree_row<'a>(app: &'a App, node: &'a Node, rails: u128, context: &RowContext)
     }
 }
 
-/// The status column: spinner while running, the status, queued, or idle.
-/// A group shows its worst child status.
+/// The status column: the spinner while the row is (or holds) the running
+/// test, else the worst status, queued, or idle.
 fn status_glyph(
-    node: &Node,
-    context: &RowContext,
+    aggregate: &Aggregate,
     running: bool,
-    app: &App,
+    context: &RowContext,
 ) -> (&'static str, Style) {
     let icons = context.icons;
     if running {
         return (context.spinner, theme::accent());
     }
-    let run = app.session.run();
-    let mut worst = None;
-    let mut queued = false;
-    for &test in &node.tests {
-        match (context.statuses[test], worst) {
-            (Some(Status::Fail), _) => worst = Some(Status::Fail),
-            (Some(Status::Skip), None | Some(Status::Pass)) => worst = Some(Status::Skip),
-            (Some(Status::Pass), None) => worst = Some(Status::Pass),
-            (None, _) if run.active() => {
-                queued |= run.planned.contains(&app.session.project().tests[test].id);
-            }
-            _ => {}
-        }
-    }
-    match worst {
+    match aggregate.worst {
         Some(status) => (
             icons.status(status),
             theme::bold(theme::status_color(status)),
         ),
-        None if queued => (icons.queued, theme::muted()),
+        None if aggregate.queued > 0 => (icons.queued, theme::muted()),
         None => (icons.idle, theme::dim()),
     }
+}
+
+/// A test's duration in at most five cells below 100 hours: `0.42s`,
+/// `12.3s`, `1m03s`, `1h02m`. Each step rounds to its own precision.
+fn duration(elapsed: Duration) -> String {
+    let millis = elapsed.as_millis();
+    let hundredths = (millis + 5) / 10;
+    if hundredths < 1_000 {
+        return format!("{}.{:02}s", hundredths / 100, hundredths % 100);
+    }
+    let tenths = (millis + 50) / 100;
+    if tenths < 600 {
+        return format!("{}.{}s", tenths / 10, tenths % 10);
+    }
+    let seconds = (millis + 500) / 1_000;
+    if seconds < 3_600 {
+        return format!("{}m{:02}s", seconds / 60, seconds % 60);
+    }
+    let minutes = (millis + 30_000) / 60_000;
+    format!("{}h{:02}m", minutes / 60, minutes % 60)
 }
 
 /// Push `label[range]` styled `style`, emphasising where it overlaps `mark`.
@@ -345,25 +567,33 @@ fn find_folded(text: &str, needle: &str) -> Option<Range<usize>> {
     Some(folded[start].1..folded[start + needle.len() - 1].2)
 }
 
-/// A group's size, or how much of it has a result (`done/total`) once it ran.
-fn group_badge(node: &Node, context: &RowContext, active: bool) -> Vec<Span<'static>> {
-    let total = node.tests.len();
-    let done = (node.tests.iter())
-        .filter(|&&test| context.statuses[test].is_some())
-        .count();
+/// A group's size, or how much of it has a result (`done/total`) once it
+/// ran or while the active run is shown.
+fn group_badge(aggregate: &Aggregate, total: usize, active: bool) -> Vec<Span<'static>> {
+    let done = aggregate.done;
     if done == 0 && !active {
         return vec![Span::styled(total.to_string(), theme::muted())];
     }
     vec![Span::styled(format!("{done}/{total}"), theme::dim())]
 }
 
-/// Lay out `left · label … badge` in `width` cells, eliding the label first.
+/// The fewest label cells a badge may leave; below that the badge goes.
+const MIN_LABEL: usize = 6;
+
+/// Lay out `left · label … badge` in `width` cells, eliding the label first
+/// and dropping the badge when the label would keep less than `MIN_LABEL`.
 fn fit_row(row: Row<'_>, width: usize) -> Line<'_> {
-    let left: usize = row.left.iter().map(Span::width).sum();
-    let badge: usize = row.badge.iter().map(Span::width).sum();
+    let cells = |spans: &[Span<'_>]| spans.iter().map(Span::width).sum::<usize>();
+    let left = cells(&row.left);
+    let full = cells(&row.label);
+    let mut badge_spans = row.badge;
+    let mut badge = cells(&badge_spans);
+    if badge > 0 && left + full.min(MIN_LABEL) + 1 + badge + 1 > width {
+        badge_spans.clear();
+        badge = 0;
+    }
     let room = width.saturating_sub(left + badge + usize::from(badge > 0) + 1);
     let mut label = row.label;
-    let full: usize = label.iter().map(Span::width).sum();
     if full > room {
         let mut kept = vec![];
         let mut used = 0;
@@ -388,13 +618,13 @@ fn fit_row(row: Row<'_>, width: usize) -> Line<'_> {
         }
         label = kept;
     }
-    let shown: usize = label.iter().map(Span::width).sum();
+    let shown = cells(&label);
     let gap = width.saturating_sub(left + shown + badge + 1);
     let mut spans = row.left;
     spans.extend(label);
     if badge > 0 {
         spans.push(Span::raw(" ".repeat(gap)));
-        spans.extend(row.badge);
+        spans.extend(badge_spans);
         spans.push(Span::raw(" "));
     }
     Line::from(spans)
