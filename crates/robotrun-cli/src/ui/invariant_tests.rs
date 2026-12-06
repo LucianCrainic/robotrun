@@ -14,7 +14,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier},
 };
-use robotrun_core::protocol::Command;
+use robotrun_core::{execution::results::Status, protocol::Command};
 use std::time::{Duration, Instant};
 
 const SIZES: [(u16, u16); 4] = [(120, 35), (100, 30), (80, 24), (70, 20)];
@@ -57,9 +57,9 @@ fn outside_history(app: &App, buffer: &Buffer) -> Vec<String> {
         })
         .collect()
 }
-/// The header's aggregate counts, e.g. `✓1 ✗1 ↷1`, if it shows any.
+/// The header's aggregate counts, e.g. `✓1 ✗1 ↷1` or `✗2`, if it shows any.
 fn header_counts(header: &str) -> Option<String> {
-    let start = header.find('✓')?;
+    let start = header.find(['✓', '✗', '↷'])?;
     let counts: String = header[start..]
         .split("  ")
         .next()
@@ -136,6 +136,31 @@ fn the_header_counts_are_the_run_aggregate() {
     let screen = rows(&draw(&mut app, 120, 35));
     assert_eq!(header_counts(&screen[0]).as_deref(), Some("✓1 ✗1 ↷1"));
     assert!(screen[0].contains("FAILED"));
+}
+
+#[test]
+fn the_header_leaves_zero_counts_out_like_history_rows() {
+    // A run with one pass and one failure: no `↷0`.
+    let (_directory, mut app) = small();
+    crate::testing::start(&mut app, "sub/");
+    crate::testing::finish(
+        &mut app,
+        crate::testing::results(vec![
+            crate::testing::result("Project.Suite.Test 0", Status::Pass),
+            crate::testing::result("Project.Suite.Test 1", Status::Fail),
+        ]),
+    );
+    let screen = rows(&draw(&mut app, 120, 35));
+    assert_eq!(header_counts(&screen[0]).as_deref(), Some("✓1 ✗1"));
+    assert!(!screen[0].contains("↷0"), "{}", screen[0]);
+    // A run that has not finished a test keeps a dim `✓0` in its place.
+    let (_directory, mut app) = small();
+    crate::testing::start(&mut app, "sub/");
+    let buffer = draw(&mut app, 120, 35);
+    let header = rows(&buffer).remove(0);
+    assert_eq!(header_counts(&header).as_deref(), Some("✓0"), "{header}");
+    let column = header[..header.find("✓0").unwrap()].chars().count() as u16;
+    assert!(buffer[(column, 0)].modifier.contains(Modifier::DIM));
 }
 
 fn at(app: &mut App, start: Instant, after: Duration) {
@@ -225,7 +250,7 @@ fn a_failed_run_toasts_its_failures_and_where_to_look() {
         &mut app,
         crate::testing::results(vec![crate::testing::result(
             "Project.Suite.Test 1",
-            robotrun_core::execution::results::Status::Fail,
+            Status::Fail,
         )]),
     );
     let toast = app.toast.as_ref().expect("a toast");

@@ -172,12 +172,15 @@ pub fn modal(
     inner
 }
 
-/// `✓8 ✗2 ↷1`: the aggregate counts, zeros receding. `all` keeps zero
-/// counts (the header); otherwise they are left out (History rows).
+/// `✓8 ✗2 ↷1`: the aggregate counts. Zero counts are left out everywhere
+/// (the header as in History rows), so `✓8 ✗0 ↷0` reads `✓8`. With
+/// `placeholder` (the header) a dim `✓0` stands in when every count is zero
+/// (a run that has not finished a test yet, or a run that found none), so
+/// the aggregate keeps its place instead of vanishing; elsewhere nothing shows.
 pub fn counts(
     app: &App,
     (pass, fail, skip): (usize, usize, usize),
-    all: bool,
+    placeholder: bool,
 ) -> Vec<Span<'static>> {
     let icons = theme::icons(app.tui.icons);
     let mut spans = vec![];
@@ -186,18 +189,21 @@ pub fn counts(
         (fail, icons.fail, theme::FAIL),
         (skip, icons.skip, theme::SKIP),
     ] {
-        if count == 0 && !all {
+        if count == 0 {
             continue;
         }
         if !spans.is_empty() {
             spans.push(Span::raw(" "));
         }
-        let style = match count {
-            0 => theme::dim(),
-            _ if color == theme::FAIL => theme::bold(color),
-            _ => theme::fg(color),
+        let style = if color == theme::FAIL {
+            theme::bold(color)
+        } else {
+            theme::fg(color)
         };
         spans.push(Span::styled(format!("{glyph}{count}"), style));
+    }
+    if spans.is_empty() && placeholder {
+        spans.push(Span::styled(format!("{}0", icons.pass), theme::dim()));
     }
     spans
 }
