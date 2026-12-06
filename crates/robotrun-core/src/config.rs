@@ -7,7 +7,7 @@
 use crate::{
     dirs::{Dirs, expand_tilde},
     environments::EnvSource,
-    state::project_name,
+    state::project_key,
 };
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -49,7 +49,7 @@ include = ["project", "active", "virtualenvwrapper", "pyenv", "poetry", "pipenv"
 default = ""
 
 [history]
-# Where runs are kept: relative = inside the project, absolute or ~/...; "{project}" = project name.
+# Where runs are kept: relative = inside the project, absolute or ~/...; "{project}" = project name and path hash.
 dir = ".robotrun/results"
 # Runs kept when a run starts (pinned and merged runs do not count); 0 = keep every run.
 keep = 100
@@ -131,6 +131,39 @@ impl ConfigFile {
         }
         anyhow!("Invalid configuration {location}: {}", error.message())
     }
+
+    /// `message` about the value of `[section].key` as
+    /// `Invalid configuration <file>:<line>: [section].key: <message>`; the
+    /// line is left out when the key is not found.
+    pub(crate) fn value_error(
+        &self,
+        section: &str,
+        key: &str,
+        message: impl std::fmt::Display,
+    ) -> anyhow::Error {
+        let mut location = self.path.display().to_string();
+        if let Some(start) = value_offset(&self.text, section, key) {
+            let line = self.text.as_bytes()[..start]
+                .iter()
+                .filter(|&&byte| byte == b'\n')
+                .count()
+                + 1;
+            location.push_str(&format!(":{line}"));
+        }
+        anyhow!("Invalid configuration {location}: [{section}].{key}: {message}")
+    }
+}
+
+/// Where the value of `[section].key` starts in `text`.
+fn value_offset(text: &str, section: &str, key: &str) -> Option<usize> {
+    use toml::de::{DeTable, DeValue};
+    let root = DeTable::parse(text).ok()?;
+    let (_, section) = (root.get_ref().iter()).find(|(name, _)| name.get_ref() == section)?;
+    let DeValue::Table(entries) = section.get_ref() else {
+        return None;
+    };
+    let (_, value) = entries.iter().find(|(name, _)| name.get_ref() == key)?;
+    Some(value.span().start)
 }
 
 /// The path of the innermost key or value containing `offset`, e.g.
@@ -187,6 +220,56 @@ fn key_at(text: &str, offset: usize) -> Option<String> {
         }
     }
     Some(out)
+}
+
+/// `history.dir` (`raw`, resolved to `resolved`) must be a directory of its
+/// own: not empty, and not the project, the working directory or the current
+/// directory, which hold the user's own files.
+fn check_history_dir(
+    raw: &Path,
+    resolved: &Path,
+    project: &Path,
+    working_dir: &Path,
+) -> Result<()> {
+    if raw.as_os_str().is_empty() {
+        anyhow::bail!("The history directory must not be empty");
+    }
+    let resolved = normalize(resolved);
+    let resolved = resolved.canonicalize().unwrap_or(resolved);
+    let current = std::env::current_dir()
+        .and_then(|dir| dir.canonicalize())
+        .ok();
+    for (directory, what) in [
+        (Some(project.to_path_buf()), "the project directory"),
+        (Some(working_dir.to_path_buf()), "the working directory"),
+        (current, "the current directory"),
+    ] {
+        if directory.is_some_and(|directory| directory == resolved) {
+            anyhow::bail!(
+                "The history directory {} is {what}; use a directory of its own, such as {DEFAULT_HISTORY_DIR:?}",
+                resolved.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `path` without `.` components and with `..` applied to what precedes it.
+fn normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) =>
+            {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// `[environments]`: where to look for Python environments.
@@ -423,7 +506,10 @@ impl Config {
                 .unwrap_or_else(|| input.clone())
         };
         let path = Self::resolve_path(config_path, dirs);
-        let (sections, file) = if path.exists() {
+        // Without a known home the default file would be looked up below the
+        // current directory: it is not read.
+        let readable = config_path.is_some() || Dirs::known(&path);
+        let (sections, file) = if readable && path.exists() {
             let text = std::fs::read_to_string(&path)
                 .with_context(|| format!("Cannot read {}", path.display()))?;
             let file = ConfigFile { path, text };
@@ -460,27 +546,49 @@ impl Config {
                 project_dir.join(path)
             }
         };
+        // A value from the file names the file, the line and the key.
+        let in_file = |section: &str, key: &str, error: anyhow::Error| match &file {
+            Some(file) => file.value_error(section, key, format!("{error:#}")),
+            None => error,
+        };
         let working_dir = (overrides.working_dir.clone()).unwrap_or(robot.working_dir);
-        let working_dir = if working_dir.as_os_str().is_empty() {
-            project_dir.to_path_buf()
-        } else {
-            anchor(&working_dir)
-        }
-        .canonicalize()
-        .context("Invalid working directory")?;
-        if !working_dir.is_dir() {
-            anyhow::bail!("Working directory must be a directory");
-        }
+        let resolved = (|| {
+            let working_dir = if working_dir.as_os_str().is_empty() {
+                project_dir.to_path_buf()
+            } else {
+                anchor(&working_dir)
+            }
+            .canonicalize()
+            .context("Invalid working directory")?;
+            if !working_dir.is_dir() {
+                anyhow::bail!("Working directory must be a directory");
+            }
+            Ok(working_dir)
+        })();
+        let working_dir = match resolved {
+            Err(error) if overrides.working_dir.is_none() => {
+                return Err(in_file("robot", "working_dir", error));
+            }
+            resolved => resolved?,
+        };
         let history_dir = match &overrides.output_dir {
             Some(dir) => dir.clone(),
             None => PathBuf::from(history.dir),
         };
         let history_dir = match history_dir.to_str() {
             Some(dir) if dir.contains("{project}") => {
-                PathBuf::from(dir.replace("{project}", &project_name(project_dir)))
+                PathBuf::from(dir.replace("{project}", &project_key(project_dir)))
             }
             _ => history_dir,
         };
+        let output_dir = anchor(&history_dir);
+        if let Err(error) = check_history_dir(&history_dir, &output_dir, project_dir, &working_dir)
+        {
+            return Err(match &overrides.output_dir {
+                Some(dir) => anyhow!("Invalid --output-dir {}: {error:#}", dir.display()),
+                None => in_file("history", "dir", error),
+            });
+        }
         let python_paths = (robot.pythonpath.iter())
             .chain(&overrides.python_paths)
             .map(|path| anchor(path))
@@ -507,7 +615,7 @@ impl Config {
             robot: command,
             python,
             working_dir: Some(working_dir),
-            output_dir: anchor(&history_dir),
+            output_dir,
             python_paths,
             variables,
             extra_args,

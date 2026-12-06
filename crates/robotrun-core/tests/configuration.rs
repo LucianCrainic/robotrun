@@ -4,6 +4,7 @@ use robotrun_core::{
     config::{Accent, Config, ConfigFile, ConfigOverrides, DEFAULT_FILE, IconStyle},
     dirs::Dirs,
     environments::EnvSource,
+    state::StateStore,
 };
 use std::path::{Path, PathBuf};
 
@@ -38,6 +39,12 @@ fn project(temp: &Path) -> PathBuf {
 /// The canonical project directory, as `Config::load` resolves against it.
 fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap()
+}
+/// `<name>-<hash>` of `project`: its state file's name without `.toml`.
+fn project_key(dirs: &Dirs, project: &Path) -> String {
+    let store = StateStore::for_project(dirs, project);
+    let name = store.path().file_stem().unwrap().to_str().unwrap();
+    name.to_owned()
 }
 fn message(error: anyhow::Error) -> String {
     format!("{error:#}")
@@ -493,6 +500,132 @@ fn invalid_working_directory_is_an_error() {
     assert_eq!(error, "Working directory must be a directory");
 }
 #[test]
+fn working_directory_errors_from_the_file_name_file_line_and_key() {
+    let error = file_error("[history]\nkeep = 1\n[robot]\nworking_dir = \"missing\"\n");
+    assert!(
+        error.starts_with("4: [robot].working_dir: Invalid working directory: "),
+        "{error}"
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let dirs = dirs(temp.path());
+    let project = project(temp.path());
+    write(&project.join("file.txt"), "");
+    let path = global(&dirs, "[robot]\nworking_dir = \"file.txt\"\n");
+    let error = message(load_with(&project, &dirs, &ConfigOverrides::default()).unwrap_err());
+    assert_eq!(
+        error,
+        format!(
+            "Invalid configuration {}:2: [robot].working_dir: Working directory must be a directory",
+            path.display()
+        )
+    );
+}
+#[test]
+fn the_history_directory_must_be_a_directory_of_its_own() {
+    let temp = tempfile::tempdir().unwrap();
+    let dirs = dirs(temp.path());
+    let project = project(temp.path());
+    std::fs::create_dir(project.join("work")).unwrap();
+    let project_text = project.to_str().unwrap();
+    // Retention would otherwise look for runs among the user's own files.
+    let cases = [
+        ("dir = \"\"", "must not be empty"),
+        ("dir = \".\"", "is the project directory"),
+        ("dir = \"./\"", "is the project directory"),
+        ("dir = \"work/..\"", "is the project directory"),
+        (
+            &*format!("dir = {project_text:?}"),
+            "is the project directory",
+        ),
+        ("dir = \"{project}/..\"", "is the project directory"),
+    ];
+    for (line, expected) in cases {
+        let path = global(&dirs, &format!("[history]\nkeep = 1\n{line}\n"));
+        let error = message(load_with(&project, &dirs, &ConfigOverrides::default()).unwrap_err());
+        let prefix = format!(
+            "Invalid configuration {}:3: [history].dir: ",
+            path.display()
+        );
+        assert!(
+            error.starts_with(&prefix) && error.contains(expected),
+            "{line}: {error}"
+        );
+    }
+    let path = global(
+        &dirs,
+        "[robot]\nworking_dir = \"work\"\n[history]\ndir = \"work\"\n",
+    );
+    let error = message(load_with(&project, &dirs, &ConfigOverrides::default()).unwrap_err());
+    assert!(
+        error.starts_with(&format!(
+            "Invalid configuration {}:4: [history].dir: ",
+            path.display()
+        )) && error.contains("is the working directory"),
+        "{error}"
+    );
+    // `--output-dir` is checked the same way and named as the flag.
+    global(&dirs, "");
+    for dir in [".", ""] {
+        let overrides = ConfigOverrides {
+            output_dir: Some(dir.into()),
+            ..Default::default()
+        };
+        let error = message(load_with(&project, &dirs, &overrides).unwrap_err());
+        assert!(
+            error.starts_with(&format!("Invalid --output-dir {dir}: ")),
+            "{error}"
+        );
+    }
+    // A directory of its own is fine, inside the project or not.
+    for line in ["dir = \"results\"", "dir = \"work/results\"", "dir = \"~\""] {
+        global(&dirs, &format!("[history]\n{line}\n"));
+        load_with(&project, &dirs, &ConfigOverrides::default()).unwrap();
+    }
+}
+#[test]
+fn projects_with_the_same_name_get_their_own_history_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let dirs = dirs(temp.path());
+    global(&dirs, "[history]\ndir = \"~/runs/{project}\"\n");
+    let first = canonical(temp.path()).join("a/app");
+    let second = canonical(temp.path()).join("b/app");
+    let mut found = vec![];
+    for project in [&first, &second] {
+        std::fs::create_dir_all(project).unwrap();
+        let config = load_with(project, &dirs, &ConfigOverrides::default()).unwrap();
+        assert_eq!(
+            config.output_dir,
+            dirs.home.join("runs").join(project_key(&dirs, project))
+        );
+        found.push(config.output_dir);
+    }
+    assert_ne!(found[0], found[1]);
+}
+#[test]
+fn without_a_known_home_the_default_file_is_not_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = project(temp.path());
+    let unknown = Dirs {
+        home: PathBuf::new(),
+        config_home: PathBuf::new(),
+        state_home: PathBuf::new(),
+    };
+    assert!(!Dirs::known(&unknown.config_file()));
+    let config = load_with(&project, &unknown, &ConfigOverrides::default()).unwrap();
+    assert_eq!(config.file, None);
+    // `--config` is still read.
+    let explicit = temp.path().join("explicit.toml");
+    write(&explicit, "[history]\nkeep = 2\n");
+    let config = Config::load_with(
+        &project,
+        Some(&explicit),
+        &unknown,
+        &ConfigOverrides::default(),
+    )
+    .unwrap();
+    assert_eq!(config.history_keep, 2);
+}
+#[test]
 fn icon_style_and_accent_parse_every_variant_like_toml() {
     fn check<T>(variants: &[&str])
     where
@@ -624,11 +757,15 @@ fn history_dir_expands_project_and_tilde_and_keeps_absolute_paths() {
     let dirs = dirs(temp.path());
     let project = canonical(temp.path()).join("My Project");
     std::fs::create_dir(&project).unwrap();
+    // `{project}` is the project's name and the hash of its path, like its
+    // state file's name, so projects with the same name do not share runs.
+    let key = project_key(&dirs, &project);
+    assert!(key.starts_with("My_Project-") && key.len() == "My_Project-".len() + 8);
     let cases = [
-        ("results/{project}", project.join("results/My_Project")),
+        ("results/{project}", project.join("results").join(&key)),
         (
             "~/robot-runs/{project}",
-            dirs.home.join("robot-runs/My_Project"),
+            dirs.home.join("robot-runs").join(&key),
         ),
         ("~", dirs.home.clone()),
     ];
@@ -645,7 +782,7 @@ fn history_dir_expands_project_and_tilde_and_keeps_absolute_paths() {
     let config = load_with(&project, &dirs, &ConfigOverrides::default()).unwrap();
     assert_eq!(
         config.output_dir,
-        canonical(temp.path()).join("elsewhere/My_Project")
+        canonical(temp.path()).join("elsewhere").join(&key)
     );
     // `--output-dir` replaces `history.dir` and is resolved the same way.
     let overrides = ConfigOverrides {
@@ -653,7 +790,7 @@ fn history_dir_expands_project_and_tilde_and_keeps_absolute_paths() {
         ..Default::default()
     };
     let config = load_with(&project, &dirs, &overrides).unwrap();
-    assert_eq!(config.output_dir, project.join("cli/My_Project"));
+    assert_eq!(config.output_dir, project.join("cli").join(&key));
     // A tilde in other paths expands too.
     global(&dirs, "[robot]\npythonpath = ['~/lib']\n");
     let config = load_with(&project, &dirs, &ConfigOverrides::default()).unwrap();
