@@ -33,6 +33,18 @@ pub struct RunHandle {
     cancel: Option<oneshot::Sender<()>>,
 }
 impl RunHandle {
+    /// A handle around existing channels, for engine tests with injected launchers.
+    #[cfg(test)]
+    #[doc(hidden)]
+    pub(crate) fn from_parts(
+        events: mpsc::Receiver<RunEvent>,
+        cancel: oneshot::Sender<()>,
+    ) -> RunHandle {
+        RunHandle {
+            events,
+            cancel: Some(cancel),
+        }
+    }
     pub fn request_cancel(&mut self) -> Result<()> {
         if let Some(cancel) = self.cancel.take() {
             let _ = cancel.send(());
