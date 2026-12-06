@@ -21,15 +21,6 @@ async fn next(events: &mut Receiver<CoreEvent>) -> CoreEvent {
         .expect("the engine stopped")
 }
 
-/// Everything delivered until the actor exits.
-async fn drain(mut events: Receiver<CoreEvent>) -> Vec<CoreEvent> {
-    let mut all = Vec::new();
-    while let Some(event) = events.recv().await {
-        all.push(event);
-    }
-    all
-}
-
 /// A one-test project in `dir`, planned for `config` with artifacts under `dir/out`.
 fn one_test_plan(dir: &Path, config: Config) -> ExecutionPlan {
     let suite = dir.join("suite.robot");
@@ -147,6 +138,15 @@ fn fake_engine_contracts_need_unix() {
 mod fake {
     use super::*;
     use std::{os::unix::fs::PermissionsExt, path::PathBuf};
+
+    /// Everything delivered until the actor exits.
+    async fn drain(mut events: Receiver<CoreEvent>) -> Vec<CoreEvent> {
+        let mut all = Vec::new();
+        while let Some(event) = events.recv().await {
+            all.push(event);
+        }
+        all
+    }
 
     /// A fake engine: `--version` reports Robot 7 (after recording its PID and sleeping
     /// `probe_sleep` seconds, if non-zero); a run executes `body`.

@@ -446,6 +446,11 @@ drops the runtime.
   (subset of Zed's `script/linux`); tests run under `xvfb-run` only if needed.
 - **Windows**: 0.2.2's README targets macOS and Linux; the GUI CI job covers ubuntu +
   macos only.
+- **Lockfile pin (Linux)**: gpui 0.2.2 → `gpui_http_client` → `zed-async-tar` →
+  `xattr 0.2.3` uses `libc::ENOATTR`, which libc removed for Linux in 0.2.190. Cargo.lock
+  keeps `libc 0.2.189` and `mio 1.2.4` (mio 1.2.5 needs libc ≥ 0.2.190). A plain
+  `cargo update` undoes this and breaks the Linux GUI build; keep both until GPUI moves
+  off `xattr 0.2`.
 - No built-in text input: the GUI implements a minimal input element following
   gpui's `examples/input.rs`.
 - Async: GPUI runs on its own executors (not Tokio); see §7 for the bridge.
