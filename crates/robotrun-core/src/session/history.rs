@@ -240,7 +240,8 @@ impl Session {
             },
             pinned: false,
             counts,
-            environment: self.active_environment().map(history::env_record),
+            // Selecting is locked during a run: this is the run's environment.
+            environment: self.run_environment().map(history::env_record),
         };
         let dir = plan.output_dir.clone();
         let entry = HistoryEntry {
@@ -388,13 +389,20 @@ impl Session {
             label: format!("merge of {} runs", sources.len()),
             ids: HashSet::new(),
         });
+        // The program a run would use now: an environment's python, else
+        // `--python`, else the robot command (`rebot` beside it).
+        let (program, python, virtual_env) = self.run_program();
+        let mut config = self.config.clone();
+        if python {
+            config.python = Some(program);
+        } else {
+            config.python = None;
+            config.robot = program;
+        }
         let plan = new_run_dir(&self.history_dir()).and_then(|output_dir| {
-            merge_plan(
-                &self.config,
-                self.active_environment(),
-                &sources,
-                output_dir,
-            )
+            let mut plan = merge_plan(&config, self.run_environment(), &sources, output_dir)?;
+            plan.virtual_env = virtual_env;
+            Ok(plan)
         });
         let (plan, notice) = match plan {
             Ok(plan) => (Ok(plan), Notice::Review { tests: 0 }),
