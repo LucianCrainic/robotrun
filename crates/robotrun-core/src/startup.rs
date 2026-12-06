@@ -22,7 +22,33 @@ pub async fn discover(path: &Path, respect_gitignore: bool) -> Result<Project> {
     Ok(project)
 }
 
-/// Adds a failed environment probe to `project.warnings`.
+/// Whether environment discovery picks what runs use: no `--python`/`--robot`
+/// (`executable_override`) and `[environments]` asks for a discovery.
+///
+/// Then a front end does not add `check_environment`'s outcome to
+/// `Project::warnings`: the configured `robot.command` is only the last
+/// fallback, and a warning about it would be misleading while a discovered
+/// environment runs everything (`robot: command not found` next to a project
+/// `.venv` with Robot). It passes `command_warning` in `Restore` instead; the
+/// session shows it only if resolution falls back to `robot.command`, and
+/// checks every discovered environment it resolves itself.
+pub fn discovery_picks_environment(config: &Config) -> bool {
+    let environments = &config.environments;
+    !config.executable_override
+        && (environments.auto_detect || !environments.search_paths.is_empty())
+}
+
+/// Why `robot.command` (or `--python -m robot`) may not run, for
+/// `Restore::command_warning`.
+pub async fn command_warning(config: &Config) -> Option<String> {
+    runner::check_environment(config)
+        .await
+        .err()
+        .map(|error| error.to_string())
+}
+
+/// Adds a failed environment probe to `project.warnings`. Front ends call it
+/// when `discovery_picks_environment` is false, `command_warning` otherwise.
 pub async fn check_environment(config: &Config, project: &mut Project) {
     if let Err(error) = runner::check_environment(config).await {
         project.warnings.push(error.to_string());
@@ -46,6 +72,8 @@ pub fn restore(project: &Project, config: &Config, dirs: &Dirs) -> Restore {
         notices: ignored_project_config(&project.root, config)
             .into_iter()
             .collect(),
+        // Filled by the front end (async): `command_warning`.
+        command_warning: None,
     }
 }
 
@@ -70,5 +98,36 @@ fn project_dir(root: &Path) -> PathBuf {
             .map_or_else(|| root.to_path_buf(), Path::to_path_buf)
     } else {
         root.to_path_buf()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovery_picks_the_environment_unless_the_cli_or_the_config_says_otherwise() {
+        let mut config = Config::default();
+        assert!(discovery_picks_environment(&config));
+        config.executable_override = true;
+        assert!(
+            !discovery_picks_environment(&config),
+            "--python/--robot win"
+        );
+        config.executable_override = false;
+        config.environments.auto_detect = false;
+        assert!(!discovery_picks_environment(&config), "nothing to discover");
+        config.environments.search_paths = vec![PathBuf::from("/envs")];
+        assert!(discovery_picks_environment(&config));
+    }
+
+    #[tokio::test]
+    async fn the_command_warning_is_the_failed_check() {
+        let config = Config {
+            robot: "robotrun-nonexistent-engine-9c2a".into(),
+            ..Default::default()
+        };
+        let warning = command_warning(&config).await.expect("a warning");
+        assert!(warning.contains("Cannot launch"), "{warning}");
     }
 }

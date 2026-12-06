@@ -159,6 +159,13 @@ pub struct Restore {
     pub discovery: Option<DiscoveryInput>,
     /// Startup notices to show (e.g. `ProjectConfigIgnored`).
     pub notices: Vec<Notice>,
+    /// Why the configured `robot.command` may not run, when discovery picks
+    /// the environment (`startup::discovery_picks_environment`): the front end
+    /// checks the command at startup but does not put the outcome in
+    /// `Project::warnings`, since a discovered environment usually runs
+    /// instead. It becomes `environment_warning` only while runs use
+    /// `robot.command` (resolution fell back to `PATH`).
+    pub command_warning: Option<String>,
 }
 
 /// The applied filter state restored when a filter edit is cancelled.
@@ -276,9 +283,10 @@ impl Session {
             state_warning,
             discovery,
             notices,
+            command_warning,
         } = restore;
         let mut effects = self.restore_state(state_path, state, state_warning, notices, now);
-        effects.extend(self.restore_environments(discovery, now));
+        effects.extend(self.restore_environments(discovery, command_warning, now));
         effects.extend(self.restore_history(now));
         effects
     }

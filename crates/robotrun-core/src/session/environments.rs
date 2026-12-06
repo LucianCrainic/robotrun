@@ -35,6 +35,8 @@ pub(super) struct Selection {
     refreshing: bool,
     /// Whether to prompt was decided (probes settled once after discovery).
     prompt_decided: bool,
+    /// `Restore::command_warning`: why `robot.command` may not run.
+    command_warning: Option<String>,
 }
 
 /// The environment before `restore`: the CLI's executable, else `robot.command` on `PATH`.
@@ -222,9 +224,11 @@ impl Session {
     pub(super) fn restore_environments(
         &mut self,
         discovery: Option<DiscoveryInput>,
+        command_warning: Option<String>,
         now: Instant,
     ) -> Vec<Effect> {
         let _ = now;
+        self.environment_selection.command_warning = command_warning;
         let Some(input) = discovery else {
             return vec![];
         };
@@ -369,8 +373,14 @@ impl Session {
                     python: true,
                 }]
             }
-            // `robot.command` was checked at startup (`Project::warnings`).
-            ActiveEnvironment::Command { .. } | ActiveEnvironment::Resolving => {
+            // `robot.command` was checked at startup: with discovery its
+            // outcome waits in `Restore::command_warning` until it is what
+            // runs use (`startup::discovery_picks_environment`).
+            ActiveEnvironment::Command { .. } => {
+                self.environment_warning = self.environment_selection.command_warning.clone();
+                vec![]
+            }
+            ActiveEnvironment::Resolving => {
                 self.environment_warning = None;
                 vec![]
             }
@@ -489,7 +499,9 @@ impl Session {
 mod tests {
     use crate::{
         config::Config,
-        environments::DiscoveryInput,
+        environments::{
+            ActiveEnvironment, DiscoveryInput, EnvReason, EnvSource, Environment, Probe,
+        },
         model::Project,
         protocol::{Command, CoreEvent, Effect},
         session::{Restore, Session},
@@ -525,6 +537,63 @@ mod tests {
         assert!(session.environments_scanning(), "a rescan");
         session.handle(CoreEvent::EnvironmentsDiscovered(vec![]), now);
         assert!(!session.environments_scanning());
+    }
+
+    fn restored(command_warning: Option<&str>) -> Session {
+        let mut session = Session::new(Project::default(), Config::default(), true);
+        let restore = Restore {
+            discovery: Some(DiscoveryInput {
+                project: PathBuf::from("/project"),
+                home: PathBuf::from("/home/user"),
+                vars: Default::default(),
+                search_paths: vec![],
+                include: vec![],
+            }),
+            command_warning: command_warning.map(Into::into),
+            ..Restore::default()
+        };
+        session.restore(restore, Instant::now());
+        session
+    }
+
+    #[test]
+    fn the_robot_command_warning_shows_only_when_runs_fall_back_to_it() {
+        let warning = "Robot Framework version check failed (exit 127): robot: command not found";
+        // A project environment with Robot runs: nothing to warn about.
+        let mut session = restored(Some(warning));
+        let venv = Environment {
+            name: ".venv".into(),
+            source: EnvSource::Project,
+            root: PathBuf::from("/project/.venv"),
+            interpreter: PathBuf::from("/project/.venv/bin/python"),
+            probe: Probe::Ready {
+                python: "3.12.7".into(),
+                robot: Some("7.1.1".into()),
+            },
+        };
+        session.handle(
+            CoreEvent::EnvironmentsDiscovered(vec![venv]),
+            Instant::now(),
+        );
+        assert!(matches!(
+            session.environment(),
+            ActiveEnvironment::Environment { .. }
+        ));
+        assert_eq!(session.environment_warning(), None);
+        // Nothing found: runs use `robot.command`, and its check speaks.
+        let mut session = restored(Some(warning));
+        session.handle(CoreEvent::EnvironmentsDiscovered(vec![]), Instant::now());
+        assert!(matches!(
+            session.environment(),
+            ActiveEnvironment::Command {
+                reason: EnvReason::Path,
+                ..
+            }
+        ));
+        assert_eq!(session.environment_warning(), Some(warning));
+        let mut session = restored(None);
+        session.handle(CoreEvent::EnvironmentsDiscovered(vec![]), Instant::now());
+        assert_eq!(session.environment_warning(), None);
     }
 
     #[test]

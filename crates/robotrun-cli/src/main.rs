@@ -54,7 +54,11 @@ async fn main() -> Result<()> {
         );
         return Ok(());
     }
-    startup::check_environment(&config, &mut project).await;
+    // With discovery, `robot.command` is a fallback: `ui::run_with_filter`
+    // hands its check to the session instead (`Restore::command_warning`).
+    if !startup::discovery_picks_environment(&config) {
+        startup::check_environment(&config, &mut project).await;
+    }
     // Initial CLI filters use the same validated state as the interactive builder.
     robotrun::app::run_with_filter(project, config, tui, respect_gitignore, filter).await
 }

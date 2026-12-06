@@ -591,13 +591,18 @@ fn group_lines(app: &App, node: &Node, width: usize) -> Vec<Line<'static>> {
             ));
         }
     }
-    if !project.warnings.is_empty() {
+    // Discovery's notes, then why the environment runs use may not run
+    // (the header's chip only marks it).
+    let warnings: Vec<&str> = (project.warnings.iter().map(String::as_str))
+        .chain(session.environment_warning())
+        .collect();
+    if !warnings.is_empty() {
         lines.push(Line::raw(""));
         lines.push(Line::styled(
             format!("{} Discovery notes", icons.warning),
             theme::muted(),
         ));
-        for warning in &project.warnings {
+        for warning in warnings {
             for text in wrap(warning, width.saturating_sub(2)) {
                 lines.push(fit(Line::styled(format!("  {text}"), theme::dim()), width));
             }
@@ -990,6 +995,23 @@ Own Setup
         assert!(screen.contains("Failed in the viewed run"), "{screen}");
         assert!(screen.contains("✗ Own Setup"), "{screen}");
         assert!(!screen.contains("selected"), "{screen}");
+    }
+
+    #[test]
+    fn groups_say_why_the_environment_in_use_may_not_run() {
+        let (_directory, mut app) = app_on("Suite");
+        let screen = text(&draw(&mut app, 70, 12)).join("\n");
+        assert!(!screen.contains("Discovery notes"), "{screen}");
+        let warning = "Robot Framework version check failed (exit 127): not found";
+        crate::testing::event(
+            &mut app,
+            robotrun_core::protocol::CoreEvent::EnvironmentChecked {
+                warning: Some(warning.into()),
+            },
+        );
+        let screen = text(&draw(&mut app, 70, 12)).join("\n");
+        assert!(screen.contains("Discovery notes"), "{screen}");
+        assert!(screen.contains("(exit 127)"), "{screen}");
     }
 
     #[test]
