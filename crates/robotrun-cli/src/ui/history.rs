@@ -42,6 +42,8 @@ const MESSAGE_LINES: usize = 2;
 const PINNED_ARTIFACTS: u16 = 12;
 /// The narrowest room the scope of a run is shown in (cut with `…`).
 const SCOPE_ROOM: usize = 6;
+/// The widest the merge review and the delete confirmation get.
+const DIALOG_WIDTH: u16 = 84;
 /// Directories the delete confirmation lists before "… N more".
 const DELETE_LISTED: usize = 8;
 
@@ -142,8 +144,8 @@ fn message_lines(message: &str, width: usize) -> Vec<String> {
 }
 
 /// Whole `pieces` laid out in lines of `width` cells; a piece that does not
-/// fit starts a new line indented by two columns.
-fn flow(pieces: Vec<Span<'static>>, width: usize) -> Vec<Line<'static>> {
+/// fit starts a new line indented by `indent` columns.
+fn flow(pieces: Vec<Span<'static>>, width: usize, indent: usize) -> Vec<Line<'static>> {
     let mut lines = vec![];
     let mut line: Vec<Span<'static>> = vec![];
     let mut used = 0;
@@ -152,8 +154,8 @@ fn flow(pieces: Vec<Span<'static>>, width: usize) -> Vec<Line<'static>> {
         if !line.is_empty() && used + piece_width > width {
             lines.push(Line::from(std::mem::take(&mut line)));
             let content = piece.content.trim_start().to_owned();
-            used = 2 + Span::raw(content.as_str()).width();
-            line.push(Span::raw("  "));
+            used = indent + Span::raw(content.as_str()).width();
+            line.push(Span::raw(" ".repeat(indent)));
             line.push(Span::styled(content, piece.style));
             continue;
         }
@@ -548,7 +550,7 @@ fn identity(app: &App, entry: &HistoryEntry, width: usize) -> Vec<Line<'static>>
     {
         title.push(Span::styled(format!(" · {}", meta.scope), theme::muted()));
     }
-    lines.extend(flow(title, width));
+    lines.extend(flow(title, width, 2));
     let merged = entry.merged_from();
     if !merged.is_empty() {
         let mut pieces = vec![Span::styled("merged oldest first:", theme::muted())];
@@ -563,7 +565,7 @@ fn identity(app: &App, entry: &HistoryEntry, width: usize) -> Vec<Line<'static>>
                 pieces.push(Span::styled(format!(" {source}{comma}"), theme::text()));
             }
         }
-        lines.extend(flow(pieces, width));
+        lines.extend(flow(pieces, width, 2));
     }
     if let Some(meta) = &entry.meta {
         let text = match &meta.environment {
@@ -686,11 +688,12 @@ fn item_line(app: &App, item: Item<'_>, width: usize) -> Line<'static> {
             Line::from(spans)
         }
         Item::Message(text, status) => {
+            // Italic, not dim: a dim red message is illegible on some themes.
             let style = match status {
                 Status::Pass => theme::muted(),
-                status => theme::fg(theme::status_color(status)).add_modifier(Modifier::DIM),
+                status => theme::fg(theme::status_color(status)),
             };
-            Line::styled(format!("    {text}"), style)
+            Line::styled(format!("    {text}"), style.add_modifier(Modifier::ITALIC))
         }
     }
 }
@@ -859,13 +862,13 @@ pub fn merge_review(frame: &mut Frame<'_>, app: &App, screen: Rect) {
         ]
         .concat(),
     ));
-    let height = modal_height(&lines, 84, screen);
+    let height = modal_height(&lines, DIALOG_WIDTH, screen);
     let title = format!(
         "Merge {} run{} with rebot",
         sources.len(),
         plural(sources.len())
     );
-    let inner = chrome::modal(frame, screen, 84, height, dialog_block(title));
+    let inner = chrome::modal(frame, screen, DIALOG_WIDTH, height, dialog_block(title));
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
@@ -933,11 +936,18 @@ pub fn delete_confirm(frame: &mut Frame<'_>, app: &App, ids: &[String], screen: 
             },
             theme::muted(),
         ));
+        // Laid out here so a long list wraps under its run, not the margin.
+        let inner = usize::from(DIALOG_WIDTH.min(screen.width.saturating_sub(2))).saturating_sub(6);
         for (id, lost) in losing {
-            lines.push(Line::from(vec![
+            let mut pieces = vec![
                 Span::styled(format!("  {id}"), theme::text()),
-                Span::styled(format!("  loses {}", lost.join(", ")), theme::dim()),
-            ]));
+                Span::styled("  loses".to_owned(), theme::dim()),
+            ];
+            for (at, source) in lost.iter().enumerate() {
+                let comma = if at + 1 < lost.len() { "," } else { "" };
+                pieces.push(Span::styled(format!(" {source}{comma}"), theme::dim()));
+            }
+            lines.extend(flow(pieces, inner, 4));
         }
     }
     lines.push(Line::raw(""));
@@ -949,9 +959,9 @@ pub fn delete_confirm(frame: &mut Frame<'_>, app: &App, ids: &[String], screen: 
         ]
         .concat(),
     ));
-    let height = modal_height(&lines, 84, screen);
+    let height = modal_height(&lines, DIALOG_WIDTH, screen);
     let title = format!("Delete {} run{}?", ids.len(), plural(ids.len()));
-    let inner = chrome::modal(frame, screen, 84, height, dialog_block(title));
+    let inner = chrome::modal(frame, screen, DIALOG_WIDTH, height, dialog_block(title));
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
@@ -1260,7 +1270,7 @@ pub(crate) mod tests {
         assert_eq!(message + 2, at("↷ Third"));
         let (x, y) = find(&buffer, "word").unwrap();
         assert_eq!(buffer[(x, y)].fg, theme::FAIL);
-        assert!(buffer[(x, y)].modifier.contains(Modifier::DIM));
+        assert!(buffer[(x, y)].modifier.contains(Modifier::ITALIC));
         // rebot's notes are shown as written.
         assert_eq!(
             screen[at("✓ Second") + 1].trim(),
@@ -1468,7 +1478,7 @@ pub(crate) mod tests {
             Span::raw(" first,"),
             Span::raw(" second"),
         ];
-        let lines: Vec<String> = flow(pieces, 14).iter().map(Line::to_string).collect();
+        let lines: Vec<String> = flow(pieces, 14, 2).iter().map(Line::to_string).collect();
         assert_eq!(lines, ["label: first,", "  second"]);
     }
 
