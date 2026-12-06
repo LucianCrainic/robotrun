@@ -1,15 +1,41 @@
 //! Environment selection: discovery results, probes, the active environment
 //! and how plans use it (ADR 0002 D4).
 //!
-//! Skeleton: Phase 1b fills in the bodies marked "Stub".
-use super::Session;
+//! Resolution, highest precedence first: the CLI's executable (`Cli`) > the
+//! remembered interpreter when discovery lists it (`Remembered`) >
+//! `environments.default` by name or path (`Default`) > the first project
+//! environment whose probe found Robot, waiting while an earlier one is
+//! pending (`Project`) > the `$VIRTUAL_ENV` entry (`Active`) > `robot.command`
+//! on `PATH` (`Path`). A pick in the picker (`Picked`) wins for the rest of the
+//! session. While resolution waits (`Resolving`), runs use the chain without
+//! the waiting step.
+use super::{Session, notify};
 use crate::{
     config::Config,
-    environments::{ActiveEnvironment, DiscoveryInput, EnvReason, Environment},
+    dirs::expand_tilde,
+    environments::{ActiveEnvironment, DiscoveryInput, EnvReason, EnvSource, Environment, Probe},
     execution::{ExecutionPlan, Scope, plan},
-    protocol::{Command, CoreEvent, Effect},
+    protocol::{Command, CoreEvent, Effect, Notice},
 };
-use std::{collections::HashSet, time::Instant};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+/// Session-side environment bookkeeping besides the list and the active one.
+#[derive(Debug, Default)]
+pub(super) struct Selection {
+    /// What `restore` asked to discover; `None` discovers nothing.
+    discovery: Option<DiscoveryInput>,
+    /// `EnvironmentsDiscovered` arrived at least once.
+    discovered: bool,
+    /// A `RefreshEnvironments` awaits its list.
+    refreshing: bool,
+    /// Whether to prompt was decided (probes settled once after discovery).
+    prompt_decided: bool,
+}
 
 /// The environment before `restore`: the CLI's executable, else `robot.command` on `PATH`.
 pub(super) fn initial_environment(config: &Config) -> ActiveEnvironment {
@@ -32,6 +58,21 @@ pub(super) fn initial_environment(config: &Config) -> ActiveEnvironment {
     }
 }
 
+/// An interpreter path as a program argument.
+fn program(interpreter: &Path) -> String {
+    interpreter.to_string_lossy().into_owned()
+}
+
+/// Whether `default` (`environments.default`) names `environment` or its root
+/// or interpreter path (`~` expanded).
+fn matches_default(environment: &Environment, default: &str, home: &Path) -> bool {
+    if environment.name == default {
+        return true;
+    }
+    let path = expand_tilde(Path::new(default), home);
+    path == environment.root || path == environment.interpreter
+}
+
 impl Session {
     /// Every discovered environment, in display order.
     pub fn environments(&self) -> &[Environment] {
@@ -44,10 +85,9 @@ impl Session {
     /// The active environment's entry, when it is a discovered environment.
     pub fn active_environment(&self) -> Option<&Environment> {
         match &self.environment {
-            ActiveEnvironment::Environment { interpreter, .. } => self
-                .environments
-                .iter()
-                .find(|environment| &environment.interpreter == interpreter),
+            ActiveEnvironment::Environment { interpreter, .. } => {
+                self.find_environment(interpreter)
+            }
             _ => None,
         }
     }
@@ -57,42 +97,369 @@ impl Session {
     }
 
     /// `RefreshEnvironments`, `SelectEnvironment`, `SelectRobotCommand`.
-    ///
-    /// Stub: ignored.
     pub(super) fn apply_environments(&mut self, command: Command, now: Instant) -> Vec<Effect> {
-        let _ = (command, now);
-        vec![]
+        let _ = now;
+        match command {
+            Command::RefreshEnvironments => match &self.environment_selection.discovery {
+                Some(input) => {
+                    self.environment_selection.refreshing = true;
+                    vec![Effect::DiscoverEnvironments(Box::new(input.clone()))]
+                }
+                None => vec![],
+            },
+            Command::SelectEnvironment { interpreter } => {
+                if self.run.active() {
+                    return notify(Notice::EnvironmentLocked);
+                }
+                let Some(environment) = self.find_environment(&interpreter) else {
+                    return vec![];
+                };
+                let notice = match &environment.probe {
+                    Probe::Ready { robot: None, .. } => Notice::EnvironmentWithoutRobot {
+                        name: environment.name.clone(),
+                    },
+                    Probe::Ready { robot, .. } => Notice::EnvironmentSelected {
+                        name: environment.name.clone(),
+                        robot: robot.clone(),
+                    },
+                    Probe::Pending | Probe::Failed(_) => Notice::EnvironmentSelected {
+                        name: environment.name.clone(),
+                        robot: None,
+                    },
+                };
+                self.environment = ActiveEnvironment::Environment {
+                    interpreter: interpreter.clone(),
+                    reason: EnvReason::Picked,
+                };
+                self.environment_warning = None;
+                self.state.environment = Some(interpreter.clone());
+                let mut effects = self.save_state();
+                effects.push(Effect::Notify(notice));
+                effects.push(Effect::CheckEnvironment {
+                    program: program(&interpreter),
+                    python: true,
+                });
+                effects
+            }
+            Command::SelectRobotCommand => {
+                if self.run.active() {
+                    return notify(Notice::EnvironmentLocked);
+                }
+                let robot = self.config.robot.clone();
+                self.environment = ActiveEnvironment::Command {
+                    program: robot.clone(),
+                    python: false,
+                    reason: EnvReason::Picked,
+                };
+                self.environment_warning = None;
+                self.state.environment = None;
+                let mut effects = self.save_state();
+                effects.push(Effect::Notify(Notice::EnvironmentSelected {
+                    name: robot.clone(),
+                    robot: None,
+                }));
+                effects.push(Effect::CheckEnvironment {
+                    program: robot,
+                    python: false,
+                });
+                effects
+            }
+            _ => vec![],
+        }
     }
 
     /// `EnvironmentsDiscovered`, `EnvironmentProbed`, `EnvironmentChecked`.
-    ///
-    /// Stub: ignored.
     pub(super) fn handle_environments(&mut self, event: CoreEvent, now: Instant) -> Vec<Effect> {
-        let _ = (event, now);
-        vec![]
+        let _ = now;
+        match event {
+            CoreEvent::EnvironmentsDiscovered(found) => self.discovered(found),
+            CoreEvent::EnvironmentProbed { interpreter, probe } => {
+                let mut known = false;
+                for environment in &mut self.environments {
+                    if environment.interpreter == interpreter {
+                        environment.probe = probe.clone();
+                        known = true;
+                    }
+                }
+                if !known {
+                    return vec![];
+                }
+                let mut effects = self.resolve_environment();
+                effects.extend(self.prompt_environment());
+                effects
+            }
+            CoreEvent::EnvironmentChecked { warning } => {
+                self.environment_warning = warning;
+                vec![]
+            }
+            _ => vec![],
+        }
     }
 
     /// Part of `restore`: start discovery and resolve the startup environment
     /// (reads `self.state` for the remembered one).
-    ///
-    /// Stub: nothing.
     pub(super) fn restore_environments(
         &mut self,
         discovery: Option<DiscoveryInput>,
         now: Instant,
     ) -> Vec<Effect> {
-        let _ = (discovery, now);
-        vec![]
+        let _ = now;
+        let Some(input) = discovery else {
+            return vec![];
+        };
+        self.environment_selection.discovery = Some(input.clone());
+        let mut effects = self.resolve_environment();
+        effects.insert(0, Effect::DiscoverEnvironments(Box::new(input)));
+        effects
     }
 
     /// Plan a test run of `selected` in `scope` with the active environment.
-    ///
-    /// Stub: plans with the configured executable, as in ADR 0001.
     pub(super) fn plan_for(
         &self,
         selected: &HashSet<String>,
         scope: Scope,
     ) -> anyhow::Result<ExecutionPlan> {
-        plan(&self.project, &self.config, selected, &self.compiled, scope)
+        let (program, python, virtual_env) = self.run_program();
+        let config = if python {
+            if self.config.python.as_deref() == Some(program.as_str()) {
+                Cow::Borrowed(&self.config)
+            } else {
+                let mut config = self.config.clone();
+                config.python = Some(program);
+                Cow::Owned(config)
+            }
+        } else if self.config.python.is_none() && self.config.robot == program {
+            Cow::Borrowed(&self.config)
+        } else {
+            let mut config = self.config.clone();
+            config.python = None;
+            config.robot = program;
+            Cow::Owned(config)
+        };
+        let mut plan = plan(&self.project, &config, selected, &self.compiled, scope)?;
+        plan.virtual_env = virtual_env;
+        Ok(plan)
+    }
+
+    /// What a run starts now: `(program, python, virtual_env)`. `python` means
+    /// `program -m …`; `virtual_env` is the environment root the child runs in.
+    /// While resolving, this is the fallback without the waiting step. Shared
+    /// with history (`rebot --merge`).
+    pub(super) fn run_program(&self) -> (String, bool, Option<PathBuf>) {
+        match self.effective_environment().as_ref() {
+            ActiveEnvironment::Environment { interpreter, .. } => (
+                program(interpreter),
+                true,
+                self.run_environment()
+                    .map(|environment| environment.root.clone()),
+            ),
+            ActiveEnvironment::Command {
+                program, python, ..
+            } => (program.clone(), *python, None),
+            // `effective_environment` never waits.
+            ActiveEnvironment::Resolving => (self.config.robot.clone(), false, None),
+        }
+    }
+
+    /// The discovered environment a run starts in now, if any (see `run_program`).
+    pub(super) fn run_environment(&self) -> Option<&Environment> {
+        match self.effective_environment().as_ref() {
+            ActiveEnvironment::Environment { interpreter, .. } => {
+                self.find_environment(interpreter)
+            }
+            _ => None,
+        }
+    }
+
+    fn find_environment(&self, interpreter: &Path) -> Option<&Environment> {
+        self.environments
+            .iter()
+            .find(|environment| environment.interpreter == interpreter)
+    }
+
+    /// The active environment, or while resolving the fallback a run uses.
+    fn effective_environment(&self) -> Cow<'_, ActiveEnvironment> {
+        match &self.environment {
+            ActiveEnvironment::Resolving => Cow::Owned(self.resolution(false)),
+            environment => Cow::Borrowed(environment),
+        }
+    }
+
+    /// Store a discovered list, keeping earlier probes of the same interpreters;
+    /// probe what is unprobed (everything after a refresh) and resolve.
+    fn discovered(&mut self, found: Vec<Environment>) -> Vec<Effect> {
+        let refreshed = std::mem::take(&mut self.environment_selection.refreshing);
+        let mut probes: HashMap<PathBuf, Probe> = self
+            .environments
+            .drain(..)
+            .map(|environment| (environment.interpreter, environment.probe))
+            .collect();
+        self.environments = found
+            .into_iter()
+            .map(|mut environment| {
+                if let Some(probe) = probes.remove(&environment.interpreter) {
+                    environment.probe = probe;
+                }
+                environment
+            })
+            .collect();
+        self.environment_selection.discovered = true;
+        let unprobed: Vec<PathBuf> = self
+            .environments
+            .iter()
+            .filter(|environment| refreshed || environment.probe == Probe::Pending)
+            .map(|environment| environment.interpreter.clone())
+            .collect();
+        let mut effects = vec![];
+        if !unprobed.is_empty() {
+            effects.push(Effect::ProbeEnvironments(unprobed));
+        }
+        if refreshed {
+            effects.push(Effect::Notify(Notice::EnvironmentsRefreshed {
+                found: self.environments.len(),
+            }));
+        }
+        effects.extend(self.resolve_environment());
+        effects.extend(self.prompt_environment());
+        effects
+    }
+
+    /// Re-run startup resolution unless the CLI or a pick decided it; a newly
+    /// resolved environment is checked.
+    fn resolve_environment(&mut self) -> Vec<Effect> {
+        if self.environment_selection.discovery.is_none() || self.config.executable_override {
+            return vec![];
+        }
+        if let ActiveEnvironment::Environment { reason, .. }
+        | ActiveEnvironment::Command { reason, .. } = &self.environment
+            && matches!(reason, EnvReason::Picked | EnvReason::Cli)
+        {
+            return vec![];
+        }
+        let resolved = self.resolution(true);
+        if resolved == self.environment {
+            return vec![];
+        }
+        self.environment = resolved;
+        match &self.environment {
+            ActiveEnvironment::Environment { interpreter, .. } => {
+                vec![Effect::CheckEnvironment {
+                    program: program(interpreter),
+                    python: true,
+                }]
+            }
+            // `robot.command` was checked at startup (`Project::warnings`).
+            ActiveEnvironment::Command { .. } | ActiveEnvironment::Resolving => {
+                self.environment_warning = None;
+                vec![]
+            }
+        }
+    }
+
+    /// The startup environment (ADR 0002 D4). With `wait`, a pending discovery
+    /// or project probe gives `Resolving`; without it, that step is skipped.
+    fn resolution(&self, wait: bool) -> ActiveEnvironment {
+        let fallback = initial_environment(&self.config);
+        if self.config.executable_override {
+            return fallback;
+        }
+        if !self.environment_selection.discovered && wait {
+            return ActiveEnvironment::Resolving;
+        }
+        let pick = |interpreter: &Path, reason| ActiveEnvironment::Environment {
+            interpreter: interpreter.to_path_buf(),
+            reason,
+        };
+        if let Some(remembered) = &self.state.environment
+            && self.find_environment(remembered).is_some()
+        {
+            return pick(remembered, EnvReason::Remembered);
+        }
+        let default = self.config.environments.default.trim();
+        if !default.is_empty() {
+            let home = self
+                .environment_selection
+                .discovery
+                .as_ref()
+                .map(|input| input.home.clone())
+                .unwrap_or_default();
+            if let Some(environment) = self
+                .environments
+                .iter()
+                .find(|environment| matches_default(environment, default, &home))
+            {
+                return pick(&environment.interpreter, EnvReason::Default);
+            }
+        }
+        for environment in &self.environments {
+            if environment.source != EnvSource::Project {
+                continue;
+            }
+            match &environment.probe {
+                Probe::Pending if wait => return ActiveEnvironment::Resolving,
+                Probe::Pending => break,
+                Probe::Ready { robot: Some(_), .. } => {
+                    return pick(&environment.interpreter, EnvReason::Project);
+                }
+                Probe::Ready { robot: None, .. } | Probe::Failed(_) => {}
+            }
+        }
+        let active = self
+            .environment_selection
+            .discovery
+            .as_ref()
+            .and_then(|input| input.vars.get("VIRTUAL_ENV"))
+            .filter(|root| !root.is_empty())
+            .map(PathBuf::from);
+        if let Some(root) = active
+            && let Some(environment) = self
+                .environments
+                .iter()
+                .find(|environment| environment.root == root)
+        {
+            return pick(&environment.interpreter, EnvReason::Active);
+        }
+        fallback
+    }
+
+    /// `PromptEnvironment`, decided once when the first discovery's probes
+    /// settle: no CLI override, no remembered choice, no default, nothing
+    /// picked, and more than one environment with Robot.
+    fn prompt_environment(&mut self) -> Vec<Effect> {
+        let selection = &self.environment_selection;
+        if selection.prompt_decided
+            || !selection.discovered
+            || self
+                .environments
+                .iter()
+                .any(|environment| environment.probe == Probe::Pending)
+        {
+            return vec![];
+        }
+        self.environment_selection.prompt_decided = true;
+        let picked = matches!(
+            self.environment,
+            ActiveEnvironment::Environment {
+                reason: EnvReason::Picked,
+                ..
+            } | ActiveEnvironment::Command {
+                reason: EnvReason::Picked,
+                ..
+            }
+        );
+        let with_robot = self
+            .environments
+            .iter()
+            .filter(|environment| matches!(environment.probe, Probe::Ready { robot: Some(_), .. }))
+            .count();
+        if self.config.executable_override
+            || self.state.environment.is_some()
+            || !self.config.environments.default.trim().is_empty()
+            || picked
+            || with_robot < 2
+        {
+            return vec![];
+        }
+        vec![Effect::PromptEnvironment]
     }
 }
