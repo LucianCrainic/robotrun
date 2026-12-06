@@ -95,6 +95,27 @@ impl Session {
     pub fn environment_warning(&self) -> Option<&str> {
         self.environment_warning.as_deref()
     }
+    /// Whether an environment discovery is under way.
+    ///
+    /// Context: until the first `EnvironmentsDiscovered` arrives the list is
+    /// empty, and a front end cannot tell "nothing found" from "not looked
+    /// yet"; after `RefreshEnvironments` the old list stays shown while the
+    /// new one is gathered.
+    ///
+    /// Decision: true from the `DiscoverEnvironments` effect (`restore` with
+    /// a discovery, or `RefreshEnvironments`) until the next
+    /// `EnvironmentsDiscovered`. Discovery has no failure event: the engine
+    /// answers a failed or panicking discovery with an empty list, which
+    /// ends the scan like any other. Without a discovery (`restore` with
+    /// `discovery: None`) nothing is ever scanning. Pure state: the session
+    /// does no I/O to answer it.
+    ///
+    /// Consequence: an empty list with `environments_scanning() == false` is
+    /// a finished scan that found nothing (the picker's empty state).
+    pub fn environments_scanning(&self) -> bool {
+        let selection = &self.environment_selection;
+        selection.refreshing || (selection.discovery.is_some() && !selection.discovered)
+    }
 
     /// `RefreshEnvironments`, `SelectEnvironment`, `SelectRobotCommand`.
     pub(super) fn apply_environments(&mut self, command: Command, now: Instant) -> Vec<Effect> {
@@ -461,5 +482,60 @@ impl Session {
             return vec![];
         }
         vec![Effect::PromptEnvironment]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        config::Config,
+        environments::DiscoveryInput,
+        model::Project,
+        protocol::{Command, CoreEvent, Effect},
+        session::{Restore, Session},
+    };
+    use std::{path::PathBuf, time::Instant};
+
+    fn discovering(effects: &[Effect]) -> bool {
+        (effects.iter()).any(|effect| matches!(effect, Effect::DiscoverEnvironments(_)))
+    }
+
+    #[test]
+    fn scanning_lasts_from_each_discovery_to_its_answer() {
+        let now = Instant::now();
+        let mut session = Session::new(Project::default(), Config::default(), true);
+        assert!(!session.environments_scanning(), "nothing asked yet");
+        let input = DiscoveryInput {
+            project: PathBuf::from("/project"),
+            home: PathBuf::from("/home/user"),
+            vars: Default::default(),
+            search_paths: vec![],
+            include: vec![],
+        };
+        let restore = Restore {
+            discovery: Some(input),
+            ..Restore::default()
+        };
+        assert!(discovering(&session.restore(restore, now)));
+        assert!(session.environments_scanning(), "before the first list");
+        session.handle(CoreEvent::EnvironmentsDiscovered(vec![]), now);
+        assert!(!session.environments_scanning(), "an empty list ends it");
+        let effects = session.apply(Command::RefreshEnvironments, now);
+        assert!(discovering(&effects));
+        assert!(session.environments_scanning(), "a rescan");
+        session.handle(CoreEvent::EnvironmentsDiscovered(vec![]), now);
+        assert!(!session.environments_scanning());
+    }
+
+    #[test]
+    fn without_a_discovery_nothing_is_ever_scanning() {
+        let now = Instant::now();
+        let mut session = Session::new(Project::default(), Config::default(), true);
+        session.restore(Restore::default(), now);
+        assert!(!session.environments_scanning());
+        assert!(!discovering(
+            &session.apply(Command::RefreshEnvironments, now)
+        ));
+        assert!(!session.environments_scanning());
     }
 }
