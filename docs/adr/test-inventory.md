@@ -349,3 +349,17 @@ run it with `cargo test -p robotrun-gui`. Every GUI test:
 - `view_model::tests::status_roles_map_statuses_and_running`
 - `view_model::tests::tree_row_checkbox_is_all_some_or_none`
 - `view_model::tests::tree_rows_follow_core_visible_nodes_and_split_codes`
+
+## Gate 6 — 255 tests outside the GUI (253 at Gate 4 + 2 new) and 25 GUI tests, 0 skipped
+
+Every Gate 4 name is present (`--list` compared). Added after the independent review
+(ADR 0001 §14):
+
+- `ending_a_run_closes_a_cancel_prompt_reopened_meanwhile` (crates/robotrun-core/tests/session.rs)
+- `verdict_ranks_the_run_and_treats_robot_error_codes_as_execution_errors` (crates/robotrun-core/tests/session.rs)
+
+Changed: `cancelling_during_launch_kills_the_version_probe` (core) and
+the PTY test of the same name wait for the probe's process group to
+disappear instead of checking once; `shutdown_waits_for_a_pending_launch_then_reaps_its_run`
+uses a 3 s probe; the GUI's `progress_text_counts_and_times_the_run` expects the verdict
+("Failed") instead of "Idle" once the run has finished.

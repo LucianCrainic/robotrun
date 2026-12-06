@@ -11,7 +11,7 @@ use robotrun_core::{
     model::{Project, Suite, Test},
     session::{
         CancelPrompt, Command, CoreEvent, Effect, FilterField, Notice, Operator, ReviewBlocked,
-        RunOutcome, RunPhase, Session,
+        RunOutcome, RunPhase, Session, Verdict,
     },
     tree::NodeKind,
 };
@@ -1867,6 +1867,30 @@ fn event_start_cancelled_measures_elapsed_from_now_and_exits_after_quit() {
 }
 
 #[test]
+fn ending_a_run_closes_a_cancel_prompt_reopened_meanwhile() {
+    // A cancel is confirmed during the launch, then Quit reopens the prompt before
+    // the engine's answer arrives: once the run has ended there is nothing to stop.
+    let endings = [
+        CoreEvent::StartCancelled,
+        CoreEvent::StartLost,
+        CoreEvent::RunLost,
+    ];
+    for ending in endings {
+        let (_directory, mut s) = small();
+        start_node(&mut s, "sub/");
+        cmd(&mut s, Command::RequestCancel);
+        cmd(&mut s, Command::ConfirmCancel);
+        cmd(&mut s, Command::Quit);
+        assert_eq!(s.cancel_prompt(), Some(CancelPrompt { quit: true }));
+        let label = format!("{ending:?}");
+        ev(&mut s, ending);
+        assert_eq!(s.run().phase, RunPhase::Idle, "{label}");
+        assert_eq!(s.cancel_prompt(), None, "{label}");
+        assert_eq!(cmd(&mut s, Command::Quit), [E::Exit], "{label}");
+    }
+}
+
+#[test]
 fn event_start_lost_and_run_lost_end_the_run_without_exiting() {
     let (_directory, mut s) = small();
     start_node(&mut s, "sub/");
@@ -1915,6 +1939,46 @@ fn event_finished_reports_changed_statuses_then_ends_then_exits_after_quit() {
         ],
         "unchanged live statuses and unassociated results do not flash"
     );
+}
+
+#[test]
+fn verdict_ranks_the_run_and_treats_robot_error_codes_as_execution_errors() {
+    let finish = |code: Option<i32>, cancelled: bool, status: Status| {
+        let (directory, mut s) = small();
+        assert_eq!(s.run().verdict(), Verdict::Idle);
+        start_node(&mut s, "sub/");
+        assert_eq!(s.run().verdict(), Verdict::Running);
+        ev(&mut s, CoreEvent::Launched);
+        ev(
+            &mut s,
+            CoreEvent::Finished {
+                code,
+                cancelled,
+                elapsed: Duration::from_secs(1),
+                results: results(vec![
+                    result("Project.Suite.Test 0", Status::Pass),
+                    result("Project.Suite.Test 1", status),
+                    result("Project.Suite.Test 2", Status::Pass),
+                ]),
+            },
+        );
+        drop(directory);
+        s.run().verdict()
+    };
+    assert_eq!(finish(Some(0), false, Status::Pass), Verdict::Passed);
+    assert_eq!(finish(Some(1), false, Status::Fail), Verdict::Failed);
+    assert_eq!(finish(Some(1), true, Status::Fail), Verdict::Cancelled);
+    // Robot's error and interruption codes outrank a complete, reconciled result.
+    assert_eq!(
+        finish(Some(253), false, Status::Fail),
+        Verdict::ExecutionError
+    );
+    assert_eq!(
+        finish(Some(252), false, Status::Pass),
+        Verdict::ExecutionError
+    );
+    assert_eq!(finish(None, false, Status::Pass), Verdict::ExecutionError);
+    assert_eq!(finish(Some(250), false, Status::Fail), Verdict::Failed);
 }
 
 #[test]

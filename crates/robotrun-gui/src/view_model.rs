@@ -3,7 +3,7 @@
 use robotrun_core::{
     execution::results::Status,
     protocol::{Command, Effect, FilterField, Notice, RunOutcome},
-    session::{Review, ReviewBlocked, RunPhase, Session},
+    session::{Review, ReviewBlocked, RunPhase, Session, Verdict},
     tree::{Node, NodeKind},
 };
 use std::time::Instant;
@@ -153,13 +153,19 @@ pub fn progress_text(session: &Session, now: Instant) -> String {
     format!("✓ {passed}  ✗ {failed}  ↷ {skipped} / {total} · {elapsed:.1}s")
 }
 
-/// The run phase as a word for the status bar.
+/// The run phase, or once idle the last run's verdict, as a word for the status bar.
 pub fn phase_text(session: &Session) -> &'static str {
     match session.run().phase {
         RunPhase::Idle if session.refreshing() => "Refreshing",
-        RunPhase::Idle => "Idle",
         RunPhase::Launching => "Starting",
         RunPhase::Running => "Running",
+        RunPhase::Idle => match session.run().verdict() {
+            Verdict::Cancelled => "Cancelled",
+            Verdict::ExecutionError => "Execution error",
+            Verdict::Failed => "Failed",
+            Verdict::Passed => "Passed",
+            Verdict::Idle | Verdict::Running => "Idle",
+        },
     }
 }
 
@@ -627,7 +633,8 @@ mod tests {
                 ids.len()
             )
         );
-        assert_eq!(phase_text(&session), "Idle");
+        // Once idle, the status bar shows the run's verdict (one result failed).
+        assert_eq!(phase_text(&session), "Failed");
     }
 
     #[test]

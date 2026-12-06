@@ -309,8 +309,11 @@ mod fake {
             (!alive(pid)).then_some(())
         })
         .await;
-        // Its process group, including the `sleep`, is gone as well.
-        assert!(!group_alive(pid));
+        // Its process group, including the `sleep`, goes as well (SIGKILL is asynchronous).
+        wait_until(Duration::from_secs(3), "the probe's group to die", || {
+            (!group_alive(pid)).then_some(())
+        })
+        .await;
         assert!(!engine.path("run.pid").exists(), "the run never started");
         assert!(!engine.path("out").exists(), "no run directory was created");
         assert_eq!(core.shutdown().await, ShutdownReport::default());
@@ -350,7 +353,8 @@ mod fake {
 
     #[tokio::test]
     async fn shutdown_waits_for_a_pending_launch_then_reaps_its_run() {
-        let engine = FakeEngine::sleeping(1);
+        // Long enough that `shutdown()` surely starts while the probe still sleeps.
+        let engine = FakeEngine::sleeping(3);
         let (core, events) = Engine::spawn();
         core.execute(Effect::Start(Box::new(engine.plan())));
         let probe = engine.path("probe.pid");

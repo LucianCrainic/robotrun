@@ -281,8 +281,10 @@ fn cancelling_during_launch_kills_the_version_probe() {
     pty.wait_until(Duration::from_secs(3), "the probe to die", || {
         (!alive(pid)).then_some(())
     });
-    // Its process group, including the `sleep`, is gone as well.
-    assert!(unsafe { libc::kill(-pid, 0) } != 0);
+    // Its process group, including the `sleep`, goes as well (SIGKILL is asynchronous).
+    pty.wait_until(Duration::from_secs(3), "the probe's group to die", || {
+        (unsafe { libc::kill(-pid, 0) } != 0).then_some(())
+    });
     pty.pump(Duration::from_secs(1));
     assert!(!engine.path("run.pid").exists(), "the run never started");
     assert!(!engine.path("out").exists(), "no run directory was created");

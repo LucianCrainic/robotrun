@@ -52,6 +52,20 @@ pub enum RunPhase {
     Running,
 }
 
+/// The headline state of the active or most recent run, as every front-end shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Running,
+    Cancelled,
+    /// Reconciliation failed, or Robot ended without an exit code or with one
+    /// above 250 (Robot's own error and interruption codes).
+    ExecutionError,
+    /// No run yet.
+    Idle,
+    Failed,
+    Passed,
+}
+
 /// The active or most recent run.
 #[derive(Debug)]
 pub struct RunState {
@@ -78,6 +92,24 @@ pub struct RunState {
     result_tests: Vec<Option<usize>>,
 }
 impl RunState {
+    /// The run's verdict, most important first.
+    pub fn verdict(&self) -> Verdict {
+        if self.active() {
+            Verdict::Running
+        } else if self.cancelled {
+            Verdict::Cancelled
+        } else if self.result_error.is_some() {
+            Verdict::ExecutionError
+        } else if self.last_plan.is_none() && self.results.is_empty() {
+            Verdict::Idle
+        } else if self.last_plan.is_some() && self.exit_code.is_none_or(|code| code > 250) {
+            Verdict::ExecutionError
+        } else if self.results.iter().any(|r| r.status == Status::Fail) {
+            Verdict::Failed
+        } else {
+            Verdict::Passed
+        }
+    }
     fn idle() -> Self {
         Self {
             phase: RunPhase::Idle,
@@ -306,6 +338,8 @@ impl Session {
             }
             CoreEvent::StartCancelled => {
                 self.run.phase = RunPhase::Idle;
+                // Nothing is left to cancel: a prompt reopened during the launch goes too.
+                self.cancel_prompt = None;
                 self.run.cancelled = true;
                 self.run.elapsed = self
                     .run
@@ -316,6 +350,7 @@ impl Session {
             }
             CoreEvent::StartLost => {
                 self.run.phase = RunPhase::Idle;
+                self.cancel_prompt = None;
                 notify(Notice::StartLost)
             }
             CoreEvent::Output { stderr, line } => self.append_output(stderr, line),
@@ -327,6 +362,7 @@ impl Session {
             } => self.finish(code, cancelled, elapsed, results),
             CoreEvent::RunLost => {
                 self.run.phase = RunPhase::Idle;
+                self.cancel_prompt = None;
                 notify(Notice::RunLost)
             }
             CoreEvent::CancelFailed { error } => {

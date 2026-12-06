@@ -8,7 +8,10 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Wrap},
 };
-use robotrun_core::execution::results::{Status, TestResult};
+use robotrun_core::{
+    execution::results::{Status, TestResult},
+    session::Verdict,
+};
 use std::time::{Duration, Instant};
 
 /// Time spent by the active run, else the last run's duration.
@@ -327,25 +330,17 @@ fn summary_height(app: &App, area: Rect) -> u16 {
 /// The run's headline state: label, glyph and color.
 pub fn execution_status(app: &App) -> (&'static str, &'static str, Color) {
     let icons = theme::icons(app.session.config().icons);
-    let run = app.session.run();
-    if run.active() {
-        (
+    match app.session.run().verdict() {
+        Verdict::Running => (
             "RUNNING",
             theme::spinner(elapsed(app)),
             theme::accent_color(),
-        )
-    } else if run.cancelled {
-        ("CANCELLED", icons.skip, theme::YELLOW)
-    } else if run.result_error.is_some() {
-        ("EXECUTION ERROR", "!", theme::RED)
-    } else if run.last_plan.is_none() && run.results.is_empty() {
-        ("IDLE", icons.idle, theme::MUTED)
-    } else if run.last_plan.is_some() && run.exit_code.is_none_or(|code| code > 250) {
-        ("EXECUTION ERROR", "!", theme::RED)
-    } else if run.results.iter().any(|r| r.status == Status::Fail) {
-        ("FAILED", icons.fail, theme::RED)
-    } else {
-        ("PASSED", icons.pass, theme::GREEN)
+        ),
+        Verdict::Cancelled => ("CANCELLED", icons.skip, theme::YELLOW),
+        Verdict::ExecutionError => ("EXECUTION ERROR", "!", theme::RED),
+        Verdict::Idle => ("IDLE", icons.idle, theme::MUTED),
+        Verdict::Failed => ("FAILED", icons.fail, theme::RED),
+        Verdict::Passed => ("PASSED", icons.pass, theme::GREEN),
     }
 }
 

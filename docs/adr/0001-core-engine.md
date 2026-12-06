@@ -553,8 +553,37 @@ header, filters, actions, the three-suite tree, the inspector tabs and the statu
 stderr output. Not verified locally: Linux (CI `gui` job only) and Windows (unsupported
 by GPUI 0.2.2, no CI job).
 
+## 14. Phase 6 record (Gate 6): independent review
+
+A reviewer with no part in the implementation read this ADR and `develop...refactor/core-engine`
+(it ran the suites, looped the engine tests 60× and probed the crates). No orphaned
+processes or process-group regressions; `runner.rs` is unchanged apart from a test
+constructor. Findings and what was done:
+
+1. **Flaky assertion** (confirmed, 1 in 40): `cancelling_during_launch_kills_the_version_probe`
+   checked the probe's process group right after the probe died; SIGKILL to the group is
+   asynchronous. Fixed: wait for the group to disappear (also in the matching PTY test).
+2. **Verdict computed only in the TUI** (contract mismatch with §4): the header's
+   "EXECUTION ERROR" for an exit code that is missing or above 250 lived in
+   `ui/execution.rs`, so the GUI could call such a run "passed". The rule predates the
+   refactor. **API amendment:** `session::Verdict` and `RunState::verdict()` (additive)
+   now hold the rule; the TUI header maps it to the same labels (no visible change) and
+   the GUI status bar shows it once a run is idle (GUI change: "Failed"/"Passed"/… instead
+   of "Idle"). `RunOutcome` and every notice are unchanged.
+3. **Stale cancel prompt** (confirmed at Session level): a prompt reopened by Quit while
+   a cancelled launch was still unwinding survived `StartCancelled`, and confirming it
+   waited for an event that never came. Fixed: `StartCancelled`, `StartLost` and
+   `RunLost` close the prompt, as `StartFailed` and `Finished` already did.
+4. **Risk, accepted**: if the engine actor ever died, its event channel would close and
+   the session would stay Launching/Running. No panic path was found in the actor; a
+   follow-up could report `RunLost` when the event stream ends.
+5. **Possible timing flake** (not reproduced): `shutdown_waits_for_a_pending_launch_then_reaps_its_run`
+   assumed `shutdown()` starts within a 1 s probe. The probe now sleeps 3 s.
+
 ## 10. Deviations from the brief
 
 - D2: Phase 1 and Phase 2 merged.
 - D4: `Effect` includes front-end directives.
 - D10: panic paths in launch/refresh workers report instead of stalling.
+- §14: `session::Verdict` added to the frozen API after review (the run verdict moves
+  into core); the GUI status bar shows it.
