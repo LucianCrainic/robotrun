@@ -158,7 +158,7 @@ words (`FOR`, `IF`, `END` …) `Magenta`; continuation `...` `muted`; tags under
 ```
 
 - Delete confirm lists the directories that will be removed and names merged entries
-  whose sources disappear; `y`/`Enter` delete, `n`/`Esc` keep.
+  whose sources disappear; `y` deletes (never `Enter`, and not in the first 150 ms after the dialog opens), `n`/`Esc` keep; the list scrolls and the summary counts every run and pinned run.
 
 ## 6. Environment picker
 

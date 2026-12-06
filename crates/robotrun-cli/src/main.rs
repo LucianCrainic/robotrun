@@ -37,6 +37,12 @@ async fn run() -> Result<()> {
     let dirs = Dirs::from_env();
     let config_path = Config::resolve_path(cli.config.as_deref(), &dirs);
     if cli.init_config {
+        // Without a known home the default path would be relative to the
+        // current directory; write only where the user said.
+        anyhow::ensure!(
+            cli.config.is_some() || Dirs::known(&config_path),
+            "No home directory is known (HOME is unset); pass --config <file> to choose where to write"
+        );
         config::init_config(&config_path, cli.force)?;
         println!("{}", config_path.display());
         return Ok(());

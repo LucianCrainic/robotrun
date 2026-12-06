@@ -20,7 +20,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 use tokio::sync::Semaphore;
 
@@ -40,6 +40,9 @@ pub(super) struct Environments {
     permits: Arc<Semaphore>,
     /// The number of the latest `CheckEnvironment`; older checks answer nothing.
     checks: Arc<AtomicU64>,
+    /// How long one probe may take (`PROBE_TIMEOUT`; tests that hold probes
+    /// open on purpose raise it so a slow machine cannot time them out).
+    timeout: Duration,
 }
 
 impl Default for Environments {
@@ -48,6 +51,7 @@ impl Default for Environments {
             cache: Arc::default(),
             permits: Arc::new(Semaphore::new(PROBE_PARALLELISM)),
             checks: Arc::default(),
+            timeout: PROBE_TIMEOUT,
         }
     }
 }
@@ -102,6 +106,7 @@ impl Environments {
     fn probe(&self, interpreter: PathBuf) -> Job {
         let cache = self.cache.clone();
         let permits = self.permits.clone();
+        let timeout = self.timeout;
         Box::pin(async move {
             let modified = modified(&interpreter);
             let generation = match cache.lock() {
@@ -122,7 +127,7 @@ impl Environments {
             let probe = {
                 // The semaphore is never closed.
                 let _permit = permits.acquire().await;
-                environments::probe(&interpreter, PROBE_TIMEOUT).await
+                environments::probe(&interpreter, timeout).await
             };
             if let (Some(modified), Some(generation), Ok(mut cache)) =
                 (modified, generation, cache.lock())
@@ -151,13 +156,13 @@ mod tests {
     use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
 
     /// An interpreter that appends a line to `count` on every run, waits
-    /// (at most 2 s) until `gate` exists, and reports Python 3.12.3 with Robot 7.1.1.
+    /// (at most 30 s) until `gate` exists, and reports Python 3.12.3 with Robot 7.1.1.
     fn counting_interpreter(dir: &Path, name: &str, count: &Path, gate: &Path) -> PathBuf {
         let path = dir.join(name);
         fs::write(
             &path,
             format!(
-                "#!/bin/sh\necho run >> '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 40 ]; do sleep 0.05; i=$((i+1)); done\necho 3.12.3\necho 7.1.1\n",
+                "#!/bin/sh\necho run >> '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\necho 3.12.3\necho 7.1.1\n",
                 count.display(),
                 gate.display()
             ),
@@ -232,7 +237,12 @@ mod tests {
         let interpreters: Vec<_> = (0..PROBE_PARALLELISM + 2)
             .map(|i| counting_interpreter(temp.path(), &format!("python{i}"), &count, &gate))
             .collect();
-        let mut environments = Environments::default();
+        // The first probes wait at the gate until every permit is taken; on a
+        // loaded machine that can outlast the product's timeout.
+        let mut environments = Environments {
+            timeout: Duration::from_secs(60),
+            ..Environments::default()
+        };
         let jobs = environments.start(Effect::ProbeEnvironments(interpreters.clone()));
         assert_eq!(jobs.len(), interpreters.len());
         let handles: Vec<_> = jobs.into_iter().map(tokio::spawn).collect();
