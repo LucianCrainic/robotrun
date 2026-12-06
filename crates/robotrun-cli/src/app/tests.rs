@@ -1930,3 +1930,142 @@ fn search_field_edits_the_applied_filter_without_a_draft() {
     assert_eq!((app.input, app.view), (None, View::Explorer));
     assert_eq!(app.session.filter().search, "2");
 }
+
+// ---- escape sequences: notification and clipboard ----
+
+/// The bytes the event loop writes for the queued sequences.
+fn written(app: &mut App) -> Vec<u8> {
+    let mut out = vec![];
+    crate::ui::write_escapes(&mut out, &mut app.escapes).unwrap();
+    assert!(app.escapes.is_empty(), "written once");
+    out
+}
+/// Run `sub/` to the end with these statuses for Test 0, 1, 2.
+fn finish_with(app: &mut App, statuses: [Status; 3]) {
+    start(app, "sub/");
+    let tests = (NAMES.iter().zip(statuses))
+        .map(|(name, status)| result(&format!("Project.Suite.{name}"), status))
+        .collect();
+    finish(app, results(tests));
+}
+
+#[test]
+fn a_finished_run_rings_or_notifies_only_as_configured() {
+    use crate::config::Notify;
+    let (pass, fail) = (Status::Pass, Status::Fail);
+    for (notify, statuses, bytes) in [
+        (Notify::Off, [pass, fail, pass], &b""[..]),
+        (Notify::Bell, [pass, fail, pass], b"\x07"),
+        (
+            Notify::Osc,
+            [pass, fail, pass],
+            "\x1b]9;robotrun: FAILED · ✓2 ✗1\x07".as_bytes(),
+        ),
+        (
+            Notify::Osc,
+            [pass, pass, pass],
+            "\x1b]9;robotrun: PASSED · ✓3\x07".as_bytes(),
+        ),
+    ] {
+        let (_directory, mut app) = small();
+        app.tui.notify = notify;
+        start(&mut app, "sub/");
+        assert!(app.escapes.is_empty(), "a start says nothing");
+        let tests = (NAMES.iter().zip(statuses))
+            .map(|(name, status)| result(&format!("Project.Suite.{name}"), status))
+            .collect();
+        finish(&mut app, results(tests));
+        assert_eq!(written(&mut app), bytes, "{notify:?}");
+    }
+    // A cancelled run says so.
+    let (_directory, mut app) = small();
+    app.tui.notify = Notify::Osc;
+    start(&mut app, "sub/");
+    event(
+        &mut app,
+        CoreEvent::Finished {
+            code: None,
+            cancelled: true,
+            elapsed: Duration::ZERO,
+            results: results(vec![result("Project.Suite.Test 0", Status::Pass)]),
+        },
+    );
+    assert_eq!(
+        String::from_utf8(written(&mut app)).unwrap(),
+        "\x1b]9;robotrun: CANCELLED · ✓1\x07"
+    );
+}
+
+#[test]
+fn y_copies_the_long_name_or_the_run_directory_over_osc_52() {
+    let (_directory, mut app) = small();
+    let copied = |app: &mut App, text: &str| {
+        assert_eq!(app.escapes, vec![crate::ui::osc::copy(text).0]);
+        app.escapes.clear();
+    };
+    // Rows: sub/, Suite, Test 0, Test 1, Test 2.
+    app.cursor = 2;
+    key(&mut app, KeyCode::Char('y'));
+    copied(&mut app, "Project.Suite.Test 0");
+    let toast = app.toast.clone().unwrap();
+    assert_eq!(toast.text, "Copied the test name · Project.Suite.Test 0");
+    assert!(!toast.error);
+    app.cursor = 1;
+    key(&mut app, KeyCode::Char('y'));
+    copied(&mut app, "Project.Suite");
+    let toast = app.toast.clone().unwrap().text;
+    assert!(toast.starts_with("Copied the suite name"), "{toast}");
+    // A directory has no Robot name of its own here.
+    app.cursor = 0;
+    key(&mut app, KeyCode::Char('y'));
+    assert!(app.escapes.is_empty());
+    let toast = app.toast.clone().unwrap().text;
+    assert!(toast.starts_with("Move to a test"), "{toast}");
+    // From Source (and Output) it is the cursor's test too.
+    app.cursor = 3;
+    app.show_pane(Pane::Source);
+    key(&mut app, KeyCode::Char('y'));
+    copied(&mut app, "Project.Suite.Test 1");
+    // History: the run's directory.
+    finish_with(&mut app, [Status::Pass, Status::Fail, Status::Pass]);
+    app.escapes.clear();
+    app.show_pane(Pane::History);
+    key(&mut app, KeyCode::Char('y'));
+    let dir = app.session.history()[0].dir.clone();
+    copied(&mut app, &dir.to_string_lossy());
+    let toast = app.toast.clone().unwrap().text;
+    assert!(toast.starts_with("Copied the run directory · "), "{toast}");
+}
+
+#[test]
+fn shift_y_in_source_copies_the_result_message() {
+    let (_directory, mut app) = small();
+    app.cursor = 3;
+    app.show_pane(Pane::Source);
+    key(&mut app, KeyCode::Char('Y'));
+    assert!(app.escapes.is_empty());
+    assert_eq!(
+        app.toast.as_ref().unwrap().text,
+        "No result message to copy"
+    );
+    start(&mut app, "sub/");
+    let mut failed = result("Project.Suite.Test 1", Status::Fail);
+    failed.message = "Expected 1 but got 2\n\tsee log".into();
+    finish(&mut app, results(vec![failed]));
+    app.show_pane(Pane::Source);
+    app.escapes.clear();
+    key(&mut app, KeyCode::Char('Y'));
+    assert_eq!(
+        app.escapes,
+        vec![crate::ui::osc::copy("Expected 1 but got 2\n\tsee log").0]
+    );
+    assert_eq!(
+        app.toast.as_ref().unwrap().text,
+        "Copied the result message"
+    );
+    // Outside Source, `Y` is not bound.
+    app.escapes.clear();
+    app.detail_focus = false;
+    key(&mut app, KeyCode::Char('Y'));
+    assert!(app.escapes.is_empty());
+}

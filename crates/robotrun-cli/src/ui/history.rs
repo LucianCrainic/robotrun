@@ -214,9 +214,15 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         (list, detail)
     };
     if !list.is_empty() {
-        list_rows(frame, app, list, focused && list_focus);
+        let offset = list_rows(frame, app, list, focused && list_focus);
+        app.regions.history_list = Some(super::mouse::Rows {
+            area: list,
+            offset,
+            total: entries,
+        });
     }
     if !detail.is_empty() {
+        app.regions.history_detail = Some(detail);
         detail_rows(frame, app, detail, focused && !list_focus);
     }
 }
@@ -509,7 +515,8 @@ fn run_row(app: &App, row: &Row, columns: &Columns, width: usize) -> Line<'stati
     Line::from(spans)
 }
 
-fn list_rows(frame: &mut Frame<'_>, app: &App, area: Rect, focused: bool) {
+/// Draws the rows that fit; returns the first row drawn.
+fn list_rows(frame: &mut Frame<'_>, app: &App, area: Rect, focused: bool) -> usize {
     let history = app.session.history();
     let height = usize::from(area.height);
     let cursor = app.history.cursor.min(history.len().saturating_sub(1));
@@ -527,6 +534,7 @@ fn list_rows(frame: &mut Frame<'_>, app: &App, area: Rect, focused: bool) {
         .collect();
     frame.render_widget(Paragraph::new(lines), area);
     chrome::scrollbar(frame, area, offset, height, history.len(), focused);
+    offset
 }
 
 // ---- the cursor's run ----

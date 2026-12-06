@@ -20,6 +20,19 @@ pub enum Layout {
     Detail,
 }
 
+/// What the TUI does when a run finishes (`tui.notify`).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Notify {
+    /// Nothing.
+    #[default]
+    Off,
+    /// The terminal bell (`BEL`).
+    Bell,
+    /// A desktop notification through OSC 9 (`ESC ] 9 ; text BEL`).
+    Osc,
+}
+
 /// `[tui]`: every key has a default; unknown keys are errors.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields, expecting = "a table")]
@@ -38,7 +51,10 @@ pub struct TuiConfig {
     pub syntax_highlighting: bool,
     /// The cursor follows the running test until the user moves it.
     pub follow_running: bool,
+    /// Clicks and the wheel (mouse capture; terminal text selection then
+    /// needs Shift, or Option in iTerm2).
     pub mouse: bool,
+    pub notify: Notify,
 }
 
 impl Default for TuiConfig {
@@ -53,6 +69,7 @@ impl Default for TuiConfig {
             syntax_highlighting: true,
             follow_running: true,
             mouse: false,
+            notify: Notify::Off,
         }
     }
 }

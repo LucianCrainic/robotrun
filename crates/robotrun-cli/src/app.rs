@@ -1,8 +1,13 @@
 //! Front-end state and key handling. Keys resolve through the keymap table
 //! (`ui/keymap.rs`) to actions; actions become `Command`s for the core
 //! `Session`; everything kept here is view state (ADR 0001 §4).
-use crate::config::TuiConfig;
-use crate::ui::keymap::{self, Action, Context};
+use crate::config::{Notify, TuiConfig};
+use crate::ui::{
+    chrome,
+    keymap::{self, Action, Context},
+    mouse::Regions,
+    osc,
+};
 use crossterm::event::{KeyEvent, KeyEventKind};
 use robotrun_core::{
     config::Config,
@@ -22,6 +27,7 @@ use std::{
 
 pub mod history;
 pub mod layout;
+mod mouse;
 pub mod picker;
 
 pub use history::{HistoryFocus, HistoryView, Opener};
@@ -134,6 +140,11 @@ pub struct App {
     pub opener: Opener,
     /// Collapsed to `~` in displayed paths.
     pub home: Option<PathBuf>,
+    /// Where the last frame drew what a click can hit (`tui.mouse`).
+    pub regions: Regions,
+    /// Escape sequences (clipboard, notification) the event loop writes
+    /// after the next frame.
+    pub escapes: Vec<String>,
     filter_view: Option<ViewSnapshot>,
 }
 
@@ -170,6 +181,8 @@ impl App {
             home: std::env::var_os("HOME")
                 .or_else(|| std::env::var_os("USERPROFILE"))
                 .map(PathBuf::from),
+            regions: Regions::default(),
+            escapes: vec![],
             filter_view: None,
         };
         app.init_layout();
@@ -296,6 +309,100 @@ impl App {
         self.toast(text, is_error(notice));
     }
 
+    /// `tui.notify` when a run finishes: the bell, or a desktop notification
+    /// that says what the header says (`robotrun: FAILED · ✓8 ✗2`).
+    fn notify_finished(&mut self) {
+        match self.tui.notify {
+            Notify::Off => {}
+            Notify::Bell => self.escapes.push(osc::BELL.into()),
+            Notify::Osc => {
+                let text = self.finished_text();
+                self.escapes.push(osc::notification(&text));
+            }
+        }
+    }
+    /// The finished run's verdict and non-zero counts.
+    pub fn finished_text(&self) -> String {
+        let (pass, fail, skip, _) = self.session.progress();
+        let verdict = chrome::verdict(self.session.viewed_verdict());
+        let mut text = format!(
+            "robotrun: {}",
+            verdict.map_or("FINISHED", |(label, _)| label)
+        );
+        let counts: Vec<String> = [(pass, '✓'), (fail, '✗'), (skip, '↷')]
+            .into_iter()
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, glyph)| format!("{glyph}{count}"))
+            .collect();
+        if !counts.is_empty() {
+            text.push_str(" · ");
+            text.push_str(&counts.join(" "));
+        }
+        text
+    }
+
+    // ---- the clipboard (OSC 52) ----
+
+    /// Queue `text` for the clipboard and say so: `Copied <what>` with what
+    /// was copied as an aside.
+    fn copy(&mut self, what: &str, text: &str, aside: Option<String>) {
+        let (sequence, cut) = osc::copy(text);
+        self.escapes.push(sequence);
+        let mut toast = format!("Copied {what}");
+        if cut {
+            toast.push_str(&format!(" (its first {} KiB)", osc::MAX_COPY / 1024));
+        }
+        if let Some(aside) = aside {
+            toast.push_str(" · ");
+            toast.push_str(&osc::sanitize(&aside));
+        }
+        self.toast_info(toast);
+    }
+    /// `y`: History's run directory when History has the keys, else the
+    /// Robot long name of the cursor's test or suite.
+    fn copy_name(&mut self) {
+        if self.detail_focus && self.pane == Pane::History {
+            match self.history_cursor_entry().map(|entry| entry.dir.clone()) {
+                Some(dir) => {
+                    let text = dir.to_string_lossy().into_owned();
+                    let shown = self.display_path(&dir);
+                    self.copy("the run directory", &text, Some(shown));
+                }
+                None => self.toast_info("No run to copy".into()),
+            }
+            return;
+        }
+        let project = self.session.project();
+        let name = match self.current_node() {
+            Some(node) if node.kind == NodeKind::Test => {
+                let test = &project.tests[node.tests[0]];
+                Some((
+                    "the test name",
+                    format!("{}.{}", test.suite_name, test.name),
+                ))
+            }
+            Some(node) if node.kind == NodeKind::Suite => (node.tests.first())
+                .map(|&test| ("the suite name", project.tests[test].suite_name.clone())),
+            _ => None,
+        };
+        match name {
+            Some((what, name)) => self.copy(what, &name, Some(name.clone())),
+            None => self.toast_info("Move to a test or a suite to copy its name".into()),
+        }
+    }
+    /// `Y` in Source: the message of the cursor test's result.
+    fn copy_message(&mut self) {
+        let message = (self.current_node())
+            .filter(|node| node.kind == NodeKind::Test)
+            .and_then(|node| self.session.test_result(node.tests[0]))
+            .map(|result| result.message.clone())
+            .filter(|message| !message.trim().is_empty());
+        match message {
+            Some(message) => self.copy("the result message", &message, None),
+            None => self.toast_info("No result message to copy".into()),
+        }
+    }
+
     /// The number of runs the open review merges, when it is a merge.
     fn merge_review(&self) -> Option<usize> {
         let plan = self.session.review()?.plan.as_ref().ok()?;
@@ -414,6 +521,7 @@ impl App {
                     // The finished run is the newest entry.
                     self.history.cursor = 0;
                     self.history.detail_scroll = 0;
+                    self.notify_finished();
                 }
                 Effect::ShowOutput => self.show_pane(Pane::Output),
                 Effect::PromptEnvironment => self.open_picker(),
@@ -579,6 +687,7 @@ impl App {
             }
             // Only an active run asks; otherwise nothing happens.
             Action::Cancel => return vec![Command::RequestCancel],
+            Action::Copy => self.copy_name(),
             _ => {}
         }
         vec![]
@@ -694,6 +803,7 @@ impl App {
             // The bottom; drawing clamps it to the last screenful.
             Action::Bottom => self.source_scroll = usize::from(u16::MAX),
             Action::OpenResult => return self.open_result(),
+            Action::CopyMessage => self.copy_message(),
             _ => {}
         }
         vec![]
@@ -714,7 +824,7 @@ impl App {
 
     fn output(&mut self, action: Action) -> Vec<Command> {
         let logs = self.session.run().logs.len();
-        let delta: isize = match action {
+        let lines: isize = match action {
             Action::Down => 1,
             Action::Up => -1,
             Action::PageDown => PAGE as isize,
@@ -735,12 +845,18 @@ impl App {
             }
             _ => return vec![],
         };
+        self.scroll_output(lines);
+        vec![]
+    }
+    /// Scroll the output `lines` towards the newest (negative: the oldest);
+    /// at the newest line it follows again.
+    fn scroll_output(&mut self, lines: isize) {
+        let logs = self.session.run().logs.len();
         self.log_scroll = self
             .log_scroll
-            .saturating_add_signed(-delta)
+            .saturating_add_signed(-lines)
             .min(logs.saturating_sub(1));
         self.follow_output = self.log_scroll == 0;
-        vec![]
     }
 
     fn review(&mut self, action: Action) -> Vec<Command> {

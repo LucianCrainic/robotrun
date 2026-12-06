@@ -158,6 +158,8 @@ pub enum Action {
     RerunFailed,
     Refresh,
     Cancel,
+    /// `y`: put a name or path on the clipboard (OSC 52).
+    Copy,
     // ---- movement, read by the context ----
     Down,
     Up,
@@ -177,6 +179,7 @@ pub enum Action {
     CycleScope,
     // ---- source ----
     OpenResult,
+    CopyMessage,
     // ---- output ----
     RerunLast,
     // ---- history list ----
@@ -550,6 +553,13 @@ pub static BINDINGS: &[Binding] = &[
         "refresh project and history",
         0,
     ),
+    b(
+        C::Global,
+        &[Ch('y')],
+        A::Copy,
+        "copy test name / run directory",
+        0,
+    ),
     // ---- explorer ----
     f(
         C::Explorer,
@@ -627,6 +637,13 @@ pub static BINDINGS: &[Binding] = &[
         5,
         "",
         When::Always,
+    ),
+    b(
+        C::Source,
+        &[Ch('Y')],
+        A::CopyMessage,
+        "copy the result message",
+        0,
     ),
     // ---- output ----
     f(
