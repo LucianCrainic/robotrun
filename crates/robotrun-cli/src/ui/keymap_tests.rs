@@ -172,6 +172,7 @@ fn context(at: At) -> (TempDir, App) {
             if at == At::Delete {
                 press(&mut app, KeyCode::Char('d'));
                 assert!(app.session.pending_delete().is_some());
+                crate::testing::after_pause(&mut app);
             }
         }
         At::Filters => press(&mut app, KeyCode::Char('f')),
@@ -421,10 +422,17 @@ fn cases() -> Vec<Case> {
         case(At::Picker, c('j'), nothing, |v| v.picker = Some(PickerView { query: "j".into(), cursor: 0 })),
         // ---- delete confirm ----
         case(At::Delete, c('y'), |_| vec![Command::ConfirmDelete], same),
-        case(At::Delete, k(Enter), |_| vec![Command::ConfirmDelete], same),
+        // Enter (a habit, the end of a paste) never deletes.
+        case(At::Delete, k(Enter), nothing, same),
         case(At::Delete, c('n'), |_| vec![Command::DismissDelete], same),
         case(At::Delete, k(Esc), |_| vec![Command::DismissDelete], same),
         case(At::Delete, c('q'), nothing, same),
+        case(At::Delete, c('j'), nothing, |v| v.dialog_scroll = 1),
+        case(At::Delete, k(Down), nothing, |v| v.dialog_scroll = 1),
+        case(At::Delete, c('k'), nothing, same),
+        case(At::Delete, k(Up), nothing, same),
+        case(At::Delete, k(PageDown), nothing, |v| v.dialog_scroll = 12),
+        case(At::Delete, k(PageUp), nothing, same),
         // ---- review ----
         case(At::Review, k(Left), |_| vec![Command::CycleScope { forward: false }], |v| v.dialog_scroll = 0),
         case(At::Review, k(Right), |_| vec![Command::CycleScope { forward: true }], |v| v.dialog_scroll = 0),

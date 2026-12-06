@@ -2069,3 +2069,114 @@ fn shift_y_in_source_copies_the_result_message() {
     key(&mut app, KeyCode::Char('Y'));
     assert!(app.escapes.is_empty());
 }
+
+/// Standard base64 back to bytes (the tests' side of `osc::base64`).
+fn unbase64(text: &str) -> Vec<u8> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let (mut bits, mut count, mut out) = (0u32, 0, vec![]);
+    for byte in text.bytes().filter(|&byte| byte != b'=') {
+        let value = ALPHABET.iter().position(|&a| a == byte).unwrap();
+        bits = (bits << 6) | u32::try_from(value).unwrap();
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push(u8::try_from((bits >> count) & 0xff).unwrap());
+        }
+    }
+    out
+}
+/// What the last queued OSC 52 sequence puts on the clipboard.
+fn clipboard(app: &App) -> String {
+    let sequence = app.escapes.last().expect("a clipboard sequence");
+    let payload = (sequence.strip_prefix("\x1b]52;c;"))
+        .and_then(|rest| rest.strip_suffix('\x07'))
+        .expect("OSC 52");
+    String::from_utf8(unbase64(payload)).unwrap()
+}
+
+#[test]
+fn y_never_puts_control_characters_on_the_clipboard() {
+    // A name that would end a bracketed paste in the user's shell and run a command.
+    let robot = "*** Test Cases ***\nName \x1b[201~\rtouch /tmp/pwned\r end\n    No Operation\n";
+    let (_directory, mut app) = disk(&[("suite.robot", robot)]);
+    assert!(app.session.project().tests[0].name.contains('\x1b'));
+    app.cursor = 1;
+    key(&mut app, KeyCode::Char('y'));
+    let copied = clipboard(&app);
+    assert!(!copied.chars().any(char::is_control), "{copied:?}");
+    assert!(
+        copied.ends_with("Name [201~touch /tmp/pwned end"),
+        "{copied:?}"
+    );
+    let toast = &app.toast.as_ref().unwrap().text;
+    assert!(!toast.chars().any(char::is_control), "{toast:?}");
+    // A result message keeps its lines and tabs, nothing else.
+    let test = app.session.project().tests[0].clone();
+    let long_name = format!("{}.{}", test.suite_name, test.name);
+    let mut failed = result(&long_name, Status::Fail);
+    failed.message = "first\n\tsecond\x1b]0;title\x07\r\u{9b}2J".into();
+    finish(&mut app, results(vec![failed]));
+    app.cursor = 1;
+    app.show_pane(Pane::Source);
+    key(&mut app, KeyCode::Char('Y'));
+    assert_eq!(clipboard(&app), "first\n\tsecond]0;title2J");
+}
+
+#[test]
+fn a_paste_reaches_a_text_field_only_and_never_acts_as_keys() {
+    let (_directory, mut app) = small();
+    for _ in 0..2 {
+        start(&mut app, "sub/");
+        finish(&mut app, results(vec![]));
+    }
+    // History has the keys: a paste of `dy` would have deleted a run.
+    app.show_pane(Pane::History);
+    for text in ["dy", "d\r", "q"] {
+        let effects = app.paste(text, Instant::now());
+        assert!(effects.is_empty(), "{effects:?}");
+        assert!(app.session.pending_delete().is_none());
+        assert_eq!(app.contexts()[0], crate::ui::keymap::Context::HistoryList);
+    }
+    // The explorer's search takes it as one line.
+    app.detail_focus = false;
+    key(&mut app, KeyCode::Char('/'));
+    typing(&mut app, "Te");
+    app.paste("st 1\r\nmore\tx\x1b[1m\n", Instant::now());
+    assert_eq!(app.session.filter().search, "Test 1 more x[1m");
+    assert_eq!(app.input, Some(FilterField::Search));
+    // So does a field of the filter popup.
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('f'));
+    key(&mut app, KeyCode::Char('e'));
+    app.paste("smoke", Instant::now());
+    assert_eq!(app.session.filter().expression, "smoke");
+    // The popup itself (no field in edit) ignores it.
+    key(&mut app, KeyCode::Enter);
+    app.paste("u", Instant::now());
+    assert_eq!(app.session.filter().expression, "smoke");
+}
+
+#[test]
+fn the_delete_confirmation_answers_y_only_and_not_right_after_it_opens() {
+    let (_directory, mut app) = small();
+    start(&mut app, "sub/");
+    finish(&mut app, results(vec![]));
+    app.show_pane(Pane::History);
+    let opened = Instant::now();
+    app.clock.instant = Some(opened);
+    key(&mut app, KeyCode::Char('d'));
+    assert!(app.session.pending_delete().is_some());
+    // Typed ahead (or pasted without bracketed paste): ignored, `n` too.
+    for code in [KeyCode::Char('y'), KeyCode::Char('n'), KeyCode::Esc] {
+        assert_eq!(app.map_key(KeyEvent::from(code)), []);
+    }
+    app.clock.instant = Some(opened + DELETE_PAUSE - Duration::from_millis(1));
+    assert_eq!(app.map_key(KeyEvent::from(KeyCode::Char('y'))), []);
+    app.clock.instant = Some(opened + DELETE_PAUSE);
+    // Enter never deletes.
+    assert_eq!(app.map_key(KeyEvent::from(KeyCode::Enter)), []);
+    assert_eq!(
+        app.map_key(KeyEvent::from(KeyCode::Char('y'))),
+        [Command::ConfirmDelete]
+    );
+}

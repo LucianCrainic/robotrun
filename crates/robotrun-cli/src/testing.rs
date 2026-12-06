@@ -134,6 +134,11 @@ pub fn typing(app: &mut App, text: &str) {
         press(app, KeyCode::Char(c));
     }
 }
+/// Freeze the app's clock past the delete confirmation's pause, so the next
+/// key answers it.
+pub fn after_pause(app: &mut App) {
+    app.clock.instant = Some(app.clock.now() + crate::app::DELETE_PAUSE);
+}
 pub fn command(app: &mut App, command: Command) -> Vec<Effect> {
     app.apply(vec![command], Instant::now())
 }

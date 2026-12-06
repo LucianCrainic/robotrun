@@ -347,6 +347,16 @@ impl App {
         });
     }
 
+    /// Pasted text joins the query, like typing it.
+    pub(crate) fn picker_paste(&mut self, text: &str) {
+        let Some(picker) = &self.picker else {
+            return;
+        };
+        let query = format!("{}{text}", picker.query);
+        let cursor = initial(&self.picker_rows(&query), &query);
+        self.picker = Some(PickerView { query, cursor });
+    }
+
     /// The picker context's keys.
     pub(crate) fn picker_action(&mut self, action: Action, key: KeyEvent) -> Vec<Command> {
         let Some(picker) = &self.picker else {
@@ -720,6 +730,59 @@ pub(crate) mod tests {
         );
         assert_eq!(app.picker, before);
         assert_eq!(app.picker.as_ref().unwrap().query, "rf");
+    }
+
+    /// The first-run prompt, as the session sends it once probes settle.
+    fn prompt(app: &mut App) {
+        let mut out = vec![];
+        let effects = vec![robotrun_core::protocol::Effect::PromptEnvironment];
+        app.react(effects, std::time::Instant::now(), &mut out);
+        // Every entry point of the loop ends this way.
+        app.apply(vec![], std::time::Instant::now());
+    }
+
+    #[test]
+    fn the_first_run_prompt_waits_until_no_text_field_is_in_edit() {
+        let (_directory, mut app) = with_environments();
+        // The explorer's search: typing goes on into the search, not the picker.
+        press(&mut app, KeyCode::Char('/'));
+        typing(&mut app, "rf");
+        prompt(&mut app);
+        assert_eq!(app.picker, None);
+        typing(&mut app, "6");
+        assert_eq!(app.session.filter().search, "rf6");
+        assert_eq!(app.contexts()[0], crate::ui::keymap::Context::FilterInput);
+        // Finishing the field opens it, once.
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.picker.as_ref().map(|p| p.query.as_str()), Some(""));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.picker, None);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.picker, None);
+        // The filter popup (a form of fields) waits for Esc or Enter too.
+        press(&mut app, KeyCode::Char('f'));
+        prompt(&mut app);
+        press(&mut app, KeyCode::Char('e'));
+        typing(&mut app, "x");
+        assert_eq!(app.picker, None);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.picker, None, "the popup is still open");
+        press(&mut app, KeyCode::Esc);
+        assert!(app.picker.is_some());
+        // Without a field in edit the prompt opens at once.
+        let (_directory, mut app) = with_environments();
+        prompt(&mut app);
+        assert!(app.picker.is_some());
+    }
+
+    #[test]
+    fn a_paste_joins_the_picker_query() {
+        let (_directory, mut app) = with_environments();
+        press(&mut app, KeyCode::Char('e'));
+        app.paste("rf\n", std::time::Instant::now());
+        app.paste("6", std::time::Instant::now());
+        assert_eq!(app.picker.as_ref().unwrap().query, "rf6");
+        assert_eq!(under_cursor(&app), "rf6");
     }
 
     #[test]

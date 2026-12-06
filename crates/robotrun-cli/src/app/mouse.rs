@@ -43,7 +43,7 @@ impl App {
             | Context::HistoryList
             | Context::HistoryDetail => self.wheel(event.column, event.row, up),
             // A modal's list scrolls wherever the pointer is.
-            Context::Help | Context::Review => {
+            Context::Help | Context::Review | Context::DeleteConfirm => {
                 let action = if up { Action::Up } else { Action::Down };
                 for _ in 0..WHEEL {
                     self.perform(context, action, KeyEvent::from(KeyCode::Null));
@@ -339,6 +339,24 @@ mod tests {
         assert_eq!(click(&mut app, x, y), vec![]);
         assert_eq!(wheel(&mut app, true, x, y), vec![]);
         assert_eq!((app.cursor, app.detail_focus, app.input), before);
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_delete_confirmation_and_a_click_cannot_answer_it() {
+        let (_directory, mut app) = with_history();
+        app.history.marks = (app.session.history().iter())
+            .map(|entry| entry.id.clone())
+            .collect();
+        press(&mut app, KeyCode::Char('d'));
+        assert!(app.session.pending_delete().is_some());
+        // Three directories in a dialog with room for one.
+        draw(&mut app, 60, 13);
+        let (x, y) = (30, 6);
+        assert_eq!(click(&mut app, x, y), vec![]);
+        assert_eq!(wheel(&mut app, true, x, y), vec![]);
+        draw(&mut app, 60, 13);
+        assert!(app.dialog_scroll > 0, "{}", app.dialog_scroll);
+        assert!(app.session.pending_delete().is_some());
     }
 
     #[test]

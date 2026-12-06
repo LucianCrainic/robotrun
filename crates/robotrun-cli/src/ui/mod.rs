@@ -28,12 +28,17 @@ use crate::app::{App, View};
 use crate::config::TuiConfig;
 use anyhow::{Context, Result};
 use crossterm::{
-    event::{DisableMouseCapture, EnableMouseCapture, Event, EventStream, MouseEventKind},
+    event::{
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event, EventStream, MouseEventKind,
+    },
     execute,
+    terminal::{EnterAlternateScreen, enable_raw_mode},
 };
 use futures_util::StreamExt;
 use ratatui::{
-    DefaultTerminal, Frame,
+    DefaultTerminal, Frame, Terminal,
+    backend::CrosstermBackend,
     layout::Rect,
     text::Line,
     widgets::{Block, Paragraph, Wrap},
@@ -44,7 +49,7 @@ use robotrun_core::{
     engine::Engine,
     filter::Filter,
     model::Project,
-    protocol::{CoreEvent, Effect},
+    protocol::{Command, CoreEvent, Effect},
     session::Session,
     startup,
 };
@@ -54,29 +59,70 @@ use std::{
 };
 use tokio::sync::mpsc::Receiver;
 
-/// Gives the terminal back however the session ends: mouse capture off
-/// (when `tui.mouse` turned it on), then ratatui's restore.
+/// The session ended on a terminating signal (SIGTERM, SIGHUP, SIGQUIT):
+/// the run was cancelled and reaped and the terminal restored. `main` exits
+/// with `128 + signal`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Interrupted(pub i32);
+impl std::fmt::Display for Interrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "interrupted by signal {}", self.0)
+    }
+}
+impl std::error::Error for Interrupted {}
+
+/// Give the terminal back: bracketed paste and mouse capture (when
+/// `tui.mouse` turned it on) off, then ratatui's restore (raw mode off, the
+/// main screen back).
+fn restore_terminal(mouse: bool) {
+    let mut out = std::io::stdout();
+    if mouse {
+        let _ = execute!(out, DisableMouseCapture);
+    }
+    let _ = execute!(out, DisableBracketedPaste);
+    ratatui::restore();
+}
+
+/// Gives the terminal back however the session ends.
 struct TerminalGuard {
     mouse: bool,
 }
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        if self.mouse {
-            let _ = execute!(std::io::stdout(), DisableMouseCapture);
-        }
-        ratatui::restore();
+        restore_terminal(self.mouse);
     }
 }
 
-/// `tui.mouse`: capture the mouse, and release it before ratatui's panic
-/// hook restores the terminal, so a panic never leaves the shell capturing.
-fn capture_mouse(terminal: &mut DefaultTerminal) -> Result<()> {
-    let hook = std::panic::take_hook();
+/// Run `restore` before the previous panic hook when the calling thread
+/// panics; any other thread's panic goes straight to the previous hook. The
+/// engine survives a job's panic on a worker thread, so such a panic must
+/// not restore the terminal under a TUI that keeps running.
+pub fn restore_on_panic(restore: impl Fn() + Send + Sync + 'static) {
+    let ui = std::thread::current().id();
+    let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(std::io::stdout(), DisableMouseCapture);
-        hook(info);
+        if std::thread::current().id() == ui {
+            restore();
+        }
+        previous(info);
     }));
-    execute!(terminal.backend_mut(), EnableMouseCapture).context("enabling mouse capture")
+}
+
+/// Raw mode, the alternate screen and bracketed paste (so pasted text arrives
+/// as one `Event::Paste`, never as keys), then mouse capture with `mouse`.
+/// The panic hook restores all of it, from this thread only.
+fn init_terminal(mouse: bool) -> Result<DefaultTerminal> {
+    restore_on_panic(move || restore_terminal(mouse));
+    enable_raw_mode().context("initializing the terminal")?;
+    let mut out = std::io::stdout();
+    execute!(out, EnterAlternateScreen).context("initializing the terminal")?;
+    // A terminal without bracketed paste (legacy Windows console) still works;
+    // a paste then arrives as keys, and the delete dialog's pause guards it.
+    let _ = execute!(out, EnableBracketedPaste);
+    if mouse {
+        execute!(out, EnableMouseCapture).context("enabling mouse capture")?;
+    }
+    Terminal::new(CrosstermBackend::new(out)).context("initializing the terminal")
 }
 
 /// Write the queued escape sequences (clipboard, notification) after a
@@ -89,6 +135,78 @@ pub fn write_escapes(out: &mut impl Write, escapes: &mut Vec<String>) -> std::io
         out.write_all(sequence.as_bytes())?;
     }
     out.flush()
+}
+
+/// Route one step's effects: engine work to `execute`, in order. On `Exit`
+/// the escapes queued in the same step (a bell when a cancelled run ends the
+/// session) are written before the session ends; returns whether to exit.
+pub fn dispatch(
+    out: &mut impl Write,
+    escapes: &mut Vec<String>,
+    effects: Vec<Effect>,
+    mut execute: impl FnMut(Effect),
+) -> std::io::Result<bool> {
+    let mut exit = false;
+    for effect in effects {
+        if effect.is_engine() {
+            execute(effect);
+        } else if matches!(effect, Effect::Exit) {
+            exit = true;
+        }
+    }
+    if exit {
+        write_escapes(out, escapes)?;
+    }
+    Ok(exit)
+}
+
+/// The terminating signals that end the session like a confirmed quit
+/// (Unix); elsewhere nothing arrives.
+struct Signals {
+    #[cfg(unix)]
+    listeners: Vec<(i32, tokio::signal::unix::Signal)>,
+}
+impl Signals {
+    fn new() -> Result<Self> {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            let mut listeners = vec![];
+            for kind in [
+                SignalKind::terminate(),
+                SignalKind::hangup(),
+                SignalKind::quit(),
+            ] {
+                let listener = signal(kind).context("listening for signals")?;
+                listeners.push((kind.as_raw_value(), listener));
+            }
+            Ok(Self { listeners })
+        }
+        #[cfg(not(unix))]
+        Ok(Self {})
+    }
+    /// The next signal's number.
+    async fn recv(&mut self) -> i32 {
+        #[cfg(unix)]
+        {
+            let next = (self.listeners.iter_mut()).map(|(number, listener)| {
+                let number = *number;
+                Box::pin(async move {
+                    listener.recv().await;
+                    number
+                })
+            });
+            futures_util::future::select_all(next).await.0
+        }
+        #[cfg(not(unix))]
+        std::future::pending().await
+    }
+}
+
+/// How the event loop ended.
+enum Ended {
+    Exit,
+    Signal(i32),
 }
 
 pub async fn run(project: Project, config: Config, respect_gitignore: bool) -> Result<()> {
@@ -109,11 +227,9 @@ pub async fn run_with_filter(
         restore.command_warning = startup::command_warning(&config).await;
     }
     theme::set_accent(tui.accent);
-    let mut terminal = ratatui::try_init().context("initializing the terminal")?;
+    let mut signals = Signals::new()?;
     let _guard = TerminalGuard { mouse: tui.mouse };
-    if tui.mouse {
-        capture_mouse(&mut terminal)?;
-    }
+    let mut terminal = init_terminal(tui.mouse)?;
     let session = Session::with_filter(project, config, respect_gitignore, filter);
     let mut app = App::with_config(session, tui);
     let (engine, mut events) = Engine::spawn();
@@ -123,21 +239,26 @@ pub async fn run_with_filter(
             engine.execute(effect);
         }
     }
-    let result = event_loop(&mut terminal, &mut app, &engine, &mut events).await;
+    let result = event_loop(&mut terminal, &mut app, &engine, &mut events, &mut signals).await;
     // Reap the process before the Tokio runtime and terminal ownership are released.
     engine.shutdown().await;
-    result
+    match result? {
+        Ended::Exit => Ok(()),
+        Ended::Signal(signal) => Err(Interrupted(signal).into()),
+    }
 }
 
-/// Terminal input, engine events and the animation clock, until the session
-/// exits. The clock ticks only while something animates (a run, a probe, a
-/// fading toast or highlight); otherwise the screen redraws only on change.
+/// Terminal input, engine events, terminating signals and the animation
+/// clock, until the session exits. The clock ticks only while something
+/// animates (a run, a probe, a fading toast or highlight); otherwise the
+/// screen redraws only on change.
 async fn event_loop(
     terminal: &mut DefaultTerminal,
     app: &mut App,
     engine: &Engine,
     events: &mut Receiver<CoreEvent>,
-) -> Result<()> {
+    signals: &mut Signals,
+) -> Result<Ended> {
     let mut input = EventStream::new();
     let mut clock = tokio::time::interval(Duration::from_millis(80));
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -157,6 +278,11 @@ async fn event_loop(
                     dirty = true;
                     app.key(key, Instant::now())
                 }
+                // Pasted text reaches a text field only; it is never keys.
+                Some(Ok(Event::Paste(text))) => {
+                    dirty = true;
+                    app.paste(&text, Instant::now())
+                }
                 Some(Ok(Event::Resize(_, _))) => {
                     dirty = true;
                     vec![]
@@ -174,7 +300,7 @@ async fn event_loop(
                 Some(Ok(_)) => vec![],
                 Some(Err(err)) => return Err(err).context("reading terminal input"),
                 // Unreachable with crossterm 0.29 (ADR 0001 §9a); shutdown cancels the run.
-                None => return Ok(()),
+                None => return Ok(Ended::Exit),
             },
             Some(event) = events.recv() => {
                 dirty = true;
@@ -185,17 +311,26 @@ async fn event_loop(
                 dirty = true;
                 vec![]
             }
-        };
-        let mut exit = false;
-        for effect in effects {
-            if effect.is_engine() {
-                engine.execute(effect);
-            } else if matches!(effect, Effect::Exit) {
-                exit = true;
+            // Quit and confirm the stop: the state is saved when idle, a run
+            // is cancelled; `Engine::shutdown` then reaps it.
+            signal = signals.recv() => {
+                let effects = app.apply(vec![Command::Quit, Command::ConfirmCancel], Instant::now());
+                dispatch(terminal.backend_mut(), &mut app.escapes, effects, |effect| {
+                    engine.execute(effect)
+                })
+                .context("writing to the terminal")?;
+                return Ok(Ended::Signal(signal));
             }
-        }
+        };
+        let exit = dispatch(
+            terminal.backend_mut(),
+            &mut app.escapes,
+            effects,
+            |effect| engine.execute(effect),
+        )
+        .context("writing to the terminal")?;
         if exit {
-            return Ok(());
+            return Ok(Ended::Exit);
         }
     }
 }
@@ -206,7 +341,8 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App) {
     app.regions = mouse::Regions::default();
     frame.render_widget(Block::default().style(theme::text()), area);
     app.layout.width = Some(area.width);
-    if area.width < layout::MIN_WIDTH || area.height < layout::MIN_HEIGHT {
+    app.layout.tiny = area.width < layout::MIN_WIDTH || area.height < layout::MIN_HEIGHT;
+    if app.layout.tiny {
         tiny(frame, app, area);
         return;
     }
@@ -232,9 +368,12 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App) {
     chrome::footer(frame, app, areas.footer);
 }
 
-/// Below the smallest workspace: what to do, and any modal on top.
-fn tiny(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let lines = vec![
+/// Below the smallest workspace: what to do, and any modal on top. A delete
+/// confirmation is not drawn there (what it deletes would not fit): `y` waits
+/// for a larger terminal.
+fn tiny(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
+    let deleting = app.session.pending_delete().is_some();
+    let mut lines = vec![
         Line::styled("robotrun", theme::accent()),
         Line::raw(""),
         Line::styled(
@@ -247,8 +386,15 @@ fn tiny(frame: &mut Frame<'_>, app: &App, area: Rect) {
         ),
         Line::styled("? help · q quits", theme::muted()),
     ];
+    if deleting {
+        lines.remove(1);
+        lines[2] = Line::styled(
+            "Delete waits for a larger terminal · Esc keeps the runs",
+            theme::fg(theme::FAIL),
+        );
+    }
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
-    if dialogs::open(app) {
+    if !deleting && dialogs::open(app) {
         dialogs::render(frame, app, area);
     }
 }
@@ -434,6 +580,45 @@ mod tests {
             }
             assert!(checked);
         }
+    }
+
+    #[test]
+    fn escapes_queued_with_the_exit_are_written_before_the_session_ends() {
+        // `tui.notify = "bell"`, and quitting during a run: the run's end
+        // rings and exits in the same step.
+        let (_directory, mut app) = small();
+        app.tui.notify = crate::config::Notify::Bell;
+        start(&mut app, "sub/");
+        app.apply(vec![Command::Quit, Command::ConfirmCancel], Instant::now());
+        let effects = event(
+            &mut app,
+            CoreEvent::Finished {
+                code: None,
+                cancelled: true,
+                elapsed: Duration::ZERO,
+                results: Err("cancelled".into()),
+            },
+        );
+        assert!(
+            effects.iter().any(|e| matches!(e, Effect::Exit)),
+            "{effects:?}"
+        );
+        assert_eq!(app.escapes, [osc::BELL]);
+        let (mut out, mut sent) = (vec![], vec![]);
+        let exit = dispatch(&mut out, &mut app.escapes, effects, |effect| {
+            sent.push(effect)
+        });
+        assert!(exit.unwrap());
+        assert_eq!(out, osc::BELL.as_bytes());
+        assert!(app.escapes.is_empty());
+        // Engine work is routed; without an exit nothing is written here.
+        app.escapes.push(osc::BELL.into());
+        let exit = dispatch(&mut out, &mut app.escapes, vec![Effect::Cancel], |effect| {
+            sent.push(effect)
+        });
+        assert!(!exit.unwrap());
+        assert!(matches!(sent[..], [Effect::Cancel]), "{sent:?}");
+        assert_eq!(app.escapes, [osc::BELL]);
     }
 
     #[test]

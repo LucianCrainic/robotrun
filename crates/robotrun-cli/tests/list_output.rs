@@ -1,4 +1,5 @@
 //! Pin `--list` output for the demo project byte for byte against fixtures.
+mod common;
 use std::{path::Path, process::Command};
 
 fn manifest() -> &'static Path {
@@ -34,13 +35,15 @@ fn list(args: &[&str], stdout_fixture: &str, stderr_fixture: &str) {
         .canonicalize()
         .unwrap();
     let scratch = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_robotrun"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_robotrun"));
+    command
         .arg(&root)
         .arg("--list")
         .args(args)
-        .current_dir(scratch.path())
-        .output()
-        .unwrap();
+        .current_dir(scratch.path());
+    // Never the developer's configuration (a bad one would fail the listing).
+    common::isolate(&mut command, &scratch.path().join("home"));
+    let output = command.output().unwrap();
     assert!(output.status.success(), "{output:?}");
     let root = root.to_string_lossy();
     let mut stdout = String::from_utf8(output.stdout)
@@ -69,4 +72,50 @@ fn demo_list_output_applies_tag_and_search_filters() {
         "demo-list-filtered.stdout",
         "demo-list-filtered.stderr",
     );
+}
+
+/// A test whose name and tag hold escapes: an OSC 52 that writes the
+/// clipboard, a title change, a screen clear.
+const HOSTILE: &str = "*** Test Cases ***\n\
+    Evil \x1b]52;c;ZWNobyBwd25lZAo=\x07 name \x1b]0;PWNED\x07\n\
+    \x20   [Tags]    t\x1b[2J\n\
+    \x20   No Operation\n";
+
+#[test]
+fn piped_list_output_keeps_the_bytes_of_names_and_tags() {
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("evil.robot"), HOSTILE).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_robotrun"));
+    command.arg(project.path()).arg("--list");
+    common::isolate(&mut command, &project.path().join("home"));
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        stdout.contains("Evil \x1b]52;c;ZWNobyBwd25lZAo=\x07 name \x1b]0;PWNED\x07\t"),
+        "{stdout:?}"
+    );
+    assert!(stdout.ends_with("\tt\x1b[2J\n"), "{stdout:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn list_output_on_a_terminal_escapes_control_characters() {
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("evil.robot"), HOSTILE).unwrap();
+    let home = project.path().join("home");
+    let mut pty = common::Pty::open();
+    let mut child = pty.spawn(&home, [project.path().as_os_str(), "--list".as_ref()]);
+    let (status, raw) = pty.exit_output(&mut child, std::time::Duration::from_secs(10));
+    assert!(status.success(), "{status:?}");
+    let shown = String::from_utf8(raw).unwrap();
+    assert!(
+        !shown.contains('\x1b') && !shown.contains('\x07'),
+        "{shown:?}"
+    );
+    assert!(
+        shown.contains("Evil \\u{1b}]52;c;ZWNobyBwd25lZAo=\\u{7} name \\u{1b}]0;PWNED\\u{7}\t"),
+        "{shown:?}"
+    );
+    assert!(shown.contains("\tt\\u{1b}[2J"), "{shown:?}");
 }

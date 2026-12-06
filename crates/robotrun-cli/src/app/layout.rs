@@ -23,6 +23,9 @@ pub struct LayoutView {
     pub zoomed_from: Option<Option<Layout>>,
     /// Columns of the last frame drawn; `None` before the first.
     pub width: Option<u16>,
+    /// The last frame was below the smallest workspace (`ui::layout::MIN_*`):
+    /// it showed a notice instead of the workspace and its dialogs' detail.
+    pub tiny: bool,
     /// The table last restored or sent, so only changes are sent.
     persisted: toml::Table,
 }
@@ -36,6 +39,7 @@ impl LayoutView {
             ),
             zoomed_from: None,
             width: None,
+            tiny: false,
             persisted: toml::Table::new(),
         }
     }

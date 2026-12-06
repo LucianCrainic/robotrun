@@ -23,13 +23,14 @@ pub fn open(app: &App) -> bool {
         || app.picker.is_some()
 }
 
-pub fn render(frame: &mut Frame<'_>, app: &App, screen: Rect) {
-    let session = &app.session;
-    if let Some(prompt) = session.cancel_prompt() {
+pub fn render(frame: &mut Frame<'_>, app: &mut App, screen: Rect) {
+    if let Some(prompt) = app.session.cancel_prompt() {
         cancel(frame, prompt.quit, screen);
-    } else if let Some(ids) = session.pending_delete() {
-        history::delete_confirm(frame, app, ids, screen);
-    } else if let Some(review) = session.review() {
+    } else if let Some(ids) = app.session.pending_delete() {
+        // The confirmation clamps its scroll to what it shows.
+        let ids = ids.to_vec();
+        history::delete_confirm(frame, app, &ids, screen);
+    } else if let Some(review) = app.session.review() {
         match &review.plan {
             Ok(plan) if matches!(plan.kind, PlanKind::Merge { .. }) => {
                 history::merge_review(frame, app, screen);

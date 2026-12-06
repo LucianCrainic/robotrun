@@ -25,9 +25,12 @@ const ENTER: &[u8] = b"\r";
 /// A run of the small fixture takes a second or two; Robot's start-up
 /// dominates. Generous for a loaded machine, still bounded.
 const RUN_TIMEOUT: Duration = Duration::from_secs(20);
+/// Longer than the delete confirmation ignores keys after it opens (150 ms).
+const DELETE_PAUSE: Duration = Duration::from_millis(300);
 
+/// The Robot Python as an absolute path (`common::python`).
 fn python() -> Option<PathBuf> {
-    let python = std::env::var_os("ROBOTRUN_TEST_PYTHON").map(PathBuf::from);
+    let python = common::python();
     if python.is_none() {
         eprintln!("skipped: set ROBOTRUN_TEST_PYTHON to a Robot Framework 7 Python");
     }
@@ -476,16 +479,24 @@ fn deleting_a_run_asks_first_and_removes_exactly_that_directory() {
     pty.send(b"H");
     pty.wait_pill("HISTORY");
     pty.send(b"g");
-    // Declined twice: `n`, then Esc.
+    // Declined twice: `n`, then Esc. The dialog ignores keys for a moment
+    // after it opens (typed ahead, they must not answer it): wait it out.
     for keep in [b"n".as_slice(), ESC] {
         pty.send(b"d");
         pty.wait_pill("DELETE");
+        pty.pump(DELETE_PAUSE);
         pty.send(keep);
         pty.wait_pill("HISTORY");
         assert!(snapshot(&flow.project()) == all, "keeping deleted files");
     }
-    pty.send(b"d");
+    // Typed ahead with the key that opens it, `y` deletes nothing, nor does Enter.
+    pty.send(b"dy");
     pty.wait_pill("DELETE");
+    pty.pump(DELETE_PAUSE);
+    pty.send(ENTER);
+    pty.pump(Duration::from_millis(300));
+    assert!(pty.screen.footer().contains("DELETE"));
+    assert!(snapshot(&flow.project()) == all, "typeahead deleted files");
     pty.send(b"y");
     pty.wait_until(Duration::from_secs(5), "the run to be deleted", || {
         (!newest.exists()).then_some(())

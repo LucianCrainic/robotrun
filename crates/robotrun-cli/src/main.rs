@@ -1,13 +1,38 @@
 use anyhow::Result;
 use clap::Parser;
 use robotrun::{
-    cli::Cli,
+    cli::{Cli, shown},
     config::{self, TuiConfig},
+    ui::Interrupted,
 };
 use robotrun_core::{config::Config, dirs::Dirs, filter::Filter, startup};
+use std::{
+    io::{IsTerminal, Write},
+    time::Duration,
+};
 
-#[tokio::main]
-async fn main() -> Result<()> {
+/// How long the runtime waits for blocking work (a stuck discovery or
+/// history read) once the session has ended: `abort_all` cannot stop
+/// `spawn_blocking` jobs, so quitting must not wait for them without limit.
+const RUNTIME_GRACE: Duration = Duration::from_secs(1);
+
+fn main() -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    // `run` returns after `Engine::shutdown`: the run is reaped, the state saved.
+    let result = runtime.block_on(run());
+    runtime.shutdown_timeout(RUNTIME_GRACE);
+    // A terminating signal ended the session: exit with the conventional status.
+    if let Err(error) = &result
+        && let Some(Interrupted(signal)) = error.downcast_ref::<Interrupted>()
+    {
+        std::process::exit(128 + signal);
+    }
+    result
+}
+
+async fn run() -> Result<()> {
     let cli = Cli::parse();
     let dirs = Dirs::from_env();
     let config_path = Config::resolve_path(cli.config.as_deref(), &dirs);
@@ -33,18 +58,27 @@ async fn main() -> Result<()> {
     };
     let compiled = filter.compile()?;
     if cli.list {
+        // Names, paths, tags and warnings can hold control characters: on a
+        // terminal they are escaped; piped, the bytes stay as they are.
+        let terminal = std::io::stdout().is_terminal();
+        let mut out = std::io::stdout().lock();
         for index in compiled.matching(&project) {
             let test = &project.tests[index];
-            println!(
-                "{}\t{}:{}\t{}",
-                format_args!("{}.{}", test.suite_name, test.name),
-                test.path.display(),
+            let tags: Vec<_> = (test.tags.iter()).map(|tag| shown(tag, terminal)).collect();
+            writeln!(
+                out,
+                "{}.{}\t{}:{}\t{}",
+                shown(&test.suite_name, terminal),
+                shown(&test.name, terminal),
+                shown(&test.path.display().to_string(), terminal),
                 test.start_line,
-                test.tags.join(", ")
-            );
+                tags.join(", ")
+            )?;
         }
+        out.flush()?;
+        let terminal = std::io::stderr().is_terminal();
         for warning in &project.warnings {
-            eprintln!("warning: {warning}");
+            eprintln!("warning: {}", shown(warning, terminal));
         }
         eprintln!(
             "{} tests in {} suites; discovery {:.2} ms",

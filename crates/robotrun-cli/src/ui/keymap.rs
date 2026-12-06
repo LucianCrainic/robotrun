@@ -67,7 +67,9 @@ impl Context {
 }
 
 /// One key chord. Characters ignore Shift (it is part of the character);
-/// Ctrl and Alt must match exactly.
+/// Ctrl and Alt must match exactly, except that a character with both is
+/// AltGr's (crossterm reports AltGr as Ctrl+Alt on Windows, where `@ | [ ]
+/// { }` and the backslash need it on many layouts): the plain character.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     Char(char),
@@ -81,6 +83,8 @@ impl Key {
     pub fn matches(self, event: &KeyEvent) -> bool {
         let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
         let alt = event.modifiers.contains(KeyModifiers::ALT);
+        let altgr = ctrl && alt && matches!(event.code, KeyCode::Char(_));
+        let (ctrl, alt) = if altgr { (false, false) } else { (ctrl, alt) };
         match self {
             Key::Char(c) => !ctrl && !alt && event.code == KeyCode::Char(c),
             Key::Ctrl(c) => {
@@ -840,13 +844,14 @@ pub static BINDINGS: &[Binding] = &[
         When::Always,
     ),
     // ---- delete confirm ----
+    // `y` only: Enter (a habit, or the end of a paste) never deletes.
     f(
         C::DeleteConfirm,
-        &[Ch('y'), Code(Enter)],
+        &[Ch('y')],
         A::ConfirmDelete,
         "delete",
         1,
-        "y/Enter",
+        "",
         When::Always,
     ),
     f(
@@ -858,6 +863,18 @@ pub static BINDINGS: &[Binding] = &[
         "n/Esc",
         When::Always,
     ),
+    f(
+        C::DeleteConfirm,
+        &[Code(Down), Ch('j')],
+        A::Down,
+        "scroll",
+        3,
+        "↑/↓",
+        When::Always,
+    ),
+    b(C::DeleteConfirm, &[Code(Up), Ch('k')], A::Up, "scroll", 0),
+    b(C::DeleteConfirm, &[Code(PageDown)], A::PageDown, "page", 0),
+    b(C::DeleteConfirm, &[Code(PageUp)], A::PageUp, "page", 0),
     // ---- review ----
     f(
         C::Review,
@@ -1181,6 +1198,29 @@ mod tests {
             "{rows:?}"
         );
     }
+    #[test]
+    fn altgr_characters_type_and_bind_like_plain_ones() {
+        // Windows reports AltGr as Ctrl+Alt: `@ | \ [ ] { }` on many layouts.
+        let altgr = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL | KeyModifiers::ALT);
+        assert!(Ch('\\').matches(&altgr('\\')));
+        assert!(Ch('[').matches(&altgr('[')));
+        assert!(AnyChar.matches(&altgr('@')));
+        assert!(!Ctrl('c').matches(&altgr('c')));
+        // Ctrl or Alt alone is still a chord, not the character.
+        let alt = KeyEvent::new(KeyCode::Char('['), KeyModifiers::ALT);
+        assert!(!Ch('[').matches(&alt));
+        let control = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+        assert!(!AnyChar.matches(&control));
+        let enter = KeyEvent::new(Enter, KeyModifiers::CONTROL | KeyModifiers::ALT);
+        assert!(!Code(Enter).matches(&enter));
+        let (_directory, mut app) = crate::testing::small();
+        press(&mut app, KeyCode::Char('/'));
+        for c in "@|\\[]{}".chars() {
+            app.key(altgr(c), std::time::Instant::now());
+        }
+        assert_eq!(app.session.filter().search, "@|\\[]{}");
+    }
+
     #[test]
     fn every_context_has_bindings_and_no_key_is_bound_twice_in_one() {
         for context in Context::ALL {
