@@ -1,45 +1,20 @@
 //! The pseudo-terminal harness of the tests that drive the real binary
-//! (`terminal.rs`, `flows.rs`): the child owns the slave, the test plays the
-//! terminal, and a small screen model turns Ratatui's cell diffs back into
-//! rows that can be searched.
-// Each test binary compiles its own copy and uses a part of it.
-#![allow(dead_code)]
+//! (`terminal.rs`, `flows.rs`, `mouse.rs`): the child owns the slave, the
+//! test plays the terminal, and a small screen model turns Ratatui's cell
+//! diffs back into rows that can be searched.
+use super::{ChildGuard, isolate};
 use std::{
     ffi::OsStr,
     fs::File,
     io::{Read, Write},
     os::fd::{AsRawFd, FromRawFd},
-    path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
+    path::Path,
+    process::{Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
 pub const ROWS: u16 = 32;
 pub const COLUMNS: u16 = 120;
-
-/// Kills and reaps the child however the test ends.
-pub struct ChildGuard(pub Child);
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-/// Point every per-user directory of `command` into `home`, so a child never
-/// reads the developer's config or writes their state (ADR 0002 D1, D3), and
-/// drop the variables environment discovery reads.
-pub fn isolate(command: &mut Command, home: &Path) {
-    command
-        .env("HOME", home)
-        .env("USERPROFILE", home)
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("XDG_STATE_HOME", home.join("state"))
-        .env_remove("VIRTUAL_ENV")
-        .env_remove("CONDA_PREFIX")
-        .env_remove("WORKON_HOME")
-        .env_remove("PYENV_ROOT");
-}
 
 /// A pseudo-terminal: the child owns the slave, the test plays the terminal.
 pub struct Pty {
@@ -186,6 +161,33 @@ impl Pty {
     pub fn wait_exit(&mut self, child: &mut ChildGuard, timeout: Duration) -> ExitStatus {
         self.wait_until(timeout, "the TUI to quit", || child.0.try_wait().unwrap())
     }
+    /// Like `wait_exit`, also returning the raw bytes read on the way (the
+    /// screen is fed too).
+    pub fn exit_output(
+        &mut self,
+        child: &mut ChildGuard,
+        timeout: Duration,
+    ) -> (ExitStatus, Vec<u8>) {
+        let start = Instant::now();
+        let mut raw = vec![];
+        let mut bytes = [0u8; 65536];
+        loop {
+            let status = child.0.try_wait().unwrap();
+            while let Ok(read @ 1..) = self.master.read(&mut bytes) {
+                raw.extend_from_slice(&bytes[..read]);
+                self.screen.feed(&bytes[..read]);
+            }
+            if let Some(status) = status {
+                return (status, raw);
+            }
+            assert!(
+                start.elapsed() < timeout,
+                "Timed out waiting for the exit; the screen:\n{}",
+                self.screen.text()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 /// Read the raw output until it contains `text` (a whole first frame does).
@@ -224,10 +226,6 @@ pub fn assert_restored(before: &libc::termios, after: &libc::termios) {
             after.c_cc
         )
     );
-}
-
-pub fn demo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo")
 }
 
 /// Just enough of a terminal for Ratatui's output: cursor addressing,
