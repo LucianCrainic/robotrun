@@ -131,7 +131,9 @@ pub enum Effect {
     },
     /// A run began: reset per-run view state and show its output.
     RunStarted,
-    /// A run ended (finished, failed to start, cancelled or lost).
+    /// The run's process finished (`CoreEvent::Finished` only): reset result
+    /// navigation and mark the verdict as fresh. Start failures, startup
+    /// cancellation and lost runs end with a `Notify` instead.
     RunEnded,
     /// Show the output of the active run.
     ShowOutput,
