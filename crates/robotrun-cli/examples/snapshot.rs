@@ -157,7 +157,7 @@ async fn main() -> Result<()> {
         app.flashes.clear();
         app.finished_at = None;
         if mode == "results" {
-            app.show_pane(Pane::Results);
+            app.show_pane(Pane::History);
         } else {
             // Show the actual demo's PASS/FAIL/SKIP lines rather than long artifact paths.
             app.follow_output = false;

@@ -1,20 +1,32 @@
-//! Front-end state and the keymap. Keys become `Command`s for the core
+//! Front-end state and key handling. Keys resolve through the keymap table
+//! (`ui/keymap.rs`) to actions; actions become `Command`s for the core
 //! `Session`; everything kept here is view state (ADR 0001 §4).
 use crate::config::TuiConfig;
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crate::ui::keymap::{self, Action, Context};
+use crossterm::event::{KeyEvent, KeyEventKind};
 use robotrun_core::{
     config::Config,
-    execution::results::Status,
+    environments::{ActiveEnvironment, Probe},
+    execution::{PlanKind, results::Status},
     filter::Filter,
     model::{Project, Test},
-    protocol::{Command, CoreEvent, Effect, FilterField, Notice, Operator, RunOutcome},
+    protocol::{Command, CoreEvent, Effect, FilterField, Notice, RunOutcome},
     session::{Restore, Session},
     tree::{Node, NodeKind},
 };
 use std::{
     collections::HashMap,
-    time::{Duration, Instant},
+    path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime},
 };
+
+pub mod history;
+pub mod layout;
+pub mod picker;
+
+pub use history::{HistoryFocus, HistoryView, Opener};
+pub use layout::LayoutView;
+pub use picker::PickerView;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -22,64 +34,106 @@ pub enum View {
     Filters,
     Help,
 }
-/// Content of the persistent right-hand detail pane.
+/// The detail pane's tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
-    Inspector,
-    Execution,
-    Results,
+    Source,
+    Output,
+    History,
 }
 impl Pane {
-    pub const ALL: [Pane; 3] = [Pane::Inspector, Pane::Execution, Pane::Results];
+    pub const ALL: [Pane; 3] = [Pane::Source, Pane::Output, Pane::History];
     pub fn label(self) -> &'static str {
         match self {
-            Pane::Inspector => "Source",
-            Pane::Execution => "Output",
-            Pane::Results => "Results",
+            Pane::Source => "Source",
+            Pane::Output => "Output",
+            Pane::History => "History",
         }
     }
     pub fn key(self) -> char {
         match self {
-            Pane::Inspector => '1',
-            Pane::Execution => '2',
-            Pane::Results => '3',
+            Pane::Source => '1',
+            Pane::Output => '2',
+            Pane::History => '3',
         }
     }
 }
 
-/// How long a status change stays highlighted in the explorer and results.
+/// How long a status change stays highlighted in the explorer.
 pub const FLASH: Duration = Duration::from_millis(1400);
+/// How long an info toast stays; error toasts stay until the next key.
+pub const TOAST: Duration = Duration::from_secs(4);
+/// Rows `PageUp`/`PageDown` move the tree cursor.
+pub const TREE_PAGE: isize = 15;
+/// Lines `PageUp`/`PageDown` scroll the source, output and help.
+pub const PAGE: usize = 12;
+
+/// A transient notice in the footer's right side.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Toast {
+    pub text: String,
+    /// Red and sticky until the next key.
+    pub error: bool,
+    pub at: Instant,
+}
+
+/// The clock the view reads. Frozen in snapshots so frames are reproducible.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Clock {
+    pub instant: Option<Instant>,
+    pub wall: Option<SystemTime>,
+}
+impl Clock {
+    pub fn now(&self) -> Instant {
+        self.instant.unwrap_or_else(Instant::now)
+    }
+    pub fn wall(&self) -> SystemTime {
+        self.wall.unwrap_or_else(SystemTime::now)
+    }
+}
 
 /// Where the workspace was when the filter popup opened; Esc returns there.
 #[derive(Clone, Copy, Debug)]
 struct ViewSnapshot {
     cursor: usize,
     tree_offset: usize,
-    inspector_scroll: usize,
+    source_scroll: usize,
 }
 
 pub struct App {
     pub session: Session,
+    /// The effective `[tui]` configuration.
+    pub tui: TuiConfig,
     pub view: View,
     pub pane: Pane,
+    /// The detail pane has the keys (else the explorer).
+    pub detail_focus: bool,
     pub cursor: usize,
     pub tree_offset: usize,
-    pub inspector_scroll: usize,
-    pub result_scroll: usize,
+    pub source_scroll: usize,
     pub help_scroll: usize,
+    /// Lines above the newest output line (0 = the end).
     pub log_scroll: usize,
     pub follow_output: bool,
-    pub result_cursor: usize,
-    pub inspector_focus: bool,
     pub input: Option<FilterField>,
     pub tag_cursor: usize,
     pub dialog_scroll: usize,
+    pub history: HistoryView,
+    /// `Some` while the environment picker is open.
+    pub picker: Option<PickerView>,
+    pub layout: LayoutView,
+    /// The text of the latest notice (a review that cannot run explains itself with it).
     pub notice: String,
+    pub toast: Option<Toast>,
     /// Recent status changes, rendered as a fading highlight.
     pub flashes: HashMap<String, (Status, Instant)>,
     pub finished_at: Option<Instant>,
-    /// The effective `[tui]` configuration.
-    pub tui: TuiConfig,
+    /// The tree cursor follows the running test until the user moves it.
+    pub follow_running: bool,
+    pub clock: Clock,
+    pub opener: Opener,
+    /// Collapsed to `~` in displayed paths.
+    pub home: Option<PathBuf>,
     filter_view: Option<ViewSnapshot>,
 }
 
@@ -88,28 +142,38 @@ impl App {
         Self::with_config(session, TuiConfig::default())
     }
     pub fn with_config(session: Session, tui: TuiConfig) -> Self {
-        Self {
+        let mut app = Self {
+            layout: LayoutView::new(&tui),
             tui,
             session,
             view: View::Explorer,
-            pane: Pane::Inspector,
+            pane: Pane::Source,
+            detail_focus: false,
             cursor: 0,
             tree_offset: 0,
-            inspector_scroll: 0,
-            result_scroll: 0,
+            source_scroll: 0,
             help_scroll: 0,
             log_scroll: 0,
             follow_output: true,
-            result_cursor: 0,
-            inspector_focus: false,
             input: None,
             tag_cursor: 0,
             dialog_scroll: 0,
+            history: HistoryView::default(),
+            picker: None,
             notice: "Select tests with Space · r reviews a run · ? shows help".into(),
+            toast: None,
             flashes: HashMap::new(),
             finished_at: None,
+            follow_running: false,
+            clock: Clock::default(),
+            opener: Opener::System,
+            home: std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from),
             filter_view: None,
-        }
+        };
+        app.init_layout();
+        app
     }
 
     pub fn current_node(&self) -> Option<&Node> {
@@ -122,21 +186,115 @@ impl App {
     /// The highlight strength of a recent status change, from 1.0 down to 0.0.
     pub fn flash(&self, id: &str) -> Option<(Status, f32)> {
         let (status, at) = self.flashes.get(id)?;
-        let age = at.elapsed().as_secs_f32() / FLASH.as_secs_f32();
+        let age = self
+            .clock
+            .now()
+            .saturating_duration_since(*at)
+            .as_secs_f32()
+            / FLASH.as_secs_f32();
         (age < 1.0).then_some((*status, 1.0 - age))
     }
-    /// Whether the screen needs periodic redraws for spinners or highlights.
+    /// Whether the screen needs periodic redraws: a run, a probe or a
+    /// resolution in progress, a fading highlight or toast.
     pub fn animating(&self) -> bool {
-        self.session.run().active() || !self.flashes.is_empty()
+        let session = &self.session;
+        session.run().active()
+            || !self.flashes.is_empty()
+            || self.toast.as_ref().is_some_and(|toast| !toast.error)
+            || matches!(session.environment(), ActiveEnvironment::Resolving)
+            || (self.picker.is_some() || session.environments().len() < 64)
+                && (session.environments().iter())
+                    .any(|environment| environment.probe == Probe::Pending)
     }
+    /// The animation clock ticked: drop what has faded.
     pub fn tick(&mut self) {
-        self.flashes.retain(|_, (_, at)| at.elapsed() < FLASH);
+        let now = self.clock.now();
+        self.flashes
+            .retain(|_, (_, at)| now.saturating_duration_since(*at) < FLASH);
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|toast| !toast.error && now.saturating_duration_since(toast.at) >= TOAST)
+        {
+            self.toast = None;
+        }
     }
+    /// Show a detail tab and give the detail pane the keys.
     pub fn show_pane(&mut self, pane: Pane) {
         self.pane = pane;
         self.view = View::Explorer;
-        self.inspector_focus = true;
+        self.detail_focus = true;
     }
+    /// `path` for display: relative to the project, else with `~` for home.
+    pub fn display_path(&self, path: &Path) -> String {
+        display_path(&self.session.project().root, self.home.as_deref(), path)
+    }
+    /// `text` with the project root and home directory shortened, for paths
+    /// embedded in commands.
+    pub fn display_text(&self, text: &str) -> String {
+        let mut text = text.to_owned();
+        let root = &self.session.project().root;
+        let base = if root.is_file() {
+            root.parent().unwrap_or(root)
+        } else {
+            root.as_path()
+        };
+        let base = base.to_string_lossy();
+        if !base.is_empty() && base != "/" {
+            text = text.replace(&format!("{base}{}", std::path::MAIN_SEPARATOR), "");
+        }
+        if let Some(home) = &self.home {
+            let home = home.to_string_lossy();
+            if !home.is_empty() && home != "/" {
+                text = text.replace(home.as_ref(), "~");
+            }
+        }
+        text
+    }
+
+    // ---- toasts ----
+
+    pub fn toast_info(&mut self, text: String) {
+        self.toast(text, false);
+    }
+    pub fn toast_error(&mut self, text: String) {
+        self.toast(text, true);
+    }
+    fn toast(&mut self, text: String, error: bool) {
+        self.notice = text.clone();
+        self.toast = Some(Toast {
+            text,
+            error,
+            at: self.clock.now(),
+        });
+    }
+    fn notify(&mut self, notice: &Notice) {
+        let text = match notice {
+            // Name the next action with the count the header shows.
+            Notice::RunFinished(RunOutcome::Failures) => {
+                let (_, failed, _, _) = self.session.progress();
+                format!("{failed} failed · F reruns failures · H history")
+            }
+            // A merge is reviewed like a run, but it runs no tests.
+            Notice::Review { .. } if self.merge_review().is_some() => {
+                let runs = self.merge_review().unwrap_or_default();
+                format!("Review the merge of {runs} runs before starting")
+            }
+            notice => notice_text(notice),
+        };
+        self.toast(text, is_error(notice));
+    }
+
+    /// The number of runs the open review merges, when it is a merge.
+    fn merge_review(&self) -> Option<usize> {
+        let plan = self.session.review()?.plan.as_ref().ok()?;
+        match &plan.kind {
+            PlanKind::Merge { sources } => Some(sources.len()),
+            PlanKind::Run => None,
+        }
+    }
+
+    // ---- the loop's entry points ----
 
     /// map_key + apply.
     pub fn key(&mut self, key: KeyEvent, now: Instant) -> Vec<Effect> {
@@ -157,9 +315,10 @@ impl App {
                 let rows = self.session.tree().visible().len();
                 self.cursor = view.cursor.min(rows.saturating_sub(1));
                 self.tree_offset = view.tree_offset;
-                self.inspector_scroll = view.inspector_scroll;
+                self.source_scroll = view.source_scroll;
             }
         }
+        self.clamp_history();
         out
     }
     /// Feed an engine event to the session, react to front-end effects; returns engine effects and `Exit`.
@@ -169,15 +328,19 @@ impl App {
         let effects = self.session.handle(event, now);
         self.react(effects, now, &mut out);
         self.refocus(focus);
+        self.clamp_history();
+        self.follow();
         out
     }
-    /// `Session::restore` once at startup, reacting like `handle`; returns engine effects.
+    /// `Session::restore` once at startup, reacting like `handle`, then the
+    /// saved layout; returns engine effects.
     pub fn restore(&mut self, restore: Restore, now: Instant) -> Vec<Effect> {
         let mut out = vec![];
         let focus = self.focus();
         let effects = self.session.restore(restore, now);
         self.react(effects, now, &mut out);
         self.refocus(focus);
+        self.restore_layout();
         out
     }
 
@@ -190,200 +353,222 @@ impl App {
         let tree = self.session.tree();
         if tree.generation() != generation {
             self.cursor = tree.refocus(key.as_deref(), self.cursor);
-            self.inspector_scroll = 0;
+            self.source_scroll = 0;
+        }
+    }
+    /// During a run the cursor sits on the running test (`tui.follow_running`)
+    /// until the user moves it.
+    fn follow(&mut self) {
+        if !self.follow_running || !self.session.run().active() {
+            return;
+        }
+        let Some(test) = self.session.running_test() else {
+            return;
+        };
+        let id = &self.session.project().tests[test].id;
+        if let Some(row) = self.session.tree().row_of(id)
+            && row != self.cursor
+        {
+            self.cursor = row;
+            self.source_scroll = 0;
         }
     }
     fn react(&mut self, effects: Vec<Effect>, now: Instant, out: &mut Vec<Effect>) {
         for effect in effects {
             match effect {
-                Effect::Notify(notice) => self.notice = notice_text(&notice),
+                Effect::Notify(notice) => self.notify(&notice),
                 Effect::StatusChanged { id, status } => {
-                    self.flashes.insert(id, (status, Instant::now()));
+                    self.flashes.insert(id, (status, now));
                 }
                 Effect::RunStarted => {
                     self.flashes.clear();
                     self.finished_at = None;
-                    self.result_cursor = 0;
-                    self.result_scroll = 0;
                     self.log_scroll = 0;
                     self.follow_output = true;
-                    self.show_pane(Pane::Execution);
+                    self.follow_running = self.tui.follow_running;
+                    self.history.marks.clear();
+                    self.history.cursor = 0;
+                    self.history.detail_scroll = 0;
+                    self.show_pane(Pane::Output);
                 }
                 Effect::RunEnded => {
-                    self.result_cursor = 0;
-                    self.result_scroll = 0;
                     self.finished_at = Some(now);
+                    self.follow_running = false;
+                    // The finished run is the newest entry.
+                    self.history.cursor = 0;
+                    self.history.detail_scroll = 0;
                 }
-                Effect::ShowOutput => self.show_pane(Pane::Execution),
-                // The environment picker does not exist yet.
-                Effect::PromptEnvironment => {}
+                Effect::ShowOutput => self.show_pane(Pane::Output),
+                Effect::PromptEnvironment => self.open_picker(),
                 // Engine work and Exit belong to the loop.
                 effect => out.push(effect),
             }
         }
     }
 
-    /// Pure input mapping: updates view-only state and returns the commands to send.
+    // ---- keys ----
+
+    /// The keymap contexts active now, most specific first.
+    pub fn contexts(&self) -> Vec<Context> {
+        if self.input.is_some() {
+            return vec![Context::FilterInput];
+        }
+        if self.session.cancel_prompt().is_some() {
+            return vec![Context::Cancel];
+        }
+        if self.session.pending_delete().is_some() {
+            return vec![Context::DeleteConfirm];
+        }
+        if self.session.review().is_some() {
+            return vec![Context::Review];
+        }
+        if self.picker.is_some() {
+            return vec![Context::Picker];
+        }
+        match self.view {
+            View::Help => return vec![Context::Help],
+            View::Filters => return vec![Context::Filters],
+            View::Explorer => {}
+        }
+        let pane = if !self.detail_focus {
+            Context::Explorer
+        } else {
+            match self.pane {
+                Pane::Source => Context::Source,
+                Pane::Output => Context::Output,
+                Pane::History => match self.history.focus {
+                    HistoryFocus::List => Context::HistoryList,
+                    HistoryFocus::Detail => Context::HistoryDetail,
+                },
+            }
+        };
+        vec![pane, Context::Global]
+    }
+    /// The footer's mode pill.
+    pub fn mode(&self) -> &'static str {
+        match self.contexts()[0] {
+            Context::FilterInput if self.view == View::Filters => "FILTERS",
+            Context::FilterInput => "SEARCH",
+            Context::Cancel => "CANCEL",
+            Context::DeleteConfirm => "DELETE",
+            Context::Review => "REVIEW",
+            Context::Picker => "ENVIRONMENT",
+            Context::Help => "HELP",
+            Context::Filters => "FILTERS",
+            Context::Explorer | Context::Global => "EXPLORER",
+            Context::Source => "SOURCE",
+            Context::Output => "OUTPUT",
+            Context::HistoryList | Context::HistoryDetail => "HISTORY",
+        }
+    }
+
+    /// Pure input mapping through the keymap: updates view-only state and
+    /// returns the commands to send.
     pub fn map_key(&mut self, key: KeyEvent) -> Vec<Command> {
         if key.kind == KeyEventKind::Release {
             return vec![];
         }
-        if let Some(field) = self.input {
-            return self.input_key(field, key);
+        // An error toast stays until the next key.
+        if self.toast.as_ref().is_some_and(|toast| toast.error) {
+            self.toast = None;
         }
-        if self.session.cancel_prompt().is_some() {
-            return match key.code {
-                KeyCode::Esc | KeyCode::Char('n') => vec![Command::DismissCancel],
-                KeyCode::Enter | KeyCode::Char('y') => vec![Command::ConfirmCancel],
-                _ => vec![],
-            };
-        }
-        if let Some(review) = self.session.review() {
-            // A target has a fixed scope: exactly its tests.
-            let scoped = review.target.is_none();
-            let runnable = review.plan.is_ok();
-            return match key.code {
-                KeyCode::Char('j') | KeyCode::Down => {
-                    self.dialog_scroll = self.dialog_scroll.saturating_add(1);
-                    vec![]
-                }
-                KeyCode::Char('k') | KeyCode::Up => {
-                    self.dialog_scroll = self.dialog_scroll.saturating_sub(1);
-                    vec![]
-                }
-                KeyCode::PageDown => {
-                    self.dialog_scroll = self.dialog_scroll.saturating_add(15);
-                    vec![]
-                }
-                KeyCode::PageUp => {
-                    self.dialog_scroll = self.dialog_scroll.saturating_sub(15);
-                    vec![]
-                }
-                KeyCode::Esc | KeyCode::Char('q') => vec![Command::CloseReview],
-                KeyCode::Left | KeyCode::Char('h') if scoped => {
-                    self.dialog_scroll = 0;
-                    vec![Command::CycleScope { forward: false }]
-                }
-                KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab | KeyCode::Char('s')
-                    if scoped =>
-                {
-                    self.dialog_scroll = 0;
-                    vec![Command::CycleScope { forward: true }]
-                }
-                KeyCode::Enter if runnable => vec![Command::ConfirmRun],
-                _ => vec![],
-            };
-        }
-        let ctrl_c =
-            key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
-        if ctrl_c || key.code == KeyCode::Char('q') && self.view == View::Explorer {
-            return vec![Command::Quit];
-        }
-        match self.view {
-            View::Filters => self.filter_key(key),
-            View::Help => {
-                self.help_key(key);
-                vec![]
-            }
-            View::Explorer => self.explorer_key(key),
+        let Some(binding) = keymap::resolve(&self.contexts(), &key) else {
+            return vec![];
+        };
+        self.perform(binding.context, binding.action, key)
+    }
+
+    fn perform(&mut self, context: Context, action: Action, key: KeyEvent) -> Vec<Command> {
+        match context {
+            Context::Global => self.global(action),
+            Context::Explorer => self.explorer(action),
+            Context::Source => self.source(action),
+            Context::Output => self.output(action),
+            Context::HistoryList | Context::HistoryDetail => self.history_action(action),
+            Context::Picker => self.picker_action(action, key),
+            Context::DeleteConfirm => match action {
+                Action::ConfirmDelete => vec![Command::ConfirmDelete],
+                _ => vec![Command::DismissDelete],
+            },
+            Context::Review => self.review(action),
+            Context::Cancel => match action {
+                Action::StopRun => vec![Command::ConfirmCancel],
+                _ => vec![Command::DismissCancel],
+            },
+            Context::Filters => self.filters(action),
+            Context::FilterInput => self.filter_input(action, key),
+            Context::Help => self.help(action),
         }
     }
 
-    fn input_key(&mut self, field: FilterField, key: KeyEvent) -> Vec<Command> {
-        let mut value = field_value(self.session.filter(), field).to_owned();
-        match key.code {
-            KeyCode::Enter
-                if self.view == View::Filters && key.modifiers.contains(KeyModifiers::CONTROL) =>
-            {
-                return self.apply_filters();
-            }
-            KeyCode::Tab if self.view == View::Filters => self.next_filter_field(),
-            KeyCode::Esc | KeyCode::Enter => self.input = None,
-            KeyCode::Backspace => {
-                value.pop();
-                return vec![Command::SetFilterField { field, value }];
-            }
-            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                let value = String::new();
-                return vec![Command::SetFilterField { field, value }];
-            }
-            KeyCode::Char(c)
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
-                value.push(c);
-                return vec![Command::SetFilterField { field, value }];
-            }
-            _ => {}
-        }
-        vec![]
-    }
-    fn help_key(&mut self, key: KeyEvent) {
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => self.view = View::Explorer,
-            KeyCode::Char('j') | KeyCode::Down => {
-                self.help_scroll = self.help_scroll.saturating_add(1)
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                self.help_scroll = self.help_scroll.saturating_sub(1)
-            }
-            KeyCode::PageDown => self.help_scroll = self.help_scroll.saturating_add(12),
-            KeyCode::PageUp => self.help_scroll = self.help_scroll.saturating_sub(12),
-            KeyCode::Home | KeyCode::Char('g') => self.help_scroll = 0,
-            KeyCode::End | KeyCode::Char('G') => self.help_scroll = 45,
-            _ => {}
-        }
-    }
-    fn explorer_key(&mut self, key: KeyEvent) -> Vec<Command> {
-        match key.code {
-            KeyCode::Char('1') => self.show_pane(Pane::Inspector),
-            KeyCode::Char('2') => self.show_pane(Pane::Execution),
-            KeyCode::Char('3') | KeyCode::Char('4') => self.show_pane(Pane::Results),
-            KeyCode::Char(']') => self.cycle_pane(true),
-            KeyCode::Char('[') => self.cycle_pane(false),
-            KeyCode::Char('f') => return self.open_filters(),
-            KeyCode::Char('?') => {
+    fn global(&mut self, action: Action) -> Vec<Command> {
+        match action {
+            Action::Quit => return vec![Command::Quit],
+            Action::OpenHelp => {
                 self.view = View::Help;
                 self.help_scroll = 0;
             }
-            KeyCode::Esc => self.inspector_focus = false,
-            KeyCode::Tab => self.inspector_focus = !self.inspector_focus,
-            // The session ignores a refresh while refreshing or running.
-            KeyCode::Char('R') => return vec![Command::Refresh],
-            KeyCode::Char('r') if self.inspector_focus && self.pane == Pane::Execution => {
-                self.dialog_scroll = 0;
-                return vec![Command::ReviewLastRun];
+            Action::ShowPane(pane) => {
+                self.show_pane(pane);
+                return self.persist();
             }
-            KeyCode::Char('r') => {
+            Action::PrevTab => {
+                self.cycle_pane(false);
+                return self.persist();
+            }
+            Action::NextTab => {
+                self.cycle_pane(true);
+                return self.persist();
+            }
+            Action::FocusHistory => {
+                self.show_pane(Pane::History);
+                self.history.focus = HistoryFocus::List;
+                return self.persist();
+            }
+            Action::OpenPicker => self.open_picker(),
+            Action::ResetResults => return vec![Command::ResetResults],
+            Action::Zoom => {
+                self.zoom();
+                return self.persist();
+            }
+            Action::CycleLayout => {
+                self.cycle_layout();
+                return self.persist();
+            }
+            Action::Shrink | Action::Grow => {
+                self.resize(action == Action::Grow);
+                return self.persist();
+            }
+            Action::ToggleFocus => self.detail_focus = !self.detail_focus,
+            Action::FocusExplorer => self.detail_focus = false,
+            Action::OpenFilters => return self.open_filters(),
+            Action::Search => self.input = Some(FilterField::Search),
+            Action::ReviewSelection => {
                 self.dialog_scroll = 0;
                 return vec![Command::ReviewSelection];
             }
-            KeyCode::Char('t') => return self.run_current(),
-            KeyCode::Enter if self.inspector_focus && self.pane == Pane::Results => {
-                return self.run_current();
-            }
-            KeyCode::Char('F') => {
+            Action::RunCursor => return self.run_current(),
+            Action::RerunFailed => {
                 self.dialog_scroll = 0;
                 return vec![Command::ReviewFailed];
             }
+            // The session ignores a refresh while refreshing or running.
+            Action::Refresh => {
+                let session = &self.session;
+                if session.refreshing() || session.run().active() {
+                    return vec![Command::Refresh];
+                }
+                return vec![Command::Refresh, Command::RefreshHistory];
+            }
             // Only an active run asks; otherwise nothing happens.
-            KeyCode::Char('c') => return vec![Command::RequestCancel],
-            KeyCode::Char('/') => self.input = Some(FilterField::Search),
-            _ if self.inspector_focus => self.pane_key(key),
-            _ => return self.tree_key(key),
+            Action::Cancel => return vec![Command::RequestCancel],
+            _ => {}
         }
         vec![]
     }
-    /// Run whatever the focused pane points at: an explorer node, the
-    /// inspected test, or the highlighted result.
+
+    /// Review whatever the explorer cursor points at.
     fn run_current(&mut self) -> Vec<Command> {
-        if self.inspector_focus && self.pane == Pane::Results {
-            self.dialog_scroll = 0;
-            return vec![Command::ReviewResult {
-                index: self.result_cursor,
-            }];
-        }
         let Some(node) = self.current_node() else {
             return vec![];
         };
@@ -391,22 +576,36 @@ impl App {
         self.dialog_scroll = 0;
         vec![Command::ReviewNode { key }]
     }
-    fn tree_key(&mut self, key: KeyEvent) -> Vec<Command> {
+
+    fn explorer(&mut self, action: Action) -> Vec<Command> {
         let tree = self.session.tree();
-        match key.code {
-            KeyCode::Char('j') | KeyCode::Down => self.move_cursor(1),
-            KeyCode::Char('k') | KeyCode::Up => self.move_cursor(-1),
-            KeyCode::Home | KeyCode::Char('g') => {
+        if matches!(
+            action,
+            Action::Down
+                | Action::Up
+                | Action::PageDown
+                | Action::PageUp
+                | Action::Top
+                | Action::Bottom
+                | Action::CollapseOrParent
+        ) {
+            // The user took the cursor: stop following the running test.
+            self.follow_running = false;
+        }
+        match action {
+            Action::Down => self.move_cursor(1),
+            Action::Up => self.move_cursor(-1),
+            Action::PageDown => self.move_cursor(TREE_PAGE),
+            Action::PageUp => self.move_cursor(-TREE_PAGE),
+            Action::Top => {
                 self.cursor = 0;
-                self.inspector_scroll = 0;
+                self.source_scroll = 0;
             }
-            KeyCode::End | KeyCode::Char('G') => {
+            Action::Bottom => {
                 self.cursor = tree.visible().len().saturating_sub(1);
-                self.inspector_scroll = 0;
+                self.source_scroll = 0;
             }
-            KeyCode::PageDown => self.move_cursor(15),
-            KeyCode::PageUp => self.move_cursor(-15),
-            KeyCode::Char('h') | KeyCode::Left => {
+            Action::CollapseOrParent => {
                 if let Some(node) = self.current_node() {
                     if node.kind != NodeKind::Test && tree.expanded().contains(&node.key) {
                         let key = node.key.clone();
@@ -417,140 +616,213 @@ impl App {
                     }
                     if let Some(parent) = tree.parent_row(self.cursor) {
                         self.cursor = parent;
-                        self.inspector_scroll = 0;
+                        self.source_scroll = 0;
                     }
                 }
             }
-            // Expansion always resets the inspector, even when nothing changes.
-            KeyCode::Char('l') | KeyCode::Right => {
+            // Expansion always resets the source pane, even when nothing changes.
+            Action::Expand => {
                 if let Some(node) = self.current_node() {
                     let key = node.key.clone();
-                    self.inspector_scroll = 0;
+                    self.source_scroll = 0;
                     return vec![Command::SetExpanded {
                         key,
                         expanded: true,
                     }];
                 }
             }
-            KeyCode::Enter => {
+            Action::Activate => {
                 if self.current_test().is_some() {
-                    self.show_pane(Pane::Inspector);
+                    self.show_pane(Pane::Source);
+                    return self.persist();
                 } else if let Some(node) = self.current_node() {
                     let key = node.key.clone();
-                    self.inspector_scroll = 0;
+                    self.source_scroll = 0;
                     return vec![Command::ToggleExpanded { key }];
                 }
             }
-            KeyCode::Char('-') => {
+            Action::CollapseAll => {
                 // The cursor's outermost ancestor stays visible, so focus moves there.
                 if let Some(root) = tree.root_row(self.cursor) {
                     self.cursor = root;
                 }
-                self.inspector_scroll = 0;
+                self.source_scroll = 0;
                 return vec![Command::CollapseAll];
             }
-            KeyCode::Char('+') | KeyCode::Char('=') => {
-                self.inspector_scroll = 0;
+            Action::ExpandAll => {
+                self.source_scroll = 0;
                 return vec![Command::ExpandAll];
             }
-            KeyCode::Char(' ') => {
+            Action::ToggleSelection => {
                 if let Some(node) = self.current_node() {
                     let key = node.key.clone();
                     return vec![Command::ToggleSelection { key }];
                 }
             }
-            KeyCode::Char('a') => return vec![Command::SelectAllMatching],
-            KeyCode::Char('u') => return vec![Command::ClearSelection],
-            KeyCode::Char('s') => return vec![Command::CycleScope { forward: true }],
+            Action::SelectAll => return vec![Command::SelectAllMatching],
+            Action::ClearSelection => return vec![Command::ClearSelection],
+            Action::CycleScope => return vec![Command::CycleScope { forward: true }],
             _ => {}
         }
         vec![]
     }
-    fn pane_key(&mut self, key: KeyEvent) {
-        let delta = match key.code {
-            KeyCode::Char('j') | KeyCode::Down => 1,
-            KeyCode::Char('k') | KeyCode::Up => -1,
-            KeyCode::PageDown => 12,
-            KeyCode::PageUp => -12,
-            _ => 0,
-        };
-        let run = self.session.run();
-        match self.pane {
-            Pane::Inspector => match key.code {
-                KeyCode::Home | KeyCode::Char('g') => self.inspector_scroll = 0,
-                KeyCode::End | KeyCode::Char('G') => {
-                    self.inspector_scroll = self
-                        .current_test()
-                        .map(|t| t.source.lines().count() + 16)
-                        .unwrap_or(0)
-                }
-                _ => self.inspector_scroll = self.inspector_scroll.saturating_add_signed(delta),
-            },
-            Pane::Execution => match key.code {
-                KeyCode::Home | KeyCode::Char('g') => {
-                    self.log_scroll = run.logs.len().saturating_sub(1);
-                    self.follow_output = false;
-                }
-                KeyCode::End | KeyCode::Char('G') => {
-                    self.log_scroll = 0;
-                    self.follow_output = true;
-                }
-                _ if delta != 0 => {
-                    self.log_scroll = self
-                        .log_scroll
-                        .saturating_add_signed(-delta)
-                        .min(run.logs.len().saturating_sub(1));
-                    self.follow_output = self.log_scroll == 0;
-                }
-                _ => {}
-            },
-            Pane::Results => match key.code {
-                KeyCode::PageDown => self.result_scroll = self.result_scroll.saturating_add(12),
-                KeyCode::PageUp => self.result_scroll = self.result_scroll.saturating_sub(12),
-                KeyCode::Home => {
-                    self.result_cursor = 0;
-                    self.result_scroll = 0;
-                }
-                KeyCode::End => {
-                    self.result_cursor = run.results.len().saturating_sub(1);
-                    self.result_scroll = 0;
-                }
-                _ if delta != 0 => self.move_cursor(delta),
-                _ => {}
-            },
+
+    fn source(&mut self, action: Action) -> Vec<Command> {
+        match action {
+            Action::Down => self.source_scroll = self.source_scroll.saturating_add(1),
+            Action::Up => self.source_scroll = self.source_scroll.saturating_sub(1),
+            Action::PageDown => self.source_scroll = self.source_scroll.saturating_add(PAGE),
+            Action::PageUp => self.source_scroll = self.source_scroll.saturating_sub(PAGE),
+            Action::Top => self.source_scroll = 0,
+            // The bottom; drawing clamps it to the last screenful.
+            Action::Bottom => self.source_scroll = usize::from(u16::MAX),
+            Action::OpenResult => return self.open_result(),
+            _ => {}
         }
+        vec![]
     }
-    fn filter_key(&mut self, key: KeyEvent) -> Vec<Command> {
-        let operator = |operator| vec![Command::AppendOperator(operator)];
-        match key.code {
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('f') => {
+    /// Source `Enter`: the viewed run, in History's detail.
+    fn open_result(&mut self) -> Vec<Command> {
+        let Some(id) = self.session.viewed().map(|entry| entry.id.clone()) else {
+            self.toast_info("No run is viewed · r reviews a run".into());
+            return vec![];
+        };
+        let row = self.session.history().iter().position(|e| e.id == id);
+        self.history.cursor = row.unwrap_or(0);
+        self.history.focus = HistoryFocus::Detail;
+        self.history.detail_scroll = 0;
+        self.show_pane(Pane::History);
+        self.persist()
+    }
+
+    fn output(&mut self, action: Action) -> Vec<Command> {
+        let logs = self.session.run().logs.len();
+        let delta: isize = match action {
+            Action::Down => 1,
+            Action::Up => -1,
+            Action::PageDown => PAGE as isize,
+            Action::PageUp => -(PAGE as isize),
+            Action::Top => {
+                self.log_scroll = logs.saturating_sub(1);
+                self.follow_output = false;
+                return vec![];
+            }
+            Action::Bottom => {
+                self.log_scroll = 0;
+                self.follow_output = true;
+                return vec![];
+            }
+            Action::RerunLast => {
+                self.dialog_scroll = 0;
+                return vec![Command::ReviewLastRun];
+            }
+            _ => return vec![],
+        };
+        self.log_scroll = self
+            .log_scroll
+            .saturating_add_signed(-delta)
+            .min(logs.saturating_sub(1));
+        self.follow_output = self.log_scroll == 0;
+        vec![]
+    }
+
+    fn review(&mut self, action: Action) -> Vec<Command> {
+        let Some(review) = self.session.review() else {
+            return vec![];
+        };
+        // A target has a fixed scope: exactly its tests.
+        let scoped = review.target.is_none();
+        let runnable = review.plan.is_ok();
+        match action {
+            Action::Down => self.dialog_scroll = self.dialog_scroll.saturating_add(1),
+            Action::Up => self.dialog_scroll = self.dialog_scroll.saturating_sub(1),
+            Action::PageDown => self.dialog_scroll = self.dialog_scroll.saturating_add(15),
+            Action::PageUp => self.dialog_scroll = self.dialog_scroll.saturating_sub(15),
+            Action::CloseReview => return vec![Command::CloseReview],
+            Action::ScopeBack if scoped => {
+                self.dialog_scroll = 0;
+                return vec![Command::CycleScope { forward: false }];
+            }
+            Action::ScopeForward if scoped => {
+                self.dialog_scroll = 0;
+                return vec![Command::CycleScope { forward: true }];
+            }
+            Action::ConfirmRun if runnable => return vec![Command::ConfirmRun],
+            _ => {}
+        }
+        vec![]
+    }
+
+    fn filters(&mut self, action: Action) -> Vec<Command> {
+        match action {
+            Action::CancelFilters => {
                 self.view = View::Explorer;
                 self.input = None;
                 // `apply` restores the view snapshot once the draft is restored.
                 return vec![Command::CancelFilterEdit];
             }
-            KeyCode::Enter => return self.apply_filters(),
-            KeyCode::Char('j') | KeyCode::Down => self.move_cursor(1),
-            KeyCode::Char('k') | KeyCode::Up => self.move_cursor(-1),
-            KeyCode::Char(' ') => {
+            Action::ApplyFilters => return self.apply_filters(),
+            Action::Down => self.move_cursor(1),
+            Action::Up => self.move_cursor(-1),
+            Action::AddTag => {
                 let tags = &self.session.project().tags;
                 if let Some(tag) = tags.keys().nth(self.tag_cursor) {
                     let tag = tag.clone();
                     return vec![Command::AddTag { tag }];
                 }
             }
-            KeyCode::Char('/') => self.input = Some(FilterField::Search),
-            KeyCode::Char('s') => self.input = Some(FilterField::Suite),
-            KeyCode::Char('d') => self.input = Some(FilterField::Directory),
-            KeyCode::Char('e') => self.input = Some(FilterField::Expression),
-            KeyCode::Tab | KeyCode::BackTab => self.next_filter_field(),
-            KeyCode::Char('&') => return operator(Operator::And),
-            KeyCode::Char('|') => return operator(Operator::Or),
-            KeyCode::Char('!') => return operator(Operator::Not),
-            KeyCode::Char('(') => return operator(Operator::Open),
-            KeyCode::Char(')') => return operator(Operator::Close),
-            KeyCode::Backspace => return vec![Command::RemoveLastTerm],
-            KeyCode::Char('u') => return vec![Command::ClearFilter],
+            Action::EditField(field) => self.input = Some(field),
+            Action::NextField => self.next_filter_field(),
+            Action::Operator(operator) => return vec![Command::AppendOperator(operator)],
+            Action::RemoveTerm => return vec![Command::RemoveLastTerm],
+            Action::ClearFilters => return vec![Command::ClearFilter],
+            Action::Quit => return vec![Command::Quit],
+            _ => {}
+        }
+        vec![]
+    }
+
+    fn filter_input(&mut self, action: Action, key: KeyEvent) -> Vec<Command> {
+        let Some(field) = self.input else {
+            return vec![];
+        };
+        let mut value = field_value(self.session.filter(), field).to_owned();
+        match action {
+            Action::ApplyFromField if self.view == View::Filters => return self.apply_filters(),
+            // Outside the popup Ctrl+Enter only finishes the field, like Enter.
+            Action::ApplyFromField | Action::FinishField => self.input = None,
+            Action::NextField if self.view == View::Filters => self.next_filter_field(),
+            Action::Erase => {
+                value.pop();
+                return vec![Command::SetFilterField { field, value }];
+            }
+            Action::ClearField => {
+                return vec![Command::SetFilterField {
+                    field,
+                    value: String::new(),
+                }];
+            }
+            Action::Type => {
+                if let crossterm::event::KeyCode::Char(c) = key.code {
+                    value.push(c);
+                    return vec![Command::SetFilterField { field, value }];
+                }
+            }
+            _ => {}
+        }
+        vec![]
+    }
+
+    fn help(&mut self, action: Action) -> Vec<Command> {
+        match action {
+            Action::CloseHelp => self.view = View::Explorer,
+            Action::Down => self.help_scroll = self.help_scroll.saturating_add(1),
+            Action::Up => self.help_scroll = self.help_scroll.saturating_sub(1),
+            Action::PageDown => self.help_scroll = self.help_scroll.saturating_add(PAGE),
+            Action::PageUp => self.help_scroll = self.help_scroll.saturating_sub(PAGE),
+            Action::Top => self.help_scroll = 0,
+            Action::Bottom => self.help_scroll = usize::from(u16::MAX),
+            Action::Quit => return vec![Command::Quit],
             _ => {}
         }
         vec![]
@@ -560,7 +832,7 @@ impl App {
         self.filter_view = Some(ViewSnapshot {
             cursor: self.cursor,
             tree_offset: self.tree_offset,
-            inspector_scroll: self.inspector_scroll,
+            source_scroll: self.source_scroll,
         });
         self.view = View::Filters;
         self.input = None;
@@ -592,17 +864,35 @@ impl App {
     fn move_cursor(&mut self, delta: isize) {
         let (cursor, length) = if self.view == View::Filters {
             (&mut self.tag_cursor, self.session.project().tags.len())
-        } else if self.inspector_focus && self.pane == Pane::Results {
-            self.result_scroll = 0;
-            (&mut self.result_cursor, self.session.run().results.len())
         } else {
-            self.inspector_scroll = 0;
+            self.source_scroll = 0;
             (&mut self.cursor, self.session.tree().visible().len())
         };
         *cursor = cursor
             .saturating_add_signed(delta)
             .min(length.saturating_sub(1));
     }
+}
+
+/// `path` relative to the project root's directory, else `~`-collapsed, else as is.
+pub fn display_path(root: &Path, home: Option<&Path>, path: &Path) -> String {
+    let base = if root.extension().is_some() {
+        root.parent().unwrap_or(root)
+    } else {
+        root
+    };
+    if let Ok(relative) = path.strip_prefix(base)
+        && !relative.as_os_str().is_empty()
+    {
+        return relative.display().to_string();
+    }
+    if let Some(home) = home
+        && let Ok(relative) = path.strip_prefix(home)
+        && !home.as_os_str().is_empty()
+    {
+        return Path::new("~").join(relative).display().to_string();
+    }
+    path.display().to_string()
 }
 
 /// The text of one filter field.
@@ -612,6 +902,28 @@ pub fn field_value(filter: &Filter, field: FilterField) -> &str {
         FilterField::Suite => &filter.suite,
         FilterField::Directory => &filter.directory,
         FilterField::Expression => &filter.expression,
+    }
+}
+
+/// Notices shown as red, sticky toasts: something failed or must be fixed.
+pub fn is_error(notice: &Notice) -> bool {
+    match notice {
+        Notice::FilterInvalidForApply
+        | Notice::FilterInvalidForRun { .. }
+        | Notice::PlanFailed { .. }
+        | Notice::CancelFailed { .. }
+        | Notice::StartFailed { .. }
+        | Notice::StartLost
+        | Notice::RunLost
+        | Notice::RunFinished(RunOutcome::ReconciliationFailed)
+        | Notice::RefreshFailed { .. }
+        | Notice::EnvironmentWithoutRobot { .. }
+        | Notice::RunUnavailable { .. }
+        | Notice::HistoryFailed { .. }
+        | Notice::StateUnreadable { .. }
+        | Notice::StateSaveFailed { .. } => true,
+        Notice::RunsDeleted { errors, .. } => !errors.is_empty(),
+        _ => false,
     }
 }
 
@@ -664,13 +976,11 @@ pub fn notice_text(notice: &Notice) -> String {
         Notice::RunFinished(RunOutcome::ReconciliationFailed) => {
             "Execution ended; result reconciliation failed. See execution output.".into()
         }
-        // The header already states the verdict and counts; say what's next.
+        // The header states the verdict and counts; the toast names what's next.
         Notice::RunFinished(RunOutcome::Failures) => {
-            "Run finished · 3 shows each failure · F reruns the failed tests".into()
+            "Run failed · F reruns failures · H history".into()
         }
-        Notice::RunFinished(RunOutcome::Passed) => {
-            "Run finished · 3 lists results and artifacts".into()
-        }
+        Notice::RunFinished(RunOutcome::Passed) => "Run passed · H history".into(),
         Notice::Refreshing => "Refreshing project…".into(),
         Notice::Refreshed { tests, elapsed } => format!("Refreshed {tests} tests in {elapsed:.0?}"),
         Notice::RefreshFailed { error } => format!("Refresh failed: {error}"),
@@ -688,7 +998,7 @@ pub fn notice_text(notice: &Notice) -> String {
         Notice::EnvironmentsRefreshed { found } => {
             format!("Found {found} environment{}", plural(*found))
         }
-        Notice::ResultsReset => "Results reset · nothing was deleted".into(),
+        Notice::ResultsReset => "Results cleared · nothing was deleted · H history".into(),
         Notice::MergeNeedsTwoRuns => "Mark at least two readable runs to merge".into(),
         Notice::RunUnavailable { id, reason } => format!("Run {id} is unavailable: {reason}"),
         Notice::RunsDeleted {

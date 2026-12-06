@@ -221,7 +221,7 @@ fn real_terminal_navigation_input_and_exit_restore_raw_mode() {
         "robotrun-missing-terminal-test-engine".into(),
     ]);
     let mut transcript = String::new();
-    wait_for(&mut pty.master, &mut transcript, "ROBOTRUN");
+    wait_for(&mut pty.master, &mut transcript, "EXPLORER");
     pty.master.write_all(b"?").unwrap();
     // Consume a redraw without searching contiguous strings: Ratatui emits
     // cell diffs that can split any label around unchanged characters.
@@ -251,7 +251,7 @@ fn quitting_during_an_active_run_reaps_the_engine_and_restores_the_terminal() {
     let mut pty = Pty::open();
     let before = pty.termios();
     let mut child = engine.launch(&pty);
-    wait_for(&mut pty.master, &mut String::new(), "ROBOTRUN");
+    wait_for(&mut pty.master, &mut String::new(), "EXPLORER");
     start_run(&mut pty);
     let pidfile = engine.path("run.pid");
     let pid = pty.wait_until(Duration::from_secs(10), "the engine to start", || {
@@ -277,7 +277,7 @@ fn cancelling_during_launch_kills_the_version_probe() {
     let before = pty.termios();
     let mut child = engine.launch(&pty);
     // The startup environment check has finished once the TUI draws.
-    wait_for(&mut pty.master, &mut String::new(), "ROBOTRUN");
+    wait_for(&mut pty.master, &mut String::new(), "EXPLORER");
     std::fs::write(engine.path("probe.armed"), "").unwrap();
     start_run(&mut pty);
     let probe = engine.path("probe.pid");
@@ -314,7 +314,7 @@ fn quitting_with_ctrl_c_during_a_run_reaps_the_engine() {
     let mut pty = Pty::open();
     let before = pty.termios();
     let mut child = engine.launch(&pty);
-    wait_for(&mut pty.master, &mut String::new(), "ROBOTRUN");
+    wait_for(&mut pty.master, &mut String::new(), "EXPLORER");
     start_run(&mut pty);
     let pidfile = engine.path("run.pid");
     let pid = pty.wait_until(Duration::from_secs(10), "the engine to start", || {
