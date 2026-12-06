@@ -14,6 +14,7 @@ use robotrun_core::{
     config::{Accent, IconStyle},
     execution::results::Status,
 };
+#[cfg(not(test))]
 use std::sync::atomic::{AtomicU8, Ordering};
 
 /// `fg`: text.
@@ -32,6 +33,7 @@ pub const GREEN: Color = PASS;
 pub const RED: Color = FAIL;
 pub const YELLOW: Color = SKIP;
 
+#[cfg(not(test))]
 static ACCENT: AtomicU8 = AtomicU8::new(Accent::Default as u8);
 const ACCENTS: [Accent; 7] = [
     Accent::Default,
@@ -42,9 +44,25 @@ const ACCENTS: [Accent; 7] = [
     Accent::Magenta,
     Accent::Cyan,
 ];
+// Unit tests run in parallel threads: a test that picks an accent must not
+// recolor the frames another test is checking, so there it is per thread.
+#[cfg(test)]
+thread_local! {
+    static TEST_ACCENT: std::cell::Cell<u8> = const { std::cell::Cell::new(Accent::Default as u8) };
+}
 /// Choose the accent once at startup; every view reads it while drawing.
 pub fn set_accent(accent: Accent) {
+    #[cfg(test)]
+    TEST_ACCENT.with(|cell| cell.set(accent as u8));
+    #[cfg(not(test))]
     ACCENT.store(accent as u8, Ordering::Relaxed);
+}
+fn accent_index() -> usize {
+    #[cfg(test)]
+    let index = TEST_ACCENT.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let index = ACCENT.load(Ordering::Relaxed);
+    usize::from(index)
 }
 pub fn accent_slot(accent: Accent) -> Color {
     match accent {
@@ -59,8 +77,7 @@ pub fn accent_slot(accent: Accent) -> Color {
 }
 /// The configured accent color: the terminal foreground unless chosen.
 pub fn accent_color() -> Color {
-    let index = ACCENT.load(Ordering::Relaxed) as usize;
-    accent_slot(ACCENTS.get(index).copied().unwrap_or_default())
+    accent_slot(ACCENTS.get(accent_index()).copied().unwrap_or_default())
 }
 /// Variables in source: the accent, or cyan when the accent is the foreground.
 pub fn variable_color() -> Color {

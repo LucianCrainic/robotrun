@@ -564,6 +564,20 @@ fn gauge_spans(
 
 // ---- footer ----
 
+/// A toast's text in `room` cells. An info toast is a head and ` · `
+/// asides (`1 failed · F reruns failures · H history`); the asides name
+/// what is next, which the footer's keys also offer, so when the whole
+/// text does not fit they all go before anything is cut with `…`: the
+/// toast says everything or just its head (`1 failed`), never half its
+/// hints. An error is cut instead: its tail is the reason.
+pub fn toast_text(text: &str, error: bool, room: usize) -> String {
+    let text = match text.split_once(" · ") {
+        Some((head, _)) if !error && Span::raw(text).width() > room => head,
+        _ => text,
+    };
+    truncate(text, room)
+}
+
 pub fn footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let room = usize::from(area.width);
     let mode = app.mode();
@@ -597,7 +611,7 @@ pub fn footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .sum();
     let toast = app.toast.as_ref().map(|toast| {
         let budget = (room / 2).min(room.saturating_sub(used + first + reserve + GAP));
-        let text = truncate(&toast.text, budget.saturating_sub(1));
+        let text = toast_text(&toast.text, toast.error, budget.saturating_sub(1));
         let style = if toast.error {
             theme::bold(theme::FAIL)
         } else if app.clock.now().saturating_duration_since(toast.at)
@@ -874,5 +888,20 @@ mod tests {
         assert_eq!(truncate("short", 10), "short");
         assert_eq!(truncate("a longer text", 6), "a lon…");
         assert_eq!(truncate("x", 0), "");
+    }
+
+    #[test]
+    fn a_toast_drops_its_asides_before_it_is_cut() {
+        let text = "1 failed · F reruns failures · H history";
+        assert_eq!(toast_text(text, false, 60), text);
+        assert_eq!(toast_text(text, false, 39), "1 failed");
+        assert_eq!(toast_text(text, false, 20), "1 failed");
+        assert_eq!(toast_text(text, false, 5), "1 fa…");
+        // An error keeps its reason as far as it fits.
+        let error = "Deleted 2 runs · 1 failed: permission denied";
+        assert_eq!(
+            toast_text(error, true, 30),
+            "Deleted 2 runs · 1 failed: pe…"
+        );
     }
 }

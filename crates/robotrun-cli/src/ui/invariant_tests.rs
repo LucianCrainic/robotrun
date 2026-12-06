@@ -261,3 +261,22 @@ fn a_failed_run_toasts_its_failures_and_where_to_look() {
         "{row}"
     );
 }
+
+#[test]
+fn a_narrow_footer_keeps_the_failure_count_and_drops_the_toast_asides() {
+    let (_directory, mut app) = state(State::Running);
+    app.clock.instant = Some(Instant::now());
+    crate::testing::finish(
+        &mut app,
+        crate::testing::results(vec![crate::testing::result(
+            "Project.Suite.Test 1",
+            Status::Fail,
+        )]),
+    );
+    let (row, _) = footer(&mut app, 80);
+    // The footer offers the keys the asides named; the toast is not cut.
+    assert!(row.contains("F rerun failed"), "{row}");
+    assert!(row.trim_end().ends_with("1 failed"), "{row}");
+    assert!(!row.contains('…'), "{row}");
+    assert!(!row.contains("reruns failures"), "{row}");
+}
