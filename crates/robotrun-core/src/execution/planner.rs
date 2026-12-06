@@ -9,8 +9,7 @@ use std::{
     collections::{HashMap, HashSet},
     fmt,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
+    time::SystemTime,
 };
 use unicode_casefold::UnicodeCaseFold;
 
@@ -468,16 +467,9 @@ fn path_fold(path: &str) -> String {
         .collect()
 }
 
+/// A fresh, unused history run directory (`run-YYYYMMDD-HHMMSS-NNNN`); not created.
 fn unique_output_dir(parent: &Path) -> Result<PathBuf> {
-    static RUN_COUNTER: AtomicU64 = AtomicU64::new(0);
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .context("System clock is before UNIX epoch")?
-        .as_nanos();
-    Ok(parent.join(format!(
-        "run-{stamp}-{}",
-        RUN_COUNTER.fetch_add(1, Ordering::Relaxed)
-    )))
+    crate::history::new_run_dir(parent)
 }
 
 /// Check that the source snapshot used for static discovery is still current.
