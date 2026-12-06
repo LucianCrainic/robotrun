@@ -481,6 +481,8 @@ enum E {
 fn e(effects: Vec<Effect>) -> Vec<E> {
     effects
         .into_iter()
+        // The history scan `restore` asks for is not about environments.
+        .filter(|effect| !matches!(effect, Effect::ScanHistory { .. }))
         .map(|effect| match effect {
             Effect::DiscoverEnvironments(_) => E::Discover,
             Effect::ProbeEnvironments(paths) => E::Probe(paths),
@@ -611,11 +613,7 @@ fn without_restore_or_discovery_the_configured_command_is_used() {
         Config::default(),
         true,
     );
-    assert!(
-        session
-            .restore(Restore::default(), Instant::now())
-            .is_empty()
-    );
+    assert!(e(session.restore(Restore::default(), Instant::now())).is_empty());
     assert_eq!(session.environment(), &path_command(EnvReason::Path));
 }
 

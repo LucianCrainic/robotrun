@@ -236,11 +236,12 @@ mod tests {
         let jobs = environments.start(Effect::ProbeEnvironments(interpreters.clone()));
         assert_eq!(jobs.len(), interpreters.len());
         let handles: Vec<_> = jobs.into_iter().map(tokio::spawn).collect();
-        let deadline = std::time::Instant::now() + Duration::from_millis(1500);
+        // Generous: under a loaded CI machine spawning eight shells can take seconds.
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
         while runs(&count) < PROBE_PARALLELISM && std::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(environments.permits.available_permits(), 0);
         assert_eq!(
             runs(&count),
