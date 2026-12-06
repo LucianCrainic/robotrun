@@ -141,11 +141,16 @@ pub fn scan(dir: &Path) -> Result<Vec<HistoryEntry>> {
     Ok(entries)
 }
 
-/// Newest first by `started` (unknown last), ties by id, newest first.
+/// Newest first (the reverse of `age`).
 pub(crate) fn sort_newest_first(entries: &mut [HistoryEntry]) {
-    entries.sort_by(|a, b| {
-        (b.started.is_some(), b.started, &b.id).cmp(&(a.started.is_some(), a.started, &a.id))
-    });
+    entries.sort_by(|a, b| age(b).cmp(&age(a)));
+}
+
+/// Orders runs oldest first: by `started`, ties by id. An unknown start is
+/// newest: only a run that finished in this session and is not recorded yet
+/// has none (a scanned run falls back to file times).
+fn age(entry: &HistoryEntry) -> (bool, Option<SystemTime>, &str) {
+    (entry.started.is_none(), entry.started, &entry.id)
 }
 
 /// Recompute every merged entry's `missing_sources` against the listed ids.
@@ -342,9 +347,7 @@ pub fn merge_plan(
     output_dir: PathBuf,
 ) -> Result<ExecutionPlan> {
     let mut sources = sources.to_vec();
-    sources.sort_by(|a, b| {
-        (a.started.is_some(), a.started, &a.id).cmp(&(b.started.is_some(), b.started, &b.id))
-    });
+    sources.sort_by(|a, b| age(a).cmp(&age(b)));
     sources.dedup_by(|a, b| a.id == b.id);
     if sources.len() < 2 {
         bail!("A merge needs at least two runs");
@@ -476,9 +479,7 @@ pub(crate) fn prune_candidates_for(
         .collect();
     let total = eligible.len() + usize::from(counts_new);
     let excess = total.saturating_sub(keep);
-    eligible.sort_by(|a, b| {
-        (a.started.is_some(), a.started, &a.id).cmp(&(b.started.is_some(), b.started, &b.id))
-    });
+    eligible.sort_by(|a, b| age(a).cmp(&age(b)));
     eligible
         .into_iter()
         .take(excess)
