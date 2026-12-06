@@ -198,9 +198,12 @@ async fn cancelling_a_running_test_stops_robot_and_reports_it() {
     let Some(python) = python() else { return };
     // The demo plus one test long enough to cancel.
     let project = tempfile::tempdir().unwrap();
+    // Sources only: a local run may have left an ignored `.robotrun/` behind.
     for entry in std::fs::read_dir(demo()).unwrap() {
         let path = entry.unwrap().path();
-        std::fs::copy(&path, project.path().join(path.file_name().unwrap())).unwrap();
+        if path.is_file() {
+            std::fs::copy(&path, project.path().join(path.file_name().unwrap())).unwrap();
+        }
     }
     std::fs::write(
         project.path().join("T99_Slow.robot"),

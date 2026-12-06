@@ -350,6 +350,8 @@ results.
   so `app.rs`/`ui/*`/examples keep compiling in Phase 1. Removed in Phase 4.
 - Old `App` and the old loop coexist with `Session`/`Engine` during Phase 3.
 
+Both were removed in Phase 4 (§12).
+
 ## 6. Test plan
 
 Inventory: `docs/adr/test-inventory.md` lists every test (from `cargo test -- --list`)
@@ -499,6 +501,36 @@ Notes for Phase 4 (the TUI must compensate, so screens stay identical):
 - Hardening, no visible change: a refresh during a filter edit re-indexes the snapshot's
   matches against the new project; `root_row` on an empty tree is `None` (old `-` on an
   empty tree panicked); a panicked refresh reports `RefreshFailed("discovery task failed: …")`.
+
+## 12. Phase 4 record (Gate 4)
+
+The TUI (`robotrun-cli`) owns only view state: `App { session: Session, view, pane,
+cursor, scrolls, input, notice, flashes, … }`. `App::map_key` turns keys into `Command`s
+(and view-state changes); `App::apply`/`App::handle` feed the session and return only
+engine effects and `Exit` to the loop, which hands them to `Engine::execute`. Notices
+are worded by `notice_text` (strings identical to the pre-core TUI). The §5 transitional
+re-exports are gone; `robotrun-cli/src` calls no `filter::parse`, `planner::plan` or
+`runner` (only `Filter::compile` for `--list`). The loop shuts the engine down on every
+exit path, error paths included, before the terminal is restored.
+
+Evidence: 253 tests outside the GUI (236 Gate 3 names all present, 17 new, none skipped;
+see test-inventory.md); a keymap table (163 cases, 13 contexts) cross-checked against the
+help screen and every shortcut bar; a render matrix (13 states × 4 sizes); end-to-end
+tests through the keymap against real Robot (filter → select → review → run → rerun
+failures; cancel of a `Sleep 60s` test, reaped well under 30 s); PTY tests 10/10; the
+snapshot SVGs regenerate identically except the elapsed time in `execution.svg`. A
+differential driver (not committed) ran the pre-Phase-4 and new `App` through the same
+64-step scenario at 7 sizes: 311/329 frames identical cell for cell (text, colour,
+modifiers), the other 18 differ only in the timestamped `run-<nanos>` output path.
+Release benchmark within noise of the baseline (10 000 tests: first frame 1.40 vs
+1.33 ms, startup 46.9 vs 48.8 ms, peak RSS 32.4 vs 32.5 MB).
+
+Invisible behaviour changes: `R` and `c` always send `Refresh`/`RequestCancel` (the
+session ignores them when they don't apply); `-` on an empty tree no longer panics;
+`dialog_scroll` resets whenever a review opens; the old transient "Running · live
+output…" notice (overwritten in the same step, never displayed) is gone. Not compared by
+the differential check: flash/verdict fade timing, wall-clock elapsed and spinner frames,
+refresh completion, `StartFailed`, very deep trees.
 
 ## 10. Deviations from the brief
 
