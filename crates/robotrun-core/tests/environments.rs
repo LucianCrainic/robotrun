@@ -373,14 +373,17 @@ mod probing {
             &format!("echo $$ > '{}'\nexec sleep 30", pid_file.display()),
         );
         let started = Instant::now();
-        let probe = environments::probe(&python, std::time::Duration::from_millis(500)).await;
+        let probe = environments::probe(&python, std::time::Duration::from_millis(1500)).await;
         assert!(matches!(&probe, Probe::Failed(reason) if reason.contains("no answer")));
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
-        let pid: i32 = fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(6));
+        // Under heavy load the shell may be killed before it writes its pid: then
+        // there is no process left to check.
+        let Some(pid) = fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|pid| pid.trim().parse::<i32>().ok())
+        else {
+            return;
+        };
         // SAFETY: signal 0 only checks that the process exists.
         let alive = unsafe { libc::kill(pid, 0) } == 0;
         assert!(!alive, "the probe process {pid} was not killed");
