@@ -199,6 +199,11 @@ pub async fn start(plan: ExecutionPlan) -> Result<RunHandle> {
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
+    if let Some(root) = &plan.virtual_env {
+        command
+            .env("VIRTUAL_ENV", root)
+            .env("PATH", venv_path(root, std::env::var_os("PATH"))?);
+    }
     let mut child = command.spawn().with_context(||format!("Cannot launch {:?}; activate your Robot Framework environment or configure its executable",plan.program))?;
     let pid = child.id();
     let stdout = child.stdout.take().context("Missing child stdout")?;
@@ -289,6 +294,18 @@ pub async fn start(plan: ExecutionPlan) -> Result<RunHandle> {
         events: rx,
         cancel: Some(cancel_tx),
     })
+}
+/// `PATH` for a child run in the environment at `root`: its scripts directory
+/// (`bin`, `Scripts` on Windows) first, then `path`.
+fn venv_path(root: &Path, path: Option<std::ffi::OsString>) -> Result<std::ffi::OsString> {
+    let scripts = root.join(if cfg!(windows) { "Scripts" } else { "bin" });
+    let rest = path
+        .as_deref()
+        .map(std::env::split_paths)
+        .into_iter()
+        .flatten();
+    std::env::join_paths(std::iter::once(scripts).chain(rest))
+        .with_context(|| format!("Cannot put {} on PATH", root.display()))
 }
 async fn pump(mut input: impl AsyncRead + Unpin, stderr: bool, tx: mpsc::Sender<RunEvent>) {
     let mut chunk = [0u8; 4096];
@@ -459,6 +476,20 @@ mod tests {
         );
         assert_eq!(sanitize_output("\u{9b}32mPASS\u{9b}0m"), "PASS");
         assert_eq!(sanitize_output("Visible\x1b[31;"), "Visible");
+    }
+
+    #[test]
+    fn a_virtual_env_puts_its_scripts_directory_first_on_path() {
+        let root = Path::new("venv");
+        let scripts = root.join(if cfg!(windows) { "Scripts" } else { "bin" });
+        let path = std::env::join_paths([Path::new("a"), Path::new("b")]).unwrap();
+        let joined = venv_path(root, Some(path)).unwrap();
+        assert_eq!(
+            std::env::split_paths(&joined).collect::<Vec<_>>(),
+            [scripts.clone(), "a".into(), "b".into()]
+        );
+        let alone = venv_path(root, None).unwrap();
+        assert_eq!(std::env::split_paths(&alone).collect::<Vec<_>>(), [scripts]);
     }
 
     #[tokio::test]

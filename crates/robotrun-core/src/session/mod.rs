@@ -208,6 +208,7 @@ pub struct Session {
     environments: Vec<Environment>,
     environment: ActiveEnvironment,
     environment_warning: Option<String>,
+    environment_selection: environments::Selection,
     // State (`state.rs`)
     state: ProjectState,
     state_path: Option<PathBuf>,
@@ -260,6 +261,7 @@ impl Session {
             environments: vec![],
             environment,
             environment_warning: None,
+            environment_selection: Default::default(),
             state: ProjectState::default(),
             state_path: None,
         }
