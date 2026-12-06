@@ -16,6 +16,7 @@ use crate::{
     environments::{ActiveEnvironment, DiscoveryInput, EnvReason, EnvSource, Environment, Probe},
     execution::{ExecutionPlan, Scope, plan},
     protocol::{Command, CoreEvent, Effect, Notice},
+    state::ROBOT_COMMAND,
 };
 use std::{
     borrow::Cow,
@@ -175,7 +176,7 @@ impl Session {
                     reason: EnvReason::Picked,
                 };
                 self.environment_warning = None;
-                self.state.environment = None;
+                self.state.environment = Some(PathBuf::from(ROBOT_COMMAND));
                 let mut effects = self.save_state();
                 effects.push(Effect::Notify(Notice::EnvironmentSelected {
                     name: robot.clone(),
@@ -394,6 +395,14 @@ impl Session {
         if self.config.executable_override {
             return fallback;
         }
+        // A remembered pick of the `PATH` row needs no discovery.
+        if self.state.robot_command_picked() {
+            return ActiveEnvironment::Command {
+                program: self.config.robot.clone(),
+                python: false,
+                reason: EnvReason::Remembered,
+            };
+        }
         if !self.environment_selection.discovered && wait {
             return ActiveEnvironment::Resolving;
         }
@@ -594,6 +603,94 @@ mod tests {
         let mut session = restored(None);
         session.handle(CoreEvent::EnvironmentsDiscovered(vec![]), Instant::now());
         assert_eq!(session.environment_warning(), None);
+    }
+
+    fn prompts(effects: &[Effect]) -> bool {
+        (effects.iter()).any(|effect| matches!(effect, Effect::PromptEnvironment))
+    }
+    fn with_robot(name: &str) -> Environment {
+        let root = PathBuf::from("/project").join(name);
+        Environment {
+            name: name.into(),
+            source: EnvSource::Project,
+            interpreter: root.join("bin/python"),
+            root,
+            probe: Probe::Ready {
+                python: "3.12.7".into(),
+                robot: Some("7.1.1".into()),
+            },
+        }
+    }
+
+    #[test]
+    fn a_picked_path_row_is_remembered_and_used_without_a_prompt() {
+        let now = Instant::now();
+        // Two environments with Robot: the first run prompts.
+        let mut session = restored(None);
+        let found = vec![with_robot(".venv"), with_robot("venv")];
+        let effects = session.handle(CoreEvent::EnvironmentsDiscovered(found.clone()), now);
+        assert!(prompts(&effects));
+        session.apply(Command::SelectRobotCommand, now);
+        assert!(session.state().robot_command_picked());
+        // The next launch restores that state: `robot.command`, no prompt.
+        let state = session.state().clone();
+        let mut next = Session::new(Project::default(), Config::default(), true);
+        let restore = Restore {
+            state,
+            discovery: Some(DiscoveryInput {
+                project: PathBuf::from("/project"),
+                home: PathBuf::from("/home/user"),
+                vars: Default::default(),
+                search_paths: vec![],
+                include: vec![],
+            }),
+            ..Restore::default()
+        };
+        next.restore(restore, now);
+        let effects = next.handle(CoreEvent::EnvironmentsDiscovered(found), now);
+        assert!(!prompts(&effects), "{effects:?}");
+        assert_eq!(
+            next.environment(),
+            &ActiveEnvironment::Command {
+                program: "robot".into(),
+                python: false,
+                reason: EnvReason::Remembered,
+            }
+        );
+        // Picking an environment replaces the marker.
+        next.apply(
+            Command::SelectEnvironment {
+                interpreter: PathBuf::from("/project/venv/bin/python"),
+            },
+            now,
+        );
+        assert!(!next.state().robot_command_picked());
+    }
+
+    #[test]
+    fn the_cli_executable_wins_over_a_remembered_path_row() {
+        let now = Instant::now();
+        let config = Config {
+            python: Some("/usr/bin/python3".into()),
+            executable_override: true,
+            ..Config::default()
+        };
+        let mut session = Session::new(Project::default(), config, true);
+        let mut state = crate::state::ProjectState::default();
+        state.environment = Some(PathBuf::from(crate::state::ROBOT_COMMAND));
+        let restore = Restore {
+            state,
+            ..Restore::default()
+        };
+        session.restore(restore, now);
+        assert!(matches!(
+            session.environment(),
+            ActiveEnvironment::Command {
+                python: true,
+                reason: EnvReason::Cli,
+                ..
+            }
+        ));
     }
 
     #[test]

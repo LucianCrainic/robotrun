@@ -911,7 +911,10 @@ fn selecting_saves_notifies_checks_and_plans_in_the_environment() {
         ]
     );
     assert_eq!(session.environment(), &path_command(EnvReason::Picked));
-    assert_eq!(session.state().environment, None);
+    assert!(
+        session.state().robot_command_picked(),
+        "the PATH pick is remembered"
+    );
     let plan = reviewed(&mut session);
     assert_eq!((plan.program.as_str(), plan.virtual_env), ("robot", None));
 
