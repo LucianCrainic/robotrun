@@ -1,6 +1,7 @@
 //! RobotRun's engine: discovery, filters, planning, execution, results, and the
 //! UI-agnostic `Session` state machine with its `Engine` (ADR 0001).
 pub mod config;
+pub mod dirs;
 pub mod discovery;
 pub mod engine;
 pub mod execution;
