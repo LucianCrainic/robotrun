@@ -519,7 +519,7 @@ New (Phase 0 skeleton, 1a config and state, 1b environments, 1c history and merg
 
 ## ADR 0002 Gate 2a — 415 tests outside the GUI (398 + 17 new) and 25 GUI tests, 0 skipped
 
-Every Gate 1 name is present. Bodies adapted to the new chrome are listed in ADR 0002 §10. New:
+Every Gate 1 name is present; 16 moved module with their code: `ui::execution::tests::*` → `ui::output::tests::*`, `ui::explorer::tests::*` → `ui::tree::tests::*` (tree rows) or `ui::source::tests::highlighting_preserves_unicode_source`. Bodies adapted to the new chrome are listed in ADR 0002 §10. New:
 
 - `app::layout::tests::a_saved_layout_is_restored_and_not_sent_back`
 - `app::layout::tests::an_automatic_split_stacks_below_one_hundred_columns`
