@@ -989,3 +989,28 @@ fn never_panics_and_always_covers_the_line() {
         }
     }
 }
+
+#[test]
+fn a_long_line_of_unclosed_variables_tokenizes_in_linear_time() {
+    // The TUI tokenizes every visible line on each frame: searching for each
+    // `${`'s closing brace separately took over a second for 40k of them.
+    let generous = if cfg!(debug_assertions) { 1_000 } else { 100 };
+    for body in [
+        "${".repeat(50_000),
+        "${x}[".repeat(20_000),
+        "@{".repeat(50_000),
+    ] {
+        let line = format!("    Log    {body}");
+        let mut state = LineState::in_section(Section::TestCases);
+        let started = std::time::Instant::now();
+        let tokens = tokenize(&line, &mut state);
+        let elapsed = started.elapsed();
+        check_coverage(&line, &tokens);
+        assert!(
+            elapsed.as_millis() < generous,
+            "{} chars of {:?}: {elapsed:?}",
+            line.len(),
+            &body[..5]
+        );
+    }
+}
