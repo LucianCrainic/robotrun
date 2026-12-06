@@ -1,8 +1,14 @@
-//! Palette, glyphs and small styling helpers shared by every view.
+//! Design tokens (docs/design/tui-v2.md "Tokens"), glyphs and small styling
+//! helpers shared by every view.
+//!
+//! Every color is a slot of the terminal's own ANSI palette, so RobotRun
+//! follows the user's theme (light or dark). `Reset` is the terminal's default
+//! foreground; `DarkGray` is ANSI "bright black", which themes reserve for
+//! secondary text. No color here is fixed RGB. Green, red and yellow mean a
+//! test status and nothing else; the chrome uses the accent.
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::BorderType,
 };
 use robotrun_core::{
     config::{Accent, IconStyle},
@@ -10,24 +16,21 @@ use robotrun_core::{
 };
 use std::sync::atomic::{AtomicU8, Ordering};
 
-// Every color is a slot of the terminal's own palette, so RobotRun follows
-// the user's theme (light or dark) instead of imposing one. `Reset` is the
-// terminal's default foreground; `DarkGray` is ANSI "bright black", which
-// themes reserve for secondary text. No color here is fixed RGB.
-//
-// Hues carry meaning (green passes, red fails, yellow skips), so the chrome
-// (focus, cursor, keys) defaults to the terminal's own foreground. A theme
-// such as gruvbox keeps its character instead of being painted in one slot.
+/// `fg`: text.
 pub const FG: Color = Color::Reset;
-pub const SUBTLE: Color = Color::Reset;
+/// `muted`: unfocused borders, secondary text, guides.
 pub const MUTED: Color = Color::DarkGray;
-pub const DIM: Color = Color::DarkGray;
-pub const GREEN: Color = Color::Green;
-pub const YELLOW: Color = Color::Yellow;
-pub const RED: Color = Color::Red;
-pub const BLUE: Color = Color::Blue;
-pub const AQUA: Color = Color::Cyan;
-pub const PURPLE: Color = Color::Magenta;
+/// `pass` / `fail` / `skip`: only test status (rows, pills, counts, gauge segments).
+pub const PASS: Color = Color::Green;
+pub const FAIL: Color = Color::Red;
+pub const SKIP: Color = Color::Yellow;
+/// Syntax hues (never statuses): variables when the accent is `default`, control words.
+pub const CYAN: Color = Color::Cyan;
+pub const MAGENTA: Color = Color::Magenta;
+/// Older names, kept for the views that still use them.
+pub const GREEN: Color = PASS;
+pub const RED: Color = FAIL;
+pub const YELLOW: Color = SKIP;
 
 static ACCENT: AtomicU8 = AtomicU8::new(Accent::Default as u8);
 const ACCENTS: [Accent; 7] = [
@@ -46,12 +49,12 @@ pub fn set_accent(accent: Accent) {
 pub fn accent_slot(accent: Accent) -> Color {
     match accent {
         Accent::Default => Color::Reset,
-        Accent::Red => RED,
-        Accent::Green => GREEN,
-        Accent::Yellow => YELLOW,
-        Accent::Blue => BLUE,
-        Accent::Magenta => PURPLE,
-        Accent::Cyan => AQUA,
+        Accent::Red => Color::Red,
+        Accent::Green => Color::Green,
+        Accent::Yellow => Color::Yellow,
+        Accent::Blue => Color::Blue,
+        Accent::Magenta => Color::Magenta,
+        Accent::Cyan => Color::Cyan,
     }
 }
 /// The configured accent color: the terminal foreground unless chosen.
@@ -59,19 +62,27 @@ pub fn accent_color() -> Color {
     let index = ACCENT.load(Ordering::Relaxed) as usize;
     accent_slot(ACCENTS.get(index).copied().unwrap_or_default())
 }
+/// Variables in source: the accent, or cyan when the accent is the foreground.
+pub fn variable_color() -> Color {
+    match accent_color() {
+        Color::Reset => CYAN,
+        color => color,
+    }
+}
 
+/// `fg`
 pub fn text() -> Style {
     Style::default().fg(FG)
 }
+/// `muted`
 pub fn muted() -> Style {
     Style::default().fg(MUTED)
 }
-pub fn subtle() -> Style {
-    Style::default().fg(SUBTLE)
-}
+/// `dim`: idle statuses, faded rows, empty states.
 pub fn dim() -> Style {
-    Style::default().fg(DIM)
+    Style::default().fg(MUTED).add_modifier(Modifier::DIM)
 }
+/// `accent`: focus, cursor marker, selection, keys, running row.
 pub fn accent() -> Style {
     Style::default()
         .fg(accent_color())
@@ -83,21 +94,13 @@ pub fn fg(color: Color) -> Style {
 pub fn bold(color: Color) -> Style {
     fg(color).add_modifier(Modifier::BOLD)
 }
+/// The focused pane's border is the accent; every other border is muted.
 pub fn border(focused: bool) -> Style {
-    Style::default().fg(if focused { accent_color() } else { DIM })
+    if focused { fg(accent_color()) } else { muted() }
 }
+/// The focused pane's title is bold accent; others muted.
 pub fn title(focused: bool) -> Style {
     if focused { accent() } else { muted() }
-}
-/// Focus reads through shape as well as color: the focused card is drawn
-/// heavy, the other thin and rounded. This holds on themes whose foreground
-/// and "bright black" are close, and with `NO_COLOR`.
-pub fn border_type(focused: bool) -> BorderType {
-    if focused {
-        BorderType::Thick
-    } else {
-        BorderType::Rounded
-    }
 }
 
 /// Keys read as keys through color and weight alone, on any background.
@@ -105,7 +108,7 @@ pub fn key_style() -> Style {
     accent()
 }
 pub fn keycap(key: &str) -> Span<'static> {
-    Span::styled(format!(" {key} "), key_style())
+    Span::styled(key.to_owned(), key_style())
 }
 /// A filled badge. Reversing a palette color draws the text in the
 /// terminal's own background color, so it stays legible on light and dark themes.
@@ -120,9 +123,9 @@ pub fn pill(text: impl Into<String>, color: Color) -> Span<'static> {
 
 pub fn status_color(status: Status) -> Color {
     match status {
-        Status::Pass => GREEN,
-        Status::Fail => RED,
-        Status::Skip => YELLOW,
+        Status::Pass => PASS,
+        Status::Fail => FAIL,
+        Status::Skip => SKIP,
     }
 }
 pub fn status_label(status: Status) -> &'static str {
@@ -142,18 +145,45 @@ pub fn flash_band(flash: Option<(Status, f32)>) -> Option<Style> {
         .map(|(status, _)| bold(status_color(status)))
 }
 
-/// The focused cursor row: a reversed band of the accent, which by default
-/// is the terminal's own foreground on its own background. A gray fill is
-/// not safe here, since some themes make "bright black" their background.
+/// `cursor`, focused: the row text reversed, a band of the accent (by default
+/// the terminal's own foreground on its own background). A gray fill is not
+/// safe here, since some themes make "bright black" their background.
 pub fn cursor() -> Style {
     chip(accent_color())
 }
+/// The unfocused cursor: a muted bar at the row's left edge.
+pub const CURSOR_BAR: &str = "▌";
 
-/// Style a full-width row. The cursor is a solid band; a fresh flash tints
-/// the row's text, or colors the band when it lands on the cursor row.
-/// Every span takes the same style so the row reads as one surface.
-pub fn row<'a>(mut line: Line<'a>, width: usize, cursor: bool, flash: Option<Style>) -> Line<'a> {
-    let style = match (cursor, flash) {
+/// Style a full-width row. `cursor` is `Some(focused)` on the cursor row: a
+/// focused cursor is a solid band over the whole width; an unfocused one
+/// replaces the row's first cell (its gutter) with a muted bar. A fresh flash
+/// tints the row's text, or colors the band when it lands on the cursor row.
+pub fn row<'a>(
+    mut line: Line<'a>,
+    width: usize,
+    cursor: Option<bool>,
+    flash: Option<Style>,
+) -> Line<'a> {
+    if cursor == Some(false) {
+        if let Some(first) = line.spans.first_mut()
+            && first.content.starts_with(' ')
+        {
+            let rest = first.content[1..].to_owned();
+            let style = first.style;
+            line.spans.remove(0);
+            if !rest.is_empty() {
+                line.spans.insert(0, Span::styled(rest, style));
+            }
+            line.spans.insert(0, Span::styled(CURSOR_BAR, muted()));
+        }
+        if let Some(tint) = flash {
+            for span in line.spans.iter_mut().skip(1) {
+                span.style = span.style.patch(tint);
+            }
+        }
+        return line;
+    }
+    let style = match (cursor == Some(true), flash) {
         (false, None) => return line,
         (false, Some(tint)) => tint,
         (true, None) => self::cursor(),
@@ -162,14 +192,14 @@ pub fn row<'a>(mut line: Line<'a>, width: usize, cursor: bool, flash: Option<Sty
             ..Style::default()
         }),
     };
-    if cursor {
+    if cursor == Some(true) {
         let pad = width.saturating_sub(line.width());
         line.spans.push(Span::raw(" ".repeat(pad)));
     }
     for span in &mut line.spans {
         let mut modifiers = span.style.add_modifier;
         // The cursor band stays solid even on a row drawn faint.
-        if cursor {
+        if cursor == Some(true) {
             modifiers.remove(Modifier::DIM);
         }
         span.style = Style::default().add_modifier(modifiers).patch(style);
@@ -183,8 +213,8 @@ pub fn spinner(elapsed: std::time::Duration) -> &'static str {
     SPINNER[(elapsed.as_millis() / 80) as usize % SPINNER.len()]
 }
 
-/// Explorer and status glyphs. Every glyph is one terminal cell, or empty
-/// when a set has no equivalent and the renderer should omit it.
+/// Glyphs (docs/design/tui-v2.md "Glyphs"). Every glyph is one terminal cell,
+/// or empty when a set has no equivalent and the renderer should omit it.
 pub struct Icons {
     pub expanded: &'static str,
     pub collapsed: &'static str,
@@ -196,9 +226,15 @@ pub struct Icons {
     pub skip: &'static str,
     pub idle: &'static str,
     pub queued: &'static str,
-    pub checked: &'static str,
-    pub partial: &'static str,
-    pub unchecked: &'static str,
+    /// Selection marker; only selected rows carry it.
+    pub selected: &'static str,
+    /// The running row's marker at the status column's left.
+    pub running: &'static str,
+    pub merge: &'static str,
+    pub pin: &'static str,
+    pub viewed: &'static str,
+    pub environment: &'static str,
+    pub warning: &'static str,
     pub tag: &'static str,
     pub file: &'static str,
     pub logo: &'static str,
@@ -206,7 +242,7 @@ pub struct Icons {
 const UNICODE: Icons = Icons {
     expanded: "▾",
     collapsed: "▸",
-    // The chevron alone marks a directory; boxes are reserved for selection.
+    // The chevron alone marks a directory.
     folder: "",
     folder_open: "",
     suite: "≡",
@@ -214,10 +250,14 @@ const UNICODE: Icons = Icons {
     fail: "✗",
     skip: "↷",
     idle: "·",
-    queued: "◦",
-    checked: "■",
-    partial: "◧",
-    unchecked: "□",
+    queued: "◌",
+    selected: "●",
+    running: "▐",
+    merge: "⋈",
+    pin: "⚑",
+    viewed: "»",
+    environment: "⬢",
+    warning: "!",
     tag: "#",
     file: "§",
     logo: "◆",
@@ -233,9 +273,13 @@ const NERD: Icons = Icons {
     skip: "\u{f05e}",
     idle: "\u{f10c}",
     queued: "\u{f017}",
-    checked: "\u{f14a}",
-    partial: "\u{f146}",
-    unchecked: "\u{f096}",
+    selected: "\u{f111}",
+    running: "▐",
+    merge: "\u{f126}",
+    pin: "\u{f08d}",
+    viewed: "\u{f054}",
+    environment: "\u{e73c}",
+    warning: "\u{f071}",
     tag: "\u{f02b}",
     file: "\u{f15b}",
     logo: "\u{f06a9}",
@@ -273,14 +317,19 @@ mod tests {
                 set.skip,
                 set.idle,
                 set.queued,
-                set.checked,
-                set.partial,
-                set.unchecked,
+                set.selected,
+                set.running,
+                set.merge,
+                set.pin,
+                set.viewed,
+                set.environment,
+                set.warning,
                 set.tag,
                 set.file,
                 set.logo,
             ]
             .into_iter()
+            .chain(SPINNER)
             .filter(|glyph| !glyph.is_empty())
             {
                 assert_eq!(Span::raw(glyph).width(), 1, "{glyph:?}");
@@ -290,17 +339,19 @@ mod tests {
     #[test]
     fn colors_come_from_the_terminal_palette() {
         let accents = ACCENTS.map(accent_slot);
-        for color in [
-            FG, SUBTLE, MUTED, DIM, GREEN, YELLOW, RED, BLUE, AQUA, PURPLE,
-        ]
-        .into_iter()
-        .chain(accents)
+        for color in [FG, MUTED, PASS, FAIL, SKIP, CYAN, MAGENTA]
+            .into_iter()
+            .chain(accents)
         {
             assert!(
                 !matches!(color, Color::Rgb(..) | Color::Indexed(..)),
                 "{color:?}"
             );
         }
+        // The token table: dim is muted and faint; accent is bold.
+        assert_eq!(dim().fg, Some(MUTED));
+        assert!(dim().add_modifier.contains(Modifier::DIM));
+        assert!(accent().add_modifier.contains(Modifier::BOLD));
     }
     #[test]
     fn accent_defaults_to_the_terminal_foreground() {
@@ -313,14 +364,20 @@ mod tests {
     fn flashes_tint_then_settle_and_the_cursor_band_covers_the_row() {
         assert!(flash_band(Some((Status::Pass, 0.9))).is_some());
         assert!(flash_band(Some((Status::Pass, 0.2))).is_none());
-        let line = row(Line::from(vec![Span::styled("·", dim())]), 4, true, None);
+        let line = row(
+            Line::from(vec![Span::styled("·", dim())]),
+            4,
+            Some(true),
+            None,
+        );
         assert_eq!(line.width(), 4);
         for span in &line.spans {
             assert_eq!(span.style.fg, Some(accent_color()));
             assert!(span.style.add_modifier.contains(Modifier::REVERSED));
+            assert!(!span.style.add_modifier.contains(Modifier::DIM));
         }
         let failed = flash_band(Some((Status::Fail, 1.0)));
-        let line = row(Line::raw("x"), 4, false, failed);
+        let line = row(Line::raw("x"), 4, None, failed);
         assert_eq!(line.width(), 1, "a flash off the cursor adds no fill");
         assert_eq!(line.spans[0].style.fg, Some(RED));
         assert!(
@@ -329,7 +386,7 @@ mod tests {
                 .add_modifier
                 .contains(Modifier::REVERSED)
         );
-        let line = row(Line::raw("x"), 2, true, failed);
+        let line = row(Line::raw("x"), 2, Some(true), failed);
         assert_eq!(
             line.spans[0].style.fg,
             Some(RED),
@@ -337,6 +394,16 @@ mod tests {
         );
         assert!(
             line.spans[0]
+                .style
+                .add_modifier
+                .contains(Modifier::REVERSED)
+        );
+        // Unfocused: the gutter becomes a muted bar, nothing else changes.
+        let line = row(Line::raw(" x"), 6, Some(false), None);
+        assert_eq!(line.to_string(), "▌x");
+        assert_eq!(line.spans[0].style.fg, Some(MUTED));
+        assert!(
+            !line.spans[1]
                 .style
                 .add_modifier
                 .contains(Modifier::REVERSED)

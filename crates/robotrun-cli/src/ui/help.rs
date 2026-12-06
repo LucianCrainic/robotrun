@@ -1,126 +1,85 @@
-//! Help content for the workspace overlay; the owner draws its outer modal frame.
-use super::theme;
+//! The help screen (design §9): the keymap table grouped by context,
+//! generated from `ui/keymap.rs`, in as many columns as fit.
+use super::{chrome, keymap, theme};
 use ratatui::{
     Frame,
-    layout::{Constraint, Direction, Layout, Rect},
+    layout::Rect,
     text::{Line, Span},
-    widgets::{Paragraph, Wrap},
+    widgets::Paragraph,
 };
 
-pub fn render(frame: &mut Frame<'_>, area: Rect, scroll: usize) {
-    let sections = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(1), Constraint::Length(2)])
-        .split(area);
-    frame.render_widget(
-        Paragraph::new(lines())
-            .wrap(Wrap { trim: false })
-            .scroll((scroll.min(u16::MAX as usize) as u16, 0)),
-        sections[0],
-    );
-    frame.render_widget(Paragraph::new(hints(area.width)), sections[1]);
-}
-/// The footer; keys are the spans in `theme::key_style()`.
-pub(super) fn hints(width: u16) -> Vec<Line<'static>> {
-    if width < 48 {
-        vec![
+/// Width of the keys column.
+const KEYS: usize = 14;
+/// Width of one column of groups.
+const COLUMN: usize = KEYS + 34;
+
+pub fn render(frame: &mut Frame<'_>, area: Rect, scroll: &mut usize) {
+    let border = theme::border(true);
+    let block = chrome::pane(true)
+        .title(chrome::lead(
+            Line::styled(" Keyboard guide ", theme::accent()),
+            border,
+        ))
+        .title_bottom(chrome::lead(
             Line::from(vec![
-                Span::styled(" ↑/↓ ", theme::key_style()),
-                Span::styled(" Scroll", theme::muted()),
+                Span::raw(" "),
+                theme::keycap("Esc"),
+                Span::styled(" close · ", theme::muted()),
+                theme::keycap("j/k"),
+                Span::styled(" scroll ", theme::muted()),
             ]),
-            Line::from(vec![
-                Span::styled(" Esc / ? ", theme::key_style()),
-                Span::styled(" Close", theme::muted()),
-            ]),
-        ]
-    } else {
-        vec![
-            Line::raw(""),
-            Line::from(vec![
-                Span::styled(" ↑/↓ PgUp/PgDn ", theme::key_style()),
-                Span::styled(" Scroll   ", theme::muted()),
-                Span::styled(" Esc / ? ", theme::key_style()),
-                Span::styled(" Close", theme::muted()),
-            ]),
-        ]
+            border,
+        ));
+    let inner = block.inner(area);
+    frame.render_widget(ratatui::widgets::Clear, area);
+    frame.render_widget(block, area);
+    if inner.is_empty() {
+        return;
     }
+    let content = super::layout::padded(inner);
+    let columns = (usize::from(content.width) / COLUMN).max(1);
+    let mut stacks: Vec<Vec<Line<'static>>> = vec![vec![]; columns];
+    for (title, rows) in groups() {
+        // Each group goes to the shortest column, so columns stay balanced.
+        let stack = stacks
+            .iter_mut()
+            .min_by_key(|stack| stack.len())
+            .expect("one column");
+        if !stack.is_empty() {
+            stack.push(Line::raw(""));
+        }
+        stack.push(Line::styled(title.to_uppercase(), theme::accent()));
+        for (keys, label) in rows {
+            let pad = KEYS.saturating_sub(Span::raw(keys.as_str()).width());
+            stack.push(Line::from(vec![
+                Span::styled(keys, theme::key_style()),
+                Span::raw(" ".repeat(pad.max(1))),
+                Span::styled(label, theme::text()),
+            ]));
+        }
+    }
+    let height = usize::from(content.height);
+    let total = stacks.iter().map(Vec::len).max().unwrap_or(0);
+    *scroll = (*scroll).min(total.saturating_sub(height));
+    let width = content.width / columns as u16;
+    for (at, stack) in stacks.into_iter().enumerate() {
+        let rect = Rect {
+            x: content.x + width * at as u16,
+            width,
+            ..content
+        };
+        let lines: Vec<Line> = stack.into_iter().skip(*scroll).take(height).collect();
+        frame.render_widget(Paragraph::new(lines), rect);
+    }
+    chrome::scrollbar(frame, inner, *scroll, height, total, true);
 }
-/// The help text; keys are the spans in `theme::key_style()`.
-pub(super) fn lines() -> Vec<Line<'static>> {
-    vec![
-        Line::styled(
-            "Browse on the left. Inspect and run on the right.",
-            theme::subtle(),
-        ),
-        Line::raw(""),
-        section("Workspace"),
-        shortcut("j/k  ↑/↓", "Move in the focused pane"),
-        shortcut("Tab", "Switch focus between explorer and right pane"),
-        shortcut("1  2  3", "Show Source / Output / Results on the right"),
-        shortcut("[  ]", "Previous / next tab"),
-        shortcut("h/l  ←/→", "Collapse / expand explorer groups"),
-        shortcut("-  +", "Collapse / expand every group"),
-        shortcut("Enter", "Inspect a test or expand a group"),
-        shortcut("Space", "Select a test, suite, or directory recursively"),
-        shortcut("a / u", "Select all matching / clear selection"),
-        shortcut(
-            "PgUp/PgDn",
-            "Scroll the inspector, output, or result message",
-        ),
-        shortcut("R", "Refresh source metadata"),
-        Line::raw(""),
-        section("Run"),
-        shortcut("t", "Run the test, suite or directory under the cursor"),
-        shortcut("r", "Review the current selection before execution"),
-        shortcut("s", "Cycle execution scope while exploring"),
-        shortcut("←/→", "Change scope in the execution review"),
-        shortcut("Enter / Esc", "Execute / close the review"),
-        shortcut("G", "Follow the newest output lines"),
-        shortcut("c", "Cancel the active run, with confirmation"),
-        shortcut("r in Output", "Review a rerun of the previous exact plan"),
-        shortcut("t in Results", "Rerun the highlighted result (also Enter)"),
-        shortcut("F", "Rerun the failures of the last run"),
-        Line::raw(""),
-        section("Filter popup"),
-        shortcut("f", "Open filters without leaving the explorer"),
-        shortcut("/  s  d", "Edit name, suite, or directory"),
-        shortcut("e", "Edit the Boolean tag expression"),
-        shortcut("j/k Space", "Choose a tag and add it to the expression"),
-        shortcut("& | ! ( )", "Add AND, OR, NOT and parentheses"),
-        shortcut("Tab", "Cycle editable fields and the tag list"),
-        shortcut("Enter", "Finish an edit; outside text, apply the draft"),
-        shortcut("Ctrl+Enter", "Apply directly from a text field"),
-        shortcut("Esc", "Finish an edit; outside text, cancel the draft"),
-        Line::styled(
-            "Example: (smoke OR integration) AND NOT unstable",
-            theme::muted(),
-        ),
-        Line::raw(""),
-        section("General"),
-        shortcut("? / Esc", "Open or close help / return explorer focus"),
-        shortcut("q / Ctrl+C", "Quit; active runs require confirmation"),
-        shortcut("Ctrl+U", "Clear the active text field"),
-        Line::raw(""),
-        Line::styled(
-            "Browsing filters and execution selection remain independent.",
-            theme::muted(),
-        ),
-        Line::styled(
-            "t runs one target without changing your selection.",
-            theme::muted(),
-        ),
-    ]
-}
-fn section(title: &str) -> Line<'static> {
-    Line::styled(title.to_uppercase(), theme::accent())
-}
-fn shortcut(keys: &str, action: &'static str) -> Line<'static> {
-    let pad = 14usize.saturating_sub(keys.chars().count() + 2);
-    Line::from(vec![
-        Span::styled(format!(" {keys} "), theme::key_style()),
-        Span::raw(" ".repeat(pad)),
-        Span::styled(action, theme::subtle()),
-    ])
+
+/// The help groups: a context's title and its (keys, label) rows.
+pub fn groups() -> Vec<(&'static str, Vec<(String, &'static str)>)> {
+    keymap::help()
+        .into_iter()
+        .map(|(context, rows)| (context.title(), rows))
+        .collect()
 }
 
 #[cfg(test)]
@@ -130,8 +89,9 @@ mod tests {
     #[test]
     fn tiny_help_keeps_close_hint_visible() {
         let mut terminal = Terminal::new(TestBackend::new(30, 6)).unwrap();
+        let mut scroll = 0;
         terminal
-            .draw(|frame| render(frame, frame.area(), 0))
+            .draw(|frame| render(frame, frame.area(), &mut scroll))
             .unwrap();
         let text: String = terminal
             .backend()
@@ -140,7 +100,7 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect();
-        assert!(text.contains("Esc / ?"));
-        assert!(text.contains("Close"));
+        assert!(text.contains("Esc"));
+        assert!(text.contains("close"));
     }
 }

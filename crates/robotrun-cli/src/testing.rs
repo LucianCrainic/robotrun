@@ -1,6 +1,6 @@
 //! Unit-test fixtures. Product state is reached only through commands and
 //! engine events, the way the event loop reaches it.
-use crate::app::App;
+use crate::app::{App, Opener};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 use robotrun_core::{
@@ -50,8 +50,12 @@ pub fn root() -> (TempDir, PathBuf) {
     let root = directory.path().canonicalize().unwrap();
     (directory, root)
 }
+/// An app that records instead of opening files and shows paths without `~`.
 pub fn app_for(project: Project) -> App {
-    App::new(Session::new(project, Config::default(), true))
+    let mut app = App::new(Session::new(project, Config::default(), true));
+    app.opener = Opener::Record(vec![]);
+    app.home = None;
+    app
 }
 /// Rows: sub/, Suite, Test 0, Test 1, Test 2.
 pub fn small() -> (TempDir, App) {

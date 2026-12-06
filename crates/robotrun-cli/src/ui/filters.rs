@@ -74,7 +74,7 @@ fn compact(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else if !session.filter().expression.is_empty() {
         lines.push(Line::styled(
             &session.filter().expression,
-            Style::default().fg(theme::PURPLE),
+            Style::default().fg(theme::MAGENTA),
         ));
     }
     frame.render_widget(Paragraph::new(lines), rows[0]);
@@ -194,7 +194,7 @@ fn counts(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let mut lines = vec![Line::from(vec![
         Span::styled(
             format!("{}", session.matching().len()),
-            Style::default().fg(theme::AQUA),
+            Style::default().fg(theme::CYAN),
         ),
         Span::styled(
             if session.filter_error().is_some() {
@@ -206,7 +206,7 @@ fn counts(frame: &mut Frame<'_>, app: &App, area: Rect) {
         ),
         Span::styled(
             format!("{}", session.selected_matching()),
-            Style::default().fg(theme::YELLOW),
+            Style::default().fg(theme::accent_color()),
         ),
         Span::styled(" selected matches", theme::muted()),
     ])];
@@ -265,8 +265,8 @@ fn tags(frame: &mut Frame<'_>, app: &App, area: Rect) {
         } else {
             (
                 Style::default(),
-                theme::fg(theme::PURPLE),
-                theme::fg(theme::AQUA),
+                theme::fg(theme::MAGENTA),
+                theme::fg(theme::CYAN),
                 theme::muted(),
             )
         };
@@ -334,7 +334,7 @@ fn matches(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     } else {
                         "· "
                     },
-                    Style::default().fg(theme::YELLOW),
+                    Style::default().fg(theme::accent_color()),
                 ),
                 Span::raw(&test.name),
                 Span::styled(
@@ -358,7 +358,7 @@ fn keycap(key: &str) -> Span<'_> {
 }
 fn hints(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let invalid = app.session.filter_error().is_some();
-    let apply_style = Style::default().fg(if invalid { theme::RED } else { theme::AQUA });
+    let apply_style = Style::default().fg(if invalid { theme::RED } else { theme::CYAN });
     let lines = if app.input.is_some() {
         vec![
             Line::styled("Type to edit; previews update as you type.", theme::muted()),
