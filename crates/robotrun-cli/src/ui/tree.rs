@@ -34,7 +34,13 @@ use robotrun_core::{
     session::{RunPhase, Session, Verdict},
     tree::{Node, NodeKind},
 };
-use std::{cell::RefCell, ops::Range, sync::Arc, time::Duration, time::Instant};
+use std::{
+    cell::RefCell,
+    ops::Range,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 pub fn render(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let focused = !app.detail_focus;
@@ -135,13 +141,15 @@ struct Aggregates {
     node_of: Vec<u32>,
 }
 
-/// Everything the aggregates depend on, cheap to read every frame. Vectors
-/// and results are compared by address (a replacement is allocated while the
-/// old one is still alive, so it gets a new one) and length; the selection by
-/// size, since every selection command changes it or changes nothing, and the
-/// event loop draws after each one.
+/// Everything the aggregates depend on, cheap to read every frame: no
+/// allocation beyond two short strings and no per-test lookups. Vectors are
+/// compared by address (a replacement is allocated while the old one is still
+/// alive, so it gets a new one) and length; results, live statuses and the
+/// selection also by a fingerprint of their content, so two sessions drawn
+/// one after the other on a thread (unit tests) never share aggregates.
 #[derive(Debug, PartialEq)]
 struct Stamp {
+    root: PathBuf,
     nodes: (usize, usize),
     tests: (usize, usize),
     /// The viewed history entry and the address of its loaded results.
@@ -150,17 +158,22 @@ struct Stamp {
     active: bool,
     phase: RunPhase,
     started: Option<Instant>,
-    results: (usize, usize),
-    live: usize,
+    /// Address, length and statuses of the session's run results.
+    results: (usize, usize, u64),
+    /// Count and status sum of the live statuses.
+    live: (usize, u64),
     planned: usize,
-    selected: usize,
+    /// Size and an order-independent fingerprint of the selected ids.
+    selected: (usize, u64),
 }
 impl Stamp {
     fn of(session: &Session) -> Self {
         let run = session.run();
         let nodes = session.tree().nodes();
         let tests = &session.project().tests;
+        let selection = session.selected();
         Self {
+            root: session.project().root.clone(),
             nodes: (nodes.as_ptr() as usize, nodes.len()),
             tests: (tests.as_ptr() as usize, tests.len()),
             viewed: session.viewed().map(|entry| {
@@ -174,12 +187,34 @@ impl Stamp {
             active: session.viewing_active(),
             phase: run.phase,
             started: run.started,
-            results: (run.results.as_ptr() as usize, run.results.len()),
-            live: run.live.len(),
+            results: (
+                run.results.as_ptr() as usize,
+                run.results.len(),
+                (run.results.iter()).fold(0, |sum: u64, result| {
+                    sum.wrapping_mul(3)
+                        .wrapping_add(u64::from(rank(Some(result.status))))
+                }),
+            ),
+            live: (
+                run.live.len(),
+                (run.live.values())
+                    .map(|&status| u64::from(rank(Some(status))))
+                    .sum(),
+            ),
             planned: run.planned.len(),
-            selected: session.selected().len(),
+            selected: (
+                selection.len(),
+                (selection.iter()).fold(0, |sum: u64, id| sum.wrapping_add(fnv(id))),
+            ),
         }
     }
+}
+
+/// FNV-1a: a fast, stable hash of a short string.
+fn fnv(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 impl Aggregates {
@@ -819,5 +854,481 @@ mod tests {
         for (width, height) in [(4, 3), (12, 5), (22, 6), (200, 40)] {
             draw(&mut app, width, height);
         }
+    }
+
+    // ---- v2 rows: statuses, aggregates, durations, marks ----
+
+    use crate::testing::{
+        NAMES, SUITE_HEADER, console, disk, finish, result, results, small, start,
+    };
+    use ratatui::{buffer::Buffer, style::Color};
+
+    /// The status column in a drawn frame: border, gutter, mark, marker, status.
+    const STATUS_X: u16 = 4;
+    const MARK_X: u16 = 2;
+    const MARKER_X: u16 = 3;
+
+    fn frame(app: &mut App, width: u16, height: u16) -> Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| chrome::explorer(frame, app, frame.area()))
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+    fn line(buffer: &Buffer, y: u16) -> String {
+        (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect()
+    }
+    /// The frame row (y) of the tree row labelled `label`.
+    fn y_of(buffer: &Buffer, label: &str) -> u16 {
+        (0..buffer.area.height)
+            .find(|&y| line(buffer, y).contains(label))
+            .unwrap_or_else(|| panic!("{label} not drawn"))
+    }
+    /// The status cell of the row labelled `label`.
+    fn status(buffer: &Buffer, label: &str) -> (String, Color, Modifier) {
+        let cell = &buffer[(STATUS_X, y_of(buffer, label))];
+        (cell.symbol().to_owned(), cell.fg, cell.modifier)
+    }
+    /// Style of the first cell of `word` in its row.
+    fn style_of(buffer: &Buffer, word: &str) -> (Color, Modifier) {
+        let y = y_of(buffer, word);
+        let row = line(buffer, y);
+        let x = row[..row.find(word).unwrap()].chars().count() as u16;
+        (buffer[(x, y)].fg, buffer[(x, y)].modifier)
+    }
+    fn timed(
+        name: &str,
+        status: Status,
+        millis: u64,
+    ) -> robotrun_core::execution::results::TestResult {
+        robotrun_core::execution::results::TestResult {
+            elapsed: Some(Duration::from_millis(millis)),
+            ..result(&format!("Project.Suite.{name}"), status)
+        }
+    }
+    /// A finished run of the small project's suite with these results.
+    fn ran(app: &mut App, tests: Vec<robotrun_core::execution::results::TestResult>) {
+        start(app, "sub/");
+        console(app, false, &SUITE_HEADER);
+        finish(app, results(tests));
+        app.flashes.clear();
+    }
+    fn is_spinner(glyph: &str) -> bool {
+        glyph
+            .chars()
+            .all(|c| ('\u{2800}'..='\u{28ff}').contains(&c))
+    }
+
+    #[test]
+    fn every_status_kind_has_its_glyph_in_the_status_column() {
+        let (_directory, mut app) = small();
+        app.detail_focus = true;
+        let buffer = frame(&mut app, 50, 8);
+        for label in ["sub/", "Suite", "Test 0", "Test 2"] {
+            let (glyph, color, modifier) = status(&buffer, label);
+            assert_eq!(glyph, "·", "{label} idle");
+            assert_eq!(color, theme::MUTED);
+            assert!(modifier.contains(Modifier::DIM));
+        }
+        assert!(
+            !style_of(&buffer, "Test 2").1.contains(Modifier::DIM),
+            "idle names do not fade"
+        );
+
+        // Running: Test 0 passed, Test 1 runs, Test 2 waits.
+        start(&mut app, "sub/");
+        console(&mut app, false, &SUITE_HEADER);
+        console(&mut app, false, &["Test 0                     | PASS |"]);
+        app.flashes.clear();
+        let buffer = frame(&mut app, 50, 8);
+        assert_eq!(status(&buffer, "Test 0").0, "✓");
+        assert_eq!(status(&buffer, "Test 0").1, theme::PASS);
+        assert!(is_spinner(&status(&buffer, "Test 1").0));
+        let running = y_of(&buffer, "Test 1");
+        assert_eq!(buffer[(MARKER_X, running)].symbol(), "▐", "running marker");
+        assert_eq!(buffer[(MARKER_X, y_of(&buffer, "Test 0"))].symbol(), " ");
+        assert_eq!(status(&buffer, "Test 2").0, "◌", "queued");
+        assert_eq!(status(&buffer, "Test 2").1, theme::MUTED);
+        // Groups with the running test spin and count what is done.
+        for group in ["sub/", "Suite"] {
+            assert!(is_spinner(&status(&buffer, group).0), "{group}");
+            assert_eq!(buffer[(MARKER_X, y_of(&buffer, group))].symbol(), " ");
+            assert!(line(&buffer, y_of(&buffer, group)).contains("1/3"));
+        }
+
+        // Finished: one of each.
+        finish(
+            &mut app,
+            results(vec![
+                result("Project.Suite.Test 0", Status::Pass),
+                result("Project.Suite.Test 1", Status::Fail),
+                result("Project.Suite.Test 2", Status::Skip),
+            ]),
+        );
+        app.flashes.clear();
+        let buffer = frame(&mut app, 50, 8);
+        for (label, glyph, color) in [
+            ("Test 0", "✓", theme::PASS),
+            ("Test 1", "✗", theme::FAIL),
+            ("Test 2", "↷", theme::SKIP),
+            ("Suite", "✗", theme::FAIL),
+        ] {
+            let (shown, fg, modifier) = status(&buffer, label);
+            assert_eq!((shown.as_str(), fg), (glyph, color), "{label}");
+            assert!(modifier.contains(Modifier::BOLD), "{label}");
+        }
+        assert!(!line(&buffer, y_of(&buffer, "Test 1")).contains('▐'));
+    }
+
+    #[test]
+    fn tests_left_out_of_the_viewed_run_fade_but_keep_their_column() {
+        let (_directory, mut app) = small();
+        app.detail_focus = true;
+        // Only Test 0 runs; the rest of the suite is outside the plan.
+        start(&mut app, "Test 0");
+        console(&mut app, false, &SUITE_HEADER);
+        let buffer = frame(&mut app, 50, 8);
+        assert!(is_spinner(&status(&buffer, "Test 0").0));
+        for label in ["Test 1", "Test 2"] {
+            let (glyph, _, modifier) = status(&buffer, label);
+            assert_eq!(glyph, "·", "{label} is not queued");
+            assert!(modifier.contains(Modifier::DIM));
+            assert!(
+                style_of(&buffer, label).1.contains(Modifier::DIM),
+                "{label}"
+            );
+        }
+        finish(
+            &mut app,
+            results(vec![result("Project.Suite.Test 0", Status::Pass)]),
+        );
+        app.flashes.clear();
+        let buffer = frame(&mut app, 50, 8);
+        assert_eq!(status(&buffer, "Test 0").0, "✓");
+        assert!(!style_of(&buffer, "Test 0").1.contains(Modifier::DIM));
+        for label in ["Test 1", "Test 2"] {
+            assert_eq!(status(&buffer, label).0, "·");
+            assert!(
+                style_of(&buffer, label).1.contains(Modifier::DIM),
+                "{label}"
+            );
+        }
+        assert!(line(&buffer, y_of(&buffer, "Suite")).contains("1/3"));
+    }
+
+    #[test]
+    fn groups_aggregate_the_worst_status() {
+        let (_directory, mut app) = small();
+        app.detail_focus = true;
+        for (tests, glyph, color, done) in [
+            (
+                vec![("Test 0", Status::Pass), ("Test 1", Status::Pass)],
+                "✓",
+                theme::PASS,
+                "2/3",
+            ),
+            (
+                vec![("Test 0", Status::Pass), ("Test 2", Status::Skip)],
+                "↷",
+                theme::SKIP,
+                "2/3",
+            ),
+            (
+                vec![
+                    ("Test 0", Status::Skip),
+                    ("Test 1", Status::Fail),
+                    ("Test 2", Status::Pass),
+                ],
+                "✗",
+                theme::FAIL,
+                "3/3",
+            ),
+        ] {
+            statuses(&mut app, &tests);
+            let buffer = frame(&mut app, 50, 8);
+            for group in ["sub/", "Suite"] {
+                let (shown, fg, _) = status(&buffer, group);
+                assert_eq!((shown.as_str(), fg), (glyph, color), "{group} {tests:?}");
+                assert!(line(&buffer, y_of(&buffer, group)).contains(done));
+            }
+            // Only a failed group's name turns red.
+            let red = style_of(&buffer, "Suite").0 == theme::FAIL;
+            assert_eq!(red, glyph == "✗", "{tests:?}");
+        }
+        // Before any run a group shows its size.
+        let (_directory, mut app) = small();
+        let buffer = frame(&mut app, 50, 8);
+        let suite = line(&buffer, y_of(&buffer, "Suite"));
+        assert!(
+            suite.trim_end_matches(['│', ' ']).ends_with(" 3"),
+            "{suite}"
+        );
+    }
+
+    #[test]
+    fn durations_are_compact() {
+        let ms = |millis| duration(Duration::from_millis(millis));
+        for (millis, text) in [
+            (0, "0.00s"),
+            (4, "0.00s"),
+            (5, "0.01s"),
+            (420, "0.42s"),
+            (9_994, "9.99s"),
+            (9_996, "10.0s"),
+            (12_340, "12.3s"),
+            (59_960, "1m00s"),
+            (63_000, "1m03s"),
+            (3_599_400, "59m59s"),
+            (3_599_600, "1h00m"),
+            (3_720_000, "1h02m"),
+            (36_000_000, "10h00m"),
+        ] {
+            assert_eq!(ms(millis), text, "{millis} ms");
+        }
+    }
+
+    #[test]
+    fn slow_durations_use_the_foreground_and_can_be_hidden() {
+        let (_directory, mut app) = small();
+        app.detail_focus = true;
+        app.tui.slow_test_secs = 1.0;
+        ran(
+            &mut app,
+            vec![
+                timed("Test 0", Status::Pass, 420),
+                timed("Test 1", Status::Fail, 1_000),
+                timed("Test 2", Status::Pass, 63_000),
+            ],
+        );
+        let buffer = frame(&mut app, 50, 8);
+        for (label, text, slow) in [
+            ("Test 0", "0.42s", false),
+            ("Test 1", "1.00s", true),
+            ("Test 2", "1m03s", true),
+        ] {
+            let row = line(&buffer, y_of(&buffer, label));
+            assert!(row.trim_end_matches(['│', ' ']).ends_with(text), "{row}");
+            let (fg, modifier) = style_of(&buffer, text);
+            if slow {
+                assert_eq!(fg, theme::FG, "{label}");
+                assert!(!modifier.contains(Modifier::DIM), "{label}");
+            } else {
+                assert_eq!(fg, theme::MUTED, "{label}");
+                assert!(modifier.contains(Modifier::DIM), "{label}");
+            }
+        }
+        app.tui.show_durations = false;
+        let buffer = frame(&mut app, 50, 8);
+        for label in NAMES {
+            let row = line(&buffer, y_of(&buffer, label));
+            assert!(!row.contains("s "), "{row}");
+        }
+    }
+
+    #[test]
+    fn selection_marks_none_partial_and_full() {
+        let (_directory, mut app) = small();
+        app.detail_focus = true;
+        let marks = |app: &mut App| {
+            let buffer = frame(app, 50, 8);
+            ["sub/", "Suite", "Test 0", "Test 1"].map(|label| {
+                let cell = &buffer[(MARK_X, y_of(&buffer, label))];
+                (cell.symbol().to_owned(), cell.fg)
+            })
+        };
+        assert!(marks(&mut app).iter().all(|(mark, _)| mark == " "));
+        select(&mut app, "id0");
+        let [dir, suite, test0, test1] = marks(&mut app);
+        assert_eq!(test0, ("●".to_owned(), theme::accent_color()));
+        assert_eq!(test1.0, " ");
+        for (group, color) in [dir, suite] {
+            assert_eq!(group, "◐", "partly selected");
+            assert_eq!(color, theme::MUTED);
+        }
+        select(&mut app, "id1");
+        select(&mut app, "id2");
+        assert!(marks(&mut app).iter().all(|(mark, _)| mark == "●"));
+        assert_eq!(Span::raw(partial_mark(IconStyle::Nerd)).width(), 1);
+        assert_eq!(Span::raw(partial_mark(IconStyle::Unicode)).width(), 1);
+    }
+
+    #[test]
+    fn narrow_rows_truncate_the_name_before_the_duration() {
+        let (_directory, mut app) = disk(&[(
+            "suite.robot",
+            "*** Test Cases ***\nA Remarkably Long Test Name That Never Ends\n    No Operation\n",
+        )]);
+        app.detail_focus = true;
+        let label = "A Remarkably Long Test Name That Never Ends";
+        start(&mut app, label);
+        let long = app.session.project().tests[0].suite_name.clone();
+        finish(
+            &mut app,
+            results(vec![robotrun_core::execution::results::TestResult {
+                elapsed: Some(Duration::from_millis(12_340)),
+                ..result(&format!("{long}.{label}"), Status::Pass)
+            }]),
+        );
+        app.flashes.clear();
+        for width in [24, 32, 40] {
+            let buffer = frame(&mut app, width, 6);
+            let row = line(&buffer, 2);
+            let inner = row.trim_end_matches('│');
+            assert!(row.contains('…'), "{width}: {row}");
+            assert!(inner.trim_end().ends_with("12.3s"), "{width}: {row}");
+            // The name stops before the badge with at least one blank cell.
+            let ellipsis = inner.find('…').unwrap();
+            assert!(inner[ellipsis..].starts_with("… "), "{width}: {row}");
+        }
+        // Too narrow for both: the name keeps the room and the badge goes.
+        for width in [14, 20] {
+            let buffer = frame(&mut app, width, 6);
+            let row = line(&buffer, 2);
+            assert!(!row.contains("12.3s") && row.contains("A R"), "{row}");
+            assert!(row.contains('…'), "{row}");
+        }
+    }
+
+    #[test]
+    fn nerd_icons_keep_the_columns() {
+        let (_directory, mut app) = small();
+        app.detail_focus = true;
+        app.tui.icons = IconStyle::Nerd;
+        let icons = theme::icons(IconStyle::Nerd);
+        statuses(
+            &mut app,
+            &[("Test 0", Status::Pass), ("Test 1", Status::Fail)],
+        );
+        select(&mut app, "id0");
+        let buffer = frame(&mut app, 50, 8);
+        assert_eq!(status(&buffer, "Test 0").0, icons.pass);
+        assert_eq!(status(&buffer, "Test 1").0, icons.fail);
+        assert_eq!(status(&buffer, "Test 2").0, icons.idle);
+        assert_eq!(status(&buffer, "Suite").0, icons.fail);
+        let dir = line(&buffer, y_of(&buffer, "sub/"));
+        assert!(dir.contains(icons.folder_open) && dir.contains(icons.expanded));
+        assert!(line(&buffer, y_of(&buffer, "Suite")).contains(icons.suite));
+        let suite = y_of(&buffer, "Suite");
+        assert_eq!(
+            buffer[(MARK_X, suite)].symbol(),
+            partial_mark(IconStyle::Nerd)
+        );
+        assert_eq!(
+            buffer[(MARK_X, y_of(&buffer, "Test 0"))].symbol(),
+            icons.selected
+        );
+    }
+
+    #[test]
+    fn the_cursor_row_is_a_band_or_a_gutter_bar() {
+        let (_directory, mut app) = small();
+        app.cursor = 3; // Test 1
+        let buffer = frame(&mut app, 40, 8);
+        let y = y_of(&buffer, "Test 1");
+        for x in 1..39 {
+            assert!(
+                buffer[(x, y)].modifier.contains(Modifier::REVERSED),
+                "focused band at {x}"
+            );
+        }
+        assert!(
+            !buffer[(1, y_of(&buffer, "Test 0"))]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        app.detail_focus = true;
+        let buffer = frame(&mut app, 40, 8);
+        let y = y_of(&buffer, "Test 1");
+        assert_eq!(buffer[(1, y)].symbol(), theme::CURSOR_BAR);
+        assert!(!buffer[(10, y)].modifier.contains(Modifier::REVERSED));
+        assert_eq!(buffer[(1, y_of(&buffer, "Test 0"))].symbol(), " ");
+    }
+
+    #[test]
+    fn aggregates_are_reused_until_a_status_changes() {
+        let (_directory, mut app) = small();
+        let cached = || AGGREGATES.with_borrow(|cache| cache.as_ref().map(|c| c.nodes.as_ptr()));
+        frame(&mut app, 40, 8);
+        let first = cached();
+        assert!(first.is_some());
+        app.cursor = 2;
+        frame(&mut app, 40, 8);
+        assert_eq!(cached(), first, "moving the cursor reuses the aggregates");
+        statuses(&mut app, &[("Test 0", Status::Fail)]);
+        let buffer = frame(&mut app, 40, 8);
+        assert_eq!(status(&buffer, "Suite").0, "✗");
+        // Same number of results, different statuses: still noticed.
+        statuses(&mut app, &[("Test 0", Status::Pass)]);
+        let buffer = frame(&mut app, 40, 8);
+        assert_eq!(status(&buffer, "Suite").0, "✓");
+        // Two sessions of the same project, one after the other on this
+        // thread, with selections of the same size.
+        for (selected, other) in [
+            ("T01-TC01 Valid", "T01-TC02 Invalid"),
+            ("T01-TC02 Invalid", "T01-TC01 Valid"),
+        ] {
+            let mut app = crate::testing::families();
+            app.detail_focus = true;
+            let id = id_of(&app, selected);
+            select(&mut app, &id);
+            let buffer = frame(&mut app, 40, 10);
+            assert_eq!(buffer[(MARK_X, y_of(&buffer, selected))].symbol(), "●");
+            assert_eq!(buffer[(MARK_X, y_of(&buffer, other))].symbol(), " ");
+        }
+    }
+
+    #[test]
+    fn a_root_over_ten_thousand_tests_aggregates_in_one_pass() {
+        let (_directory, root) = crate::testing::root();
+        let names: Vec<String> = (0..10_000).map(|i| format!("Case {i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut app = app_for(crate::testing::small_project(&root, &names));
+        app.detail_focus = true;
+        select(&mut app, "id9999");
+        statuses(
+            &mut app,
+            &[("Case 5000", Status::Fail), ("Case 1", Status::Pass)],
+        );
+        let buffer = frame(&mut app, 60, 6);
+        let dir = line(&buffer, y_of(&buffer, "sub/"));
+        assert!(dir.contains("2/10000"), "{dir}");
+        assert_eq!(status(&buffer, "sub/").0, "✗");
+        assert_eq!(buffer[(MARK_X, y_of(&buffer, "sub/"))].symbol(), "◐");
+        AGGREGATES.with_borrow(|cache| {
+            let aggregates = cache.as_ref().unwrap();
+            let root = aggregates.nodes[0];
+            assert_eq!(root.end as usize, aggregates.nodes.len());
+            assert_eq!((root.done, root.selected), (2, 1));
+        });
+    }
+
+    #[test]
+    fn deep_directories_with_every_option_never_panic() {
+        let (_directory, mut app) = disk(&[
+            ("a/b/c/d/e/f/g/h/deep.robot", crate::testing::THREE),
+            ("a/b/side.robot", crate::testing::THREE),
+            ("top.robot", crate::testing::THREE),
+        ]);
+        statuses(&mut app, &[("One", Status::Fail), ("Two", Status::Skip)]);
+        let first = app.session.project().tests[0].id.clone();
+        select(&mut app, &first);
+        for icons in [IconStyle::Unicode, IconStyle::Nerd] {
+            app.tui.icons = icons;
+            for durations in [true, false] {
+                app.tui.show_durations = durations;
+                for (width, height) in [(1, 1), (3, 3), (6, 4), (11, 5), (17, 9), (30, 30)] {
+                    for cursor in [0, 5, 100] {
+                        app.cursor = cursor.min(app.session.tree().visible().len() - 1);
+                        frame(&mut app, width, height);
+                    }
+                }
+            }
+        }
+        // Guides join every depth.
+        let buffer = frame(&mut app, 60, 30);
+        let deep = line(&buffer, y_of(&buffer, "h/"));
+        assert!(deep.contains("│ "), "{deep}");
     }
 }
