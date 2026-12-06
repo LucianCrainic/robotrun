@@ -428,7 +428,8 @@ mod tests {
         assert_eq!(
             tree.expanded(),
             &HashSet::from([
-                "dir:/project/sub".to_owned(),
+                // Directory keys join path components: `\` on Windows.
+                format!("dir:{}", Path::new("/project").join("sub").display()),
                 "suite:/project/sub/suite.robot".to_owned()
             ])
         );
