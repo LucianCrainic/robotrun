@@ -516,3 +516,41 @@ New (Phase 0 skeleton, 1a config and state, 1b environments, 1c history and merg
 - `without_restore_runs_are_viewed_but_not_recorded_or_pruned`
 - `without_restore_there_is_no_history_state_or_environment`
 - `wrong_types_name_file_line_and_key`
+
+## ADR 0002 Gate 2a — 415 tests outside the GUI (398 + 17 new) and 25 GUI tests, 0 skipped
+
+Every Gate 1 name is present. Bodies adapted to the new chrome are listed in ADR 0002 §10. New:
+
+- `app::layout::tests::a_saved_layout_is_restored_and_not_sent_back`
+- `app::layout::tests::an_automatic_split_stacks_below_one_hundred_columns`
+- `app::layout::tests::layout_keys_persist_only_when_the_saved_view_changes`
+- `app::layout::tests::zoom_maximises_the_focused_pane_and_restores_the_mode`
+- `app::picker::tests::matching_is_a_case_insensitive_subsequence`
+- `ui::chrome::tests::durations_and_ages_read_at_a_glance`
+- `ui::chrome::tests::truncation_marks_what_it_cut`
+- `ui::invariant_tests::a_failed_run_toasts_its_failures_and_where_to_look`
+- `ui::invariant_tests::a_long_toast_keeps_the_mode_the_first_keys_and_help`
+- `ui::invariant_tests::error_toasts_stay_red_until_the_next_key`
+- `ui::invariant_tests::every_fact_has_one_home_in_every_state_layout_and_size`
+- `ui::invariant_tests::info_toasts_sit_right_in_the_footer_and_fade_after_four_seconds`
+- `ui::invariant_tests::the_header_counts_are_the_run_aggregate`
+- `ui::keymap::tests::every_context_has_bindings_and_no_key_is_bound_twice_in_one`
+- `ui::layout::tests::centred_rectangles_fit_inside_their_area`
+- `ui::layout::tests::modes_place_the_panes_and_one_pane_modes_follow_focus`
+- `ui::output::tests::console_highlights_status_words_without_modifying_original_text`
+- `ui::output::tests::narrow_console_shrinks_padding_and_clips_rules_to_keep_markers_inline`
+- `ui::output::tests::narrow_console_wraps_right_aligned_markers_and_keeps_counts_pending`
+- `ui::output::tests::narrow_results_allow_scrolling_the_complete_execution_error`
+- `ui::output::tests::narrow_results_stack_complete_status_labels_above_failure_details`
+- `ui::output::tests::results_and_execution_adapt_to_short_and_narrow_panes`
+- `ui::output::tests::suite_footers_are_recognized_from_below_the_viewport`
+- `ui::output::tests::wrapped_console_preserves_unicode_graphemes_tabs_and_original_spacing`
+- `ui::source::tests::banners_wrap_at_spaces_within_the_width`
+- `ui::source::tests::highlighting_preserves_unicode_source`
+- `ui::tree::tests::a_selection_run_dims_what_it_leaves_out`
+- `ui::tree::tests::deep_and_tiny_trees_never_panic`
+- `ui::tree::tests::demo_families_render_as_a_tree_with_codes`
+- `ui::tree::tests::every_result_colors_its_test_name`
+- `ui::tree::tests::long_trees_show_a_scrollbar_and_the_cursor_trail`
+- `ui::tree::tests::search_matches_are_emphasised_in_the_tree`
+- `ui::tree::tests::search_matches_map_back_to_the_original_label`
