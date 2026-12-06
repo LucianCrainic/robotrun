@@ -2,7 +2,9 @@
 
 Decisions are in [ADR 0002](../adr/0002-tui-v2.md). This file is the visual spec the
 render code and the snapshot reviews are checked against. "Before" screenshots are in
-[before/](before/), "after" in [after/](after/).
+[before/](before/), "after" in [after/](after/). The "after" set is regenerated with
+`cargo run -p robotrun --example snapshot -- <dir> all` (14 modes × 3 palettes, frozen
+clock, simulated engine events) and `rsvg-convert <name>.svg -o <name>.png`.
 
 ## Tokens
 
