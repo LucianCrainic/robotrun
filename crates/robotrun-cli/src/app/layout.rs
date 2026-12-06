@@ -214,3 +214,126 @@ impl App {
         self.layout.persisted = self.layout_table();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{draw, rows, small};
+    use crossterm::event::{KeyCode, KeyEvent};
+    use robotrun_core::{session::Restore, state::ProjectState};
+    use std::time::Instant;
+
+    fn sent(app: &mut App, code: KeyCode) -> Vec<Command> {
+        let commands = app.map_key(KeyEvent::from(code));
+        app.apply(commands.clone(), Instant::now());
+        commands
+    }
+    fn saved_layouts(commands: &[Command]) -> Vec<toml::Table> {
+        (commands.iter())
+            .filter_map(|command| match command {
+                Command::SetFrontendState { frontend, state } if frontend == FRONTEND => {
+                    Some(state.0.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_automatic_split_stacks_below_one_hundred_columns() {
+        let (_directory, mut app) = small();
+        assert_eq!(app.layout_mode(), Layout::Split);
+        draw(&mut app, 99, 30);
+        assert_eq!(app.layout_mode(), Layout::Stacked);
+        // Stacked: two full-width panes, one above the other.
+        let screen = rows(&draw(&mut app, 80, 24));
+        let tops: Vec<usize> = (screen.iter().enumerate())
+            .filter(|(_, row)| row.starts_with('╭') && row.ends_with('╮'))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(tops.len(), 2, "{}", screen.join("\n"));
+        draw(&mut app, 100, 30);
+        assert_eq!(app.layout_mode(), Layout::Split);
+        // A chosen mode does not follow the width.
+        app.layout.chosen = Some(Layout::Split);
+        draw(&mut app, 80, 24);
+        assert_eq!(app.layout_mode(), Layout::Split);
+    }
+
+    #[test]
+    fn layout_keys_persist_only_when_the_saved_view_changes() {
+        let (_directory, mut app) = small();
+        // Moving the cursor changes nothing persisted.
+        assert!(saved_layouts(&sent(&mut app, KeyCode::Char('j'))).is_empty());
+        let cycled = saved_layouts(&sent(&mut app, KeyCode::Char('\\')));
+        assert_eq!(cycled.len(), 1);
+        assert_eq!(cycled[0]["layout"].as_str(), Some("stacked"));
+        // The session holds the table; the next state write saves it.
+        assert_eq!(app.session.state().frontends[FRONTEND], cycled[0]);
+        let before = i64::from(app.layout.split);
+        let grown = saved_layouts(&sent(&mut app, KeyCode::Char('>')));
+        assert_eq!(grown[0]["split"].as_integer(), Some(before + 5));
+        // At the limit, growing again changes nothing and sends nothing.
+        for _ in 0..10 {
+            sent(&mut app, KeyCode::Char('>'));
+        }
+        assert_eq!(app.layout.split, 75);
+        assert!(saved_layouts(&sent(&mut app, KeyCode::Char('>'))).is_empty());
+        // A zoom is not remembered: the un-zoomed mode is.
+        let zoomed = saved_layouts(&sent(&mut app, KeyCode::Char('z')));
+        assert!(zoomed.is_empty(), "{zoomed:?}");
+        assert!(app.layout.zoomed());
+        // A tab is remembered.
+        let tab = saved_layouts(&sent(&mut app, KeyCode::Char('2')));
+        assert_eq!(tab[0]["detail_tab"].as_str(), Some("output"));
+    }
+
+    #[test]
+    fn a_saved_layout_is_restored_and_not_sent_back() {
+        let (_directory, mut app) = small();
+        let mut table = toml::Table::new();
+        table.insert("layout".into(), "detail".into());
+        table.insert("split".into(), 90.into());
+        table.insert("detail_tab".into(), "history".into());
+        table.insert("other".into(), "kept".into());
+        let mut state = ProjectState::default();
+        state.frontends.insert(FRONTEND.into(), table);
+        let restore = Restore {
+            state,
+            ..Restore::default()
+        };
+        app.restore(restore, Instant::now());
+        assert_eq!(app.layout.chosen, Some(Layout::Detail));
+        assert_eq!(app.layout.split, 75, "clamped to the range");
+        assert_eq!((app.pane, app.detail_focus), (Pane::History, true));
+        // A key that does not change the saved view sends nothing.
+        assert!(saved_layouts(&sent(&mut app, KeyCode::Char('j'))).is_empty());
+        // Changing it keeps the table's other keys.
+        let shrunk = saved_layouts(&sent(&mut app, KeyCode::Char('<')));
+        assert_eq!(shrunk[0]["split"].as_integer(), Some(70));
+        assert_eq!(shrunk[0]["other"].as_str(), Some("kept"));
+    }
+
+    #[test]
+    fn zoom_maximises_the_focused_pane_and_restores_the_mode() {
+        let (_directory, mut app) = small();
+        app.detail_focus = true;
+        app.zoom();
+        assert_eq!(app.layout_mode(), Layout::Detail);
+        app.zoom();
+        assert_eq!(
+            (app.layout_mode(), app.layout.chosen),
+            (Layout::Split, None)
+        );
+        app.cycle_layout();
+        app.cycle_layout();
+        assert_eq!(app.layout_mode(), Layout::Explorer);
+        assert!(!app.detail_focus);
+        app.zoom();
+        assert_eq!(
+            app.layout_mode(),
+            Layout::Split,
+            "z in a one-pane mode splits"
+        );
+    }
+}
