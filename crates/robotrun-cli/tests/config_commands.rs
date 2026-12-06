@@ -93,6 +93,24 @@ fn init_config_writes_the_default_file_and_refuses_to_overwrite_it() {
     assert_eq!(stdout, format!("{}\n", path.display()));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), DEFAULT_FILE);
 }
+/// The written default file is the built-in defaults: `--print-config`
+/// reads it back without error and shows the same values.
+#[test]
+fn print_config_reads_the_initialized_file_as_the_built_in_defaults() {
+    let user = User::new();
+    let project = user.empty_project();
+    let project = project.to_str().unwrap();
+    let (code, built_in, stderr) = user.run(&["--print-config", project]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    let (code, _, _) = user.run(&["--init-config"]);
+    assert_eq!(code, Some(0));
+    let (code, from_file, stderr) = user.run(&["--print-config", project]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    let header = format!("# {}\n", user.config_file().display());
+    assert!(from_file.starts_with(&header), "{from_file}");
+    let body = |text: &str| text.split_once('\n').unwrap().1.to_owned();
+    assert_eq!(body(&from_file), body(&built_in));
+}
 #[test]
 fn init_config_follows_config_and_home() {
     let user = User::new();
@@ -264,6 +282,18 @@ fn a_bad_tui_key_fails_before_any_terminal_setup() {
     );
     let mut master = unsafe { File::from_raw_fd(master_fd) };
     let slave = unsafe { File::from_raw_fd(slave_fd) };
+    // Keep both ends out of children other tests spawn meanwhile (openpty
+    // does not set close-on-exec); the read below must not block either.
+    for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
+        assert_ne!(
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
+            -1
+        );
+    }
+    assert_ne!(
+        unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) },
+        -1
+    );
     let termios = |file: &File| {
         let mut termios = unsafe { std::mem::zeroed::<libc::termios>() };
         assert_eq!(
@@ -298,21 +328,29 @@ fn a_bad_tui_key_fails_before_any_terminal_setup() {
         cooked,
         "the terminal mode was never changed"
     );
-    drop(slave);
+    // Read while the slave is still open. Closing the last slave descriptor
+    // first discards unread output on macOS (its close waits about a second
+    // for a reader, then flushes), so the test used to see nothing when it
+    // ran alone. Linux hands the output over asynchronously, so wait for
+    // the message, then drain what follows it.
+    let expected = format!(
+        "Invalid configuration {}:3: [tui].splitt: unknown field `splitt`",
+        path.display()
+    );
     let mut output = Vec::new();
     let mut buffer = [0u8; 4096];
-    // The slave is closed: read until EOF (EIO on Linux).
-    while let Ok(read @ 1..) = master.read(&mut buffer) {
-        output.extend_from_slice(&buffer[..read]);
+    let start = Instant::now();
+    loop {
+        match master.read(&mut buffer) {
+            Ok(read @ 1..) => output.extend_from_slice(&buffer[..read]),
+            _ if String::from_utf8_lossy(&output).contains(&expected) => break,
+            _ if start.elapsed() > Duration::from_secs(5) => break,
+            _ => std::thread::sleep(Duration::from_millis(10)),
+        }
     }
+    drop(slave);
     let output = String::from_utf8_lossy(&output);
-    assert!(
-        output.contains(&format!(
-            "Invalid configuration {}:3: [tui].splitt: unknown field `splitt`",
-            path.display()
-        )),
-        "{output:?}"
-    );
+    assert!(output.contains(&expected), "{output:?}");
     assert!(
         !output.contains("\u{1b}[?1049h"),
         "alternate screen: {output:?}"
