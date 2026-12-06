@@ -3,22 +3,58 @@
 //! `RecordRun`; `Session` never reads the clock.
 //!
 //! Every effect is one blocking job that always answers: a failure, even a
-//! panic, becomes the event's error.
+//! panic, becomes the event's error. Sidecar writes of one run directory
+//! (`RecordRun`, `UpdateRunMeta`) land in the order they were requested, like
+//! `SaveState`: each takes a sequence number, writes under the directory's
+//! lock, and is skipped when a later write has already landed (it then reads
+//! back what that later write left).
 use super::Job;
 use crate::{
     execution::results,
-    history::{self, HistoryEntry, RunMeta, SIDECAR, SIDECAR_FORMAT},
+    history::{self, HistoryEntry, RunMeta, SIDECAR_FORMAT},
     protocol::{CoreEvent, Effect},
 };
 use anyhow::{Context, Result, bail};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 /// Engine-side history state.
 #[derive(Debug, Default)]
-pub(super) struct History;
+pub(super) struct History {
+    /// Per run directory: the sequence number of the last sidecar written.
+    sidecars: HashMap<PathBuf, Arc<Mutex<u64>>>,
+    next: u64,
+}
+
+/// One sidecar write's place in its directory's order.
+struct Ticket {
+    sequence: u64,
+    written: Arc<Mutex<u64>>,
+}
+
+impl Ticket {
+    /// Run `write` under the directory's lock unless a later write landed,
+    /// then `read` back what is on disk (still under the lock).
+    fn write<T>(
+        self,
+        write: impl FnOnce() -> Result<()>,
+        read: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let mut written = self
+            .written
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if *written < self.sequence {
+            write()?;
+            *written = self.sequence;
+        }
+        read()
+    }
+}
 
 impl History {
     /// The jobs that carry out one history effect.
@@ -44,10 +80,11 @@ impl History {
             Effect::RecordRun { dir, meta } => {
                 let id = id_of(&dir);
                 let failed_id = id.clone();
+                let ticket = self.ticket(&dir);
                 blocking(
                     move || CoreEvent::RunRecorded {
                         id,
-                        result: record(&dir, *meta, SystemTime::now()).map_err(text),
+                        result: record(&dir, *meta, SystemTime::now(), ticket).map_err(text),
                     },
                     move |error| CoreEvent::RunRecorded {
                         id: failed_id,
@@ -58,10 +95,11 @@ impl History {
             Effect::UpdateRunMeta { dir, meta } => {
                 let id = id_of(&dir);
                 let failed_id = id.clone();
+                let ticket = self.ticket(&dir);
                 blocking(
                     move || CoreEvent::RunMetaUpdated {
                         id,
-                        result: update(&dir, &meta).map_err(text),
+                        result: update(&dir, &meta, ticket).map_err(text),
                     },
                     move |error| CoreEvent::RunMetaUpdated {
                         id: failed_id,
@@ -83,6 +121,15 @@ impl History {
             _ => return vec![],
         };
         vec![job]
+    }
+
+    /// The next place in `dir`'s sidecar write order.
+    fn ticket(&mut self, dir: &Path) -> Ticket {
+        self.next += 1;
+        Ticket {
+            sequence: self.next,
+            written: self.sidecars.entry(dir.to_owned()).or_default().clone(),
+        }
     }
 }
 
@@ -110,7 +157,7 @@ fn id_of(dir: &Path) -> String {
 }
 
 /// Stamp the start (`now` − elapsed), write the sidecar and re-read the entry.
-fn record(dir: &Path, mut meta: RunMeta, now: SystemTime) -> Result<HistoryEntry> {
+fn record(dir: &Path, mut meta: RunMeta, now: SystemTime, ticket: Ticket) -> Result<HistoryEntry> {
     let elapsed = Duration::from_millis(meta.elapsed_ms.unwrap_or_default());
     let start = now.checked_sub(elapsed).unwrap_or(now);
     meta.start_unix_ms = start
@@ -121,16 +168,20 @@ fn record(dir: &Path, mut meta: RunMeta, now: SystemTime) -> Result<HistoryEntry
     if meta.format == 0 {
         meta.format = SIDECAR_FORMAT;
     }
-    history::write_meta(dir, &meta)?;
-    history::read_entry(dir).with_context(|| format!("Cannot read back {}", dir.display()))
+    ticket.write(
+        || history::write_meta(dir, &meta),
+        || history::read_entry(dir).with_context(|| format!("Cannot read back {}", dir.display())),
+    )
 }
 
-fn update(dir: &Path, meta: &RunMeta) -> Result<RunMeta> {
+fn update(dir: &Path, meta: &RunMeta, ticket: Ticket) -> Result<RunMeta> {
     if !dir.is_dir() {
         bail!("Run directory {} no longer exists", dir.display());
     }
-    history::write_meta(dir, meta)?;
-    history::read_meta(dir)?.with_context(|| format!("Cannot read back {}", dir.display()))
+    ticket.write(
+        || history::write_meta(dir, meta),
+        || history::read_meta(dir)?.with_context(|| format!("Cannot read back {}", dir.display())),
+    )
 }
 
 fn delete(runs: Vec<(String, PathBuf)>, prune: bool) -> CoreEvent {
@@ -149,8 +200,9 @@ fn delete(runs: Vec<(String, PathBuf)>, prune: bool) -> CoreEvent {
     CoreEvent::RunsDeleted { ids, errors, prune }
 }
 
-/// Only a real run directory is deleted: the directory named `id` (not a
-/// link), named `run-*` or holding a sidecar or an `output.xml`.
+/// Only a real run directory is deleted, pruned or not: the directory named
+/// `id` (not a link), named like the runs robotrun creates
+/// (`history::is_run_dir_name`).
 fn deletable(id: &str, dir: &Path) -> Result<()> {
     if id.is_empty() || dir.file_name().and_then(|name| name.to_str()) != Some(id) {
         bail!("{} is not the run directory {id:?}", dir.display());
@@ -166,9 +218,11 @@ fn deletable(id: &str, dir: &Path) -> Result<()> {
     if !metadata.is_dir() {
         bail!("{} is not a directory", dir.display());
     }
-    if !(id.starts_with("run-") || dir.join(SIDECAR).is_file() || dir.join("output.xml").is_file())
-    {
-        bail!("{} does not look like a run directory", dir.display());
+    if !history::is_run_dir_name(id) {
+        bail!(
+            "{} is not named like a robotrun run directory",
+            dir.display()
+        );
     }
     Ok(())
 }
@@ -176,20 +230,27 @@ fn deletable(id: &str, dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::history::SIDECAR;
 
     #[test]
     fn only_run_directories_are_deletable() {
         let temp = tempfile::tempdir().unwrap();
         let run = temp.path().join("run-20261206-184803-0001");
+        let legacy = temp.path().join("run-1765046883000000000-3");
         let other = temp.path().join("notes");
         let recorded = temp.path().join("custom");
-        for dir in [&run, &other, &recorded] {
+        let robot = temp.path().join("run-nightly");
+        for dir in [&run, &legacy, &other, &recorded, &robot] {
             std::fs::create_dir(dir).unwrap();
         }
         std::fs::write(recorded.join(SIDECAR), "").unwrap();
+        std::fs::write(robot.join("output.xml"), "").unwrap();
         std::fs::write(temp.path().join("run-file"), "").unwrap();
         assert!(deletable("run-20261206-184803-0001", &run).is_ok());
-        assert!(deletable("custom", &recorded).is_ok());
+        assert!(deletable("run-1765046883000000000-3", &legacy).is_ok());
+        // Only robotrun's names: a sidecar or a Robot output is not enough.
+        assert!(deletable("custom", &recorded).is_err());
+        assert!(deletable("run-nightly", &robot).is_err());
         assert!(deletable("notes", &other).is_err(), "no run inside");
         assert!(deletable("other", &run).is_err(), "id and directory differ");
         assert!(deletable("run-file", &temp.path().join("run-file")).is_err());
@@ -221,7 +282,8 @@ mod tests {
             ..RunMeta::default()
         };
         let now = UNIX_EPOCH + Duration::from_millis(1_765_046_886_500);
-        let entry = record(&dir, meta, now).unwrap();
+        let ticket = History::default().ticket(&dir);
+        let entry = record(&dir, meta, now, ticket).unwrap();
         let meta = entry.meta.unwrap();
         assert_eq!(meta.start_unix_ms, 1_765_046_883_500);
         assert_eq!(meta.start, "2025-12-06T18:48:03Z");

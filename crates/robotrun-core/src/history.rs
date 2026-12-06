@@ -33,8 +33,8 @@ pub struct Counts {
 /// The environment a run used (the sidecar's `[environment]`; absent when
 /// the run used the configured `robot.command` found on `PATH`).
 ///
-/// Besides discovered environments it records what `--python`/`--robot`
-/// (or `robot.python`) ran, in the same format-1 fields:
+/// Besides discovered environments it records what `--python` or `--robot`
+/// ran, in the same format-1 fields:
 /// - an interpreter: `name` is the discovered environment it belongs to, else
 ///   the interpreter path as given; `path` its root or the interpreter;
 ///   `python`/`robot` the probed versions when known;
@@ -124,9 +124,11 @@ impl HistoryEntry {
 }
 
 /// Every run directory under `dir`, newest first; an unreadable run is listed
-/// as broken rather than failing the scan. A subdirectory with neither a
-/// sidecar nor an `output.xml` is not a run and is skipped; a missing `dir`
-/// has no runs.
+/// as broken rather than failing the scan. Only directories named like the
+/// runs robotrun creates are runs (`is_run_dir_name`; links are not): any
+/// other directory, even one holding a Robot `output.xml`, is not listed, so
+/// it is never pruned or offered for deletion. A run directory with neither a
+/// sidecar nor an `output.xml` is skipped; a missing `dir` has no runs.
 pub fn scan(dir: &Path) -> Result<Vec<HistoryEntry>> {
     let listing = match std::fs::read_dir(dir) {
         Ok(listing) => listing,
@@ -138,10 +140,8 @@ pub fn scan(dir: &Path) -> Result<Vec<HistoryEntry>> {
     let mut entries: Vec<_> = listing
         .filter_map(|entry| {
             let entry = entry.ok()?;
-            entry
-                .file_type()
-                .ok()?
-                .is_dir()
+            let named_like_a_run = entry.file_name().to_str().is_some_and(is_run_dir_name);
+            (named_like_a_run && entry.file_type().ok()?.is_dir())
                 .then(|| read_entry(&entry.path()))?
         })
         .collect();
@@ -175,18 +175,56 @@ pub(crate) fn fill_missing_sources(entries: &mut [HistoryEntry]) {
     }
 }
 
+/// Whether `name` is a run directory name robotrun creates:
+/// `run-YYYYMMDD-HHMMSS-NNNN` (`run_dir_name`; the counter may grow past four
+/// digits), or `run-<nanoseconds>-<counter>` of the runner before ADR 0002.
+pub(crate) fn is_run_dir_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("run-") else {
+        return false;
+    };
+    let groups: Vec<&str> = rest.split('-').collect();
+    let digits = |group: &&str| !group.is_empty() && group.bytes().all(|b| b.is_ascii_digit());
+    if !groups.iter().all(digits) {
+        return false;
+    }
+    match groups.as_slice() {
+        [date, time, counter] => date.len() == 8 && time.len() == 6 && counter.len() >= 4,
+        [_nanoseconds, _counter] => true,
+        _ => false,
+    }
+}
+
+/// How `HistoryEntry::broken` starts when the sidecar exists but cannot be
+/// read: not a regular file, too large, unreadable, or not a valid record.
+const UNREADABLE_RECORD: &str = "Unreadable run record";
+/// A larger sidecar is not read: its run is listed as broken.
+pub(crate) const SIDECAR_MAX_BYTES: u64 = 64 * 1024;
+
+/// Whether `entry`'s sidecar exists but could not be read. Such a run is
+/// never pruned, and a pin never replaces its sidecar.
+pub(crate) fn record_unreadable(entry: &HistoryEntry) -> bool {
+    (entry.broken.as_deref())
+        .is_some_and(|broken| entry.meta.is_none() || broken.starts_with(UNREADABLE_RECORD))
+}
+
 /// One run directory as `scan` lists it; `None` when it has neither a sidecar
-/// nor an `output.xml`.
+/// nor an `output.xml`. When the sidecar exists but is not a valid record the
+/// entry is broken, and `meta` keeps what still reads (`lenient_meta`), so
+/// `pinned` and `merged_from` go on protecting runs.
 pub(crate) fn read_entry(dir: &Path) -> Option<HistoryEntry> {
     let id = dir.file_name()?.to_string_lossy().into_owned();
     let output = dir.join("output.xml");
-    let has_sidecar = dir.join(SIDECAR).is_file();
+    let has_sidecar = std::fs::symlink_metadata(dir.join(SIDECAR)).is_ok();
     let has_output = output.is_file();
     if !has_sidecar && !has_output {
         return None;
     }
-    let (meta, mut broken) = match read_meta(dir) {
-        Ok(meta) => (meta, None),
+    let (meta, mut broken) = match read_sidecar(dir) {
+        Ok(None) => (None, None),
+        Ok(Some(text)) => match parse_meta(dir, &text) {
+            Ok(meta) => (Some(meta), None),
+            Err(error) => (lenient_meta(&text), Some(format!("{error:#}"))),
+        },
         Err(error) => (None, Some(format!("{error:#}"))),
     };
     let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
@@ -221,16 +259,71 @@ pub(crate) fn read_entry(dir: &Path) -> Option<HistoryEntry> {
 
 /// The sidecar of the run in `dir`, `None` when it has none. Unknown keys are
 /// ignored and missing ones default, so a newer `format` reads best-effort.
+/// Only a regular file of at most `SIDECAR_MAX_BYTES` is read: not a link, a
+/// FIFO or a device.
 pub fn read_meta(dir: &Path) -> Result<Option<RunMeta>> {
+    match read_sidecar(dir)? {
+        Some(text) => parse_meta(dir, &text).map(Some),
+        None => Ok(None),
+    }
+}
+
+fn parse_meta(dir: &Path, text: &str) -> Result<RunMeta> {
+    toml::from_str(text).with_context(|| unreadable(dir))
+}
+
+fn unreadable(dir: &Path) -> String {
+    format!("{UNREADABLE_RECORD} {}", dir.join(SIDECAR).display())
+}
+
+/// The sidecar's text; `None` when there is none. Every error starts with
+/// `UNREADABLE_RECORD`.
+fn read_sidecar(dir: &Path) -> Result<Option<String>> {
+    use std::io::Read;
     let path = dir.join(SIDECAR);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
+    match std::fs::symlink_metadata(&path) {
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(anyhow::anyhow!("not a regular file")).with_context(|| unreadable(dir));
+        }
+        Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).with_context(|| format!("Cannot read {}", path.display())),
+        Err(error) => return Err(error).with_context(|| unreadable(dir)),
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    // Replaced by a link or a FIFO since the check: fail rather than follow
+    // the link or block on the FIFO.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let read = || -> Result<String> {
+        let file = options.open(&path)?;
+        if !file.metadata()?.is_file() {
+            bail!("not a regular file");
+        }
+        let mut bytes = vec![];
+        file.take(SIDECAR_MAX_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > SIDECAR_MAX_BYTES {
+            bail!("larger than {} KiB", SIDECAR_MAX_BYTES / 1024);
+        }
+        Ok(String::from_utf8(bytes)?)
     };
-    toml::from_str(&text)
-        .map(Some)
-        .with_context(|| format!("Unreadable run record {}", path.display()))
+    read().map(Some).with_context(|| unreadable(dir))
+}
+
+/// What still reads from a sidecar that is TOML but not a valid record: the
+/// keys whose values are valid on their own. `None` when it is not TOML.
+fn lenient_meta(text: &str) -> Option<RunMeta> {
+    let table: toml::Table = text.parse().ok()?;
+    let valid: toml::Table = (table.into_iter())
+        .filter(|(key, value)| {
+            let single = toml::Table::from_iter([(key.clone(), value.clone())]);
+            toml::Value::Table(single).try_into::<RunMeta>().is_ok()
+        })
+        .collect();
+    toml::Value::Table(valid).try_into().ok()
 }
 
 /// Write the sidecar atomically: a temporary file in `dir`, then a rename.
@@ -455,8 +548,10 @@ fn argument(path: &Path) -> Result<String> {
 }
 
 /// Ids to delete, oldest first, so that with a new run at most `keep` runs
-/// remain. Pinned runs, merged runs and the sources of merged runs are never
-/// candidates and do not count; `keep == 0` keeps everything.
+/// remain. Only runs with a readable sidecar are candidates: pinned runs,
+/// merged runs, the sources of merged runs, runs without a sidecar and runs
+/// whose sidecar cannot be read are never candidates and do not count;
+/// `keep == 0` keeps everything.
 pub fn prune_candidates(entries: &[HistoryEntry], keep: usize) -> Vec<String> {
     prune_candidates_for(entries, keep, &[], true)
 }
@@ -481,7 +576,9 @@ pub(crate) fn prune_candidates_for(
     let mut eligible: Vec<_> = entries
         .iter()
         .filter(|entry| {
-            !entry.pinned()
+            entry.meta.is_some()
+                && !record_unreadable(entry)
+                && !entry.pinned()
                 && entry.merged_from().is_empty()
                 && !sources.contains(entry.id.as_str())
         })
@@ -598,6 +695,35 @@ robot = "7.1.1"
         assert_ne!(first, second);
         assert_eq!(first.parent(), Some(parent));
         assert!(run_dir_name(SystemTime::now(), 3).starts_with("run-"));
+    }
+
+    #[test]
+    fn only_robotrun_run_names_are_run_directories() {
+        let now = run_dir_name(SystemTime::now(), 1);
+        for name in [
+            now.as_str(),
+            "run-20261206-184803-0001",
+            "run-20261206-184803-12345",
+            "run-1765046883000000000-0",
+            "run-1-2",
+        ] {
+            assert!(is_run_dir_name(name), "{name}");
+        }
+        for name in [
+            "nightly",
+            "run-nightly",
+            "run-",
+            "run-1",
+            "run-20261206-184803-001",
+            "run-2026126-184803-0001",
+            "run-20261206-18483-0001",
+            "run-20261206-184803-0001-x",
+            "run-20261206--0001",
+            "Run-20261206-184803-0001",
+            "run-１２-３",
+        ] {
+            assert!(!is_run_dir_name(name), "{name}");
+        }
     }
 
     #[test]
