@@ -295,3 +295,27 @@ fn cancelling_during_launch_kills_the_version_probe() {
     assert!(status.success(), "{status:?}");
     assert_restored(&before, &pty.termios());
 }
+
+#[test]
+fn quitting_with_ctrl_c_during_a_run_reaps_the_engine() {
+    let engine = FakeEngine::new();
+    let mut pty = Pty::open();
+    let before = pty.termios();
+    let mut child = engine.launch(&pty);
+    wait_for(&mut pty.master, &mut String::new(), "ROBOTRUN");
+    start_run(&mut pty);
+    let pidfile = engine.path("run.pid");
+    let pid = pty.wait_until(Duration::from_secs(10), "the engine to start", || {
+        read_pid(&pidfile)
+    });
+    pty.send(b"\x03"); // Ctrl+C opens the stop dialog during a run
+    assert!(child.0.try_wait().unwrap().is_none(), "Ctrl+C asks first");
+    assert!(alive(pid));
+    pty.master.write_all(b"y").unwrap();
+    let status = pty.wait_exit(&mut child, Duration::from_secs(10));
+    assert!(status.success(), "{status:?}");
+    pty.wait_until(Duration::from_secs(3), "the engine to be reaped", || {
+        (!alive(pid)).then_some(())
+    });
+    assert_restored(&before, &pty.termios());
+}

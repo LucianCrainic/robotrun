@@ -1,17 +1,20 @@
 //! Export the real Ratatui buffer as a portable SVG for documentation.
+use anyhow::Context as _;
 use anyhow::Result;
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{Terminal, backend::TestBackend, style::Color};
 use robotrun::{
     app::{App, Pane},
-    config::Config,
-    discovery,
-    execution::{
-        planner::{Scope, plan},
-        runner::{self, RunEvent},
-    },
     ui,
 };
-use std::{fmt::Write as _, path::Path};
+use robotrun_core::{
+    config::Config,
+    discovery,
+    engine::Engine,
+    protocol::{Command, FilterField},
+    session::Session,
+};
+use std::{fmt::Write as _, path::Path, time::Instant};
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -88,49 +91,68 @@ async fn main() -> Result<()> {
         .nth(1)
         .unwrap_or_else(|| "docs/explorer.svg".into());
     let mode = std::env::args().nth(2).unwrap_or_else(|| "source".into());
+    if !matches!(mode.as_str(), "source" | "filters" | "output" | "results") {
+        anyhow::bail!("Unknown snapshot mode {mode}; choose source, filters, output or results");
+    }
+    let executes = matches!(mode.as_str(), "output" | "results");
     // The demo lives at the workspace root; canonical so its grandparent is that root.
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/demo")
         .canonicalize()?;
-    let project = discovery::discover(&root, true)?;
-    let mut app = App::new(project, Config::default(), true);
+    let mut project = discovery::discover(&root, true)?;
     let artifacts = tempfile::tempdir()?;
-    if matches!(mode.as_str(), "output" | "results") {
-        app.config.python=Some(std::env::var("ROBOTRUN_TEST_PYTHON").map_err(|_|anyhow::anyhow!("Output/results snapshots execute the demo. Set ROBOTRUN_TEST_PYTHON to a Robot 7.x Python executable."))?);
-        app.config.output_dir = artifacts.path().join("results");
-        app.config.extra_args = vec!["--consolewidth".into(), "58".into()];
-        // Run one family by selection, as a user picking tests would.
-        app.scope = Scope::SelectedMatching;
-        app.selected = app
-            .project
-            .tests
+    let mut config = Config::default();
+    if executes {
+        config.python = Some(std::env::var("ROBOTRUN_TEST_PYTHON").map_err(|_| anyhow::anyhow!("Output/results snapshots execute the demo. Set ROBOTRUN_TEST_PYTHON to a Robot 7.x Python executable."))?);
+        config.output_dir = artifacts.path().join("results");
+        config.extra_args = vec!["--consolewidth".into(), "58".into()];
+    } else {
+        // Use project-relative paths for a portable documentation screenshot.
+        // Only the Source pane shows test paths; a run needs the real ones.
+        let base = root.parent().unwrap().parent().unwrap();
+        for test in &mut project.tests {
+            test.path = test.path.strip_prefix(base)?.to_owned();
+        }
+    }
+    let mut app = App::new(Session::new(project, config, true));
+    let select = |app: &mut App, id: &str| {
+        if !app.session.selected().contains(id) {
+            let key = id.to_owned();
+            app.apply(vec![Command::ToggleSelection { key }], Instant::now());
+        }
+    };
+    let id_of = |app: &App, name: &str| {
+        let tests = &app.session.project().tests;
+        tests
             .iter()
+            .find(|test| test.name == name)
+            .unwrap()
+            .id
+            .clone()
+    };
+    if executes {
+        // Run one family by selection, as a user picking tests would.
+        let family: Vec<_> = (app.session.project().tests.iter())
             .filter(|test| test.name.starts_with("T01-"))
             .map(|test| test.id.clone())
             .collect();
-        let plan = plan(
-            &app.project,
-            &app.config,
-            &app.selected,
-            &app.compiled,
-            app.scope,
-        )?;
-        app.start_state(plan.clone());
-        let mut handle = runner::start(plan).await?;
-        while let Some(event) = handle.events.recv().await {
-            match event {
-                RunEvent::Output { stderr, line } => app.append_output(stderr, line),
-                RunEvent::Finished {
-                    code,
-                    cancelled,
-                    elapsed,
-                    results,
-                } => {
-                    app.finish(code, cancelled, elapsed, results);
-                    break;
-                }
-            }
+        for id in &family {
+            select(&mut app, id);
         }
+        let (engine, mut events) = Engine::spawn();
+        let mut effects = app.apply(
+            vec![Command::ReviewSelection, Command::ConfirmRun],
+            Instant::now(),
+        );
+        while app.session.run().active() {
+            for effect in effects.drain(..) {
+                engine.execute(effect);
+            }
+            let event = events.recv().await.context("the engine stopped")?;
+            effects = app.handle(event, Instant::now());
+        }
+        engine.shutdown().await;
+        anyhow::ensure!(app.session.run().exit_code.is_some(), "{}", app.notice);
         // Document the settled screen, not the transient status flashes.
         app.flashes.clear();
         app.finished_at = None;
@@ -139,49 +161,25 @@ async fn main() -> Result<()> {
         } else {
             // Show the actual demo's PASS/FAIL/SKIP lines rather than long artifact paths.
             app.follow_output = false;
-            app.log_scroll = app.logs.len().saturating_sub(20);
+            app.log_scroll = app.session.run().logs.len().saturating_sub(20);
         }
-    } else if mode != "source" && mode != "filters" {
-        anyhow::bail!("Unknown snapshot mode {mode}; choose source, filters, output or results");
     }
-    // Use project-relative paths for a portable documentation screenshot.
-    let base = root.parent().unwrap().parent().unwrap();
-    for test in &mut app.project.tests {
-        test.path = test.path.strip_prefix(base)?.to_owned();
-    }
-    let test_index = app
-        .project
-        .tests
-        .iter()
-        .position(|test| test.name == "T01-TC01 Valid Login")
-        .unwrap();
-    app.selected
-        .insert(app.project.tests[test_index].id.clone());
-    app.cursor = app
-        .visible
-        .iter()
-        .position(|&i| {
-            app.nodes[i].tests == vec![test_index]
-                && app.nodes[i].kind == robotrun::app::NodeKind::Test
-        })
-        .unwrap();
-    if mode == "source" || mode == "filters" {
+    let first = id_of(&app, "T01-TC01 Valid Login");
+    select(&mut app, &first);
+    app.cursor = app.session.tree().row_of(&first).unwrap();
+    if !executes {
         // A chosen pair: the rest of the tree recedes as outside the run.
-        let pair = app
-            .project
-            .tests
-            .iter()
-            .find(|test| test.name == "T01-TC03 Account Locks After Three Attempts")
-            .unwrap()
-            .id
-            .clone();
-        app.selected.insert(pair);
+        let pair = id_of(&app, "T01-TC03 Account Locks After Three Attempts");
+        select(&mut app, &pair);
         app.notice = "Choose tests · Space selects · r reviews a run".into();
     }
     if mode == "filters" {
-        app.open_filters();
-        app.filter.expression = "(smoke OR integration) AND NOT unstable".into();
-        app.refresh_filter();
+        app.key(KeyEvent::from(KeyCode::Char('f')), Instant::now());
+        let filter = Command::SetFilterField {
+            field: FilterField::Expression,
+            value: "(smoke OR integration) AND NOT unstable".into(),
+        };
+        app.apply(vec![filter], Instant::now());
     }
     let mut terminal = Terminal::new(TestBackend::new(122, 35))?;
     terminal.draw(|frame| ui::render(frame, &mut app))?;

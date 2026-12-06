@@ -1,8 +1,6 @@
 use clap::{Parser, error::ErrorKind};
-use robotrun::{
-    cli::Cli,
-    config::{Accent, IconStyle},
-};
+use robotrun::cli::Cli;
+use robotrun_core::config::{Accent, IconStyle};
 use std::path::PathBuf;
 
 fn parse(args: &[&str]) -> Cli {

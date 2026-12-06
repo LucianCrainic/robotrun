@@ -12,7 +12,42 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, scroll: usize) {
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(1), Constraint::Length(2)])
         .split(area);
-    let lines = vec![
+    frame.render_widget(
+        Paragraph::new(lines())
+            .wrap(Wrap { trim: false })
+            .scroll((scroll.min(u16::MAX as usize) as u16, 0)),
+        sections[0],
+    );
+    frame.render_widget(Paragraph::new(hints(area.width)), sections[1]);
+}
+/// The footer; keys are the spans in `theme::key_style()`.
+pub(super) fn hints(width: u16) -> Vec<Line<'static>> {
+    if width < 48 {
+        vec![
+            Line::from(vec![
+                Span::styled(" ↑/↓ ", theme::key_style()),
+                Span::styled(" Scroll", theme::muted()),
+            ]),
+            Line::from(vec![
+                Span::styled(" Esc / ? ", theme::key_style()),
+                Span::styled(" Close", theme::muted()),
+            ]),
+        ]
+    } else {
+        vec![
+            Line::raw(""),
+            Line::from(vec![
+                Span::styled(" ↑/↓ PgUp/PgDn ", theme::key_style()),
+                Span::styled(" Scroll   ", theme::muted()),
+                Span::styled(" Esc / ? ", theme::key_style()),
+                Span::styled(" Close", theme::muted()),
+            ]),
+        ]
+    }
+}
+/// The help text; keys are the spans in `theme::key_style()`.
+pub(super) fn lines() -> Vec<Line<'static>> {
+    vec![
         Line::styled(
             "Browse on the left. Inspect and run on the right.",
             theme::subtle(),
@@ -74,41 +109,12 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, scroll: usize) {
             "t runs one target without changing your selection.",
             theme::muted(),
         ),
-    ];
-    frame.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .scroll((scroll.min(u16::MAX as usize) as u16, 0)),
-        sections[0],
-    );
-    let hints = if area.width < 48 {
-        vec![
-            Line::from(vec![
-                Span::styled(" ↑/↓ ", theme::key_style()),
-                Span::styled(" Scroll", theme::muted()),
-            ]),
-            Line::from(vec![
-                Span::styled(" Esc / ? ", theme::key_style()),
-                Span::styled(" Close", theme::muted()),
-            ]),
-        ]
-    } else {
-        vec![
-            Line::raw(""),
-            Line::from(vec![
-                Span::styled(" ↑/↓ PgUp/PgDn ", theme::key_style()),
-                Span::styled(" Scroll   ", theme::muted()),
-                Span::styled(" Esc / ? ", theme::key_style()),
-                Span::styled(" Close", theme::muted()),
-            ]),
-        ]
-    };
-    frame.render_widget(Paragraph::new(hints), sections[1]);
+    ]
 }
-fn section(title: &str) -> Line<'_> {
+fn section(title: &str) -> Line<'static> {
     Line::styled(title.to_uppercase(), theme::accent())
 }
-fn shortcut<'a>(keys: &'a str, action: &'a str) -> Line<'a> {
+fn shortcut(keys: &str, action: &'static str) -> Line<'static> {
     let pad = 14usize.saturating_sub(keys.chars().count() + 2);
     Line::from(vec![
         Span::styled(format!(" {keys} "), theme::key_style()),

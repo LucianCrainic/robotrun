@@ -1,9 +1,6 @@
 //! Output and Results panes. Both render inside the tabbed detail card.
 use super::theme;
-use crate::{
-    app::{App, plural},
-    execution::results::{Status, TestResult},
-};
+use crate::app::{App, plural};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -11,7 +8,13 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Wrap},
 };
-use std::collections::HashMap;
+use robotrun_core::execution::results::{Status, TestResult};
+use std::time::{Duration, Instant};
+
+/// Time spent by the active run, else the last run's duration.
+fn elapsed(app: &App) -> Duration {
+    app.session.elapsed(Instant::now())
+}
 
 pub fn render(frame: &mut Frame<'_>, app: &App, area: Rect) {
     if area.is_empty() {
@@ -27,19 +30,20 @@ pub fn render(frame: &mut Frame<'_>, app: &App, area: Rect) {
     if inner.is_empty() {
         return;
     }
-    if app.logs.is_empty() {
-        let lines = if let Some(error) = &app.result_error {
+    let run = app.session.run();
+    if run.logs.is_empty() {
+        let lines = if let Some(error) = &run.result_error {
             error
                 .lines()
                 .map(|line| Line::styled(line, theme::fg(theme::RED)))
                 .collect()
-        } else if app.active {
+        } else if run.active() {
             vec![
                 Line::raw(""),
                 Line::styled(
                     format!(
                         "{} Waiting for Robot Framework output…",
-                        theme::spinner(app.elapsed_now())
+                        theme::spinner(elapsed(app))
                     ),
                     theme::subtle(),
                 ),
@@ -63,14 +67,14 @@ pub fn render(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
     // Only prepare enough source lines to fill the viewport. Wrapping makes
     // Robot's right-aligned status markers visible in a narrow side pane.
-    let end = app
+    let end = run
         .logs
         .len()
         .saturating_sub(if app.follow_output { 0 } else { app.log_scroll });
     // Walking upward, a statistics line opens a suite's footer and its verdict
     // closes it. Seed the state from lines below the viewport, so a suite
     // verdict on the last visible row is still recognized.
-    let mut in_footer = app
+    let mut in_footer = run
         .logs
         .iter()
         .skip(end)
@@ -78,7 +82,7 @@ pub fn render(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .find(|line| is_suite_statistics(line) || is_rule(line) || has_status_marker(line))
         .is_some_and(is_suite_statistics);
     let mut lines = Vec::new();
-    for (stderr, source) in app.logs.iter().take(end).rev() {
+    for (stderr, source) in run.logs.iter().take(end).rev() {
         let trimmed = source.trim_end();
         let mut quiet = false;
         if is_suite_statistics(trimmed) {
@@ -258,13 +262,15 @@ fn wrapped_console_lines(stderr: bool, source: &str, width: u16) -> Vec<Line<'_>
 
 /// Whether this session has a run to describe, finished or not.
 pub fn has_run(app: &App) -> bool {
-    app.active || app.last_plan.is_some() || !app.results.is_empty() || app.result_error.is_some()
+    let run = app.session.run();
+    run.active() || run.last_plan.is_some() || !run.results.is_empty() || run.result_error.is_some()
 }
 
 /// The finished run's exit code, shown beside the console it came from.
 pub fn exit_label(app: &App) -> Option<String> {
-    (!app.active && app.last_plan.is_some()).then(|| {
-        let code = app
+    let run = app.session.run();
+    (!run.active() && run.last_plan.is_some()).then(|| {
+        let code = run
             .exit_code
             .map(|code| code.to_string())
             .unwrap_or_else(|| "—".into());
@@ -276,8 +282,9 @@ pub fn exit_label(app: &App) -> Option<String> {
 /// results are missing. A finished run says nothing here; the header has its
 /// counts, the Output title its exit code.
 fn summary_lines(app: &App, width: u16) -> Vec<Line<'static>> {
-    if app.active {
-        let (pass, fail, skip, planned) = app.progress();
+    let run = app.session.run();
+    if run.active() {
+        let (pass, fail, skip, planned) = app.session.progress();
         let done = pass + fail + skip;
         let facts = format!(" {done}/{}", planned.max(done));
         let width = width as usize;
@@ -293,7 +300,7 @@ fn summary_lines(app: &App, width: u16) -> Vec<Line<'static>> {
             bar,
             Line::styled("Final counts pending output.xml", theme::muted()),
         ]
-    } else if app.result_error.is_some() {
+    } else if run.result_error.is_some() {
         vec![Line::styled(
             "Results unavailable · see Results for details",
             theme::fg(theme::RED),
@@ -319,22 +326,23 @@ fn summary_height(app: &App, area: Rect) -> u16 {
 
 /// The run's headline state: label, glyph and color.
 pub fn execution_status(app: &App) -> (&'static str, &'static str, Color) {
-    let icons = theme::icons(app.config.icons);
-    if app.active {
+    let icons = theme::icons(app.session.config().icons);
+    let run = app.session.run();
+    if run.active() {
         (
             "RUNNING",
-            theme::spinner(app.elapsed_now()),
+            theme::spinner(elapsed(app)),
             theme::accent_color(),
         )
-    } else if app.cancelled {
+    } else if run.cancelled {
         ("CANCELLED", icons.skip, theme::YELLOW)
-    } else if app.result_error.is_some() {
+    } else if run.result_error.is_some() {
         ("EXECUTION ERROR", "!", theme::RED)
-    } else if app.last_plan.is_none() && app.results.is_empty() {
+    } else if run.last_plan.is_none() && run.results.is_empty() {
         ("IDLE", icons.idle, theme::MUTED)
-    } else if app.last_plan.is_some() && app.exit_code.is_none_or(|code| code > 250) {
+    } else if run.last_plan.is_some() && run.exit_code.is_none_or(|code| code > 250) {
         ("EXECUTION ERROR", "!", theme::RED)
-    } else if app.results.iter().any(|r| r.status == Status::Fail) {
+    } else if run.results.iter().any(|r| r.status == Status::Fail) {
         ("FAILED", icons.fail, theme::RED)
     } else {
         ("PASSED", icons.pass, theme::GREEN)
@@ -343,7 +351,7 @@ pub fn execution_status(app: &App) -> (&'static str, &'static str, Color) {
 
 /// A stacked bar: green, red and yellow segments for done tests, dim for the rest.
 fn progress_bar(app: &App, width: usize) -> Line<'static> {
-    let (pass, fail, skip, total) = app.progress();
+    let (pass, fail, skip, total) = app.session.progress();
     if width == 0 {
         return Line::default();
     }
@@ -365,8 +373,8 @@ fn progress_bar(app: &App, width: usize) -> Line<'static> {
     if used < width {
         let rest = width - used;
         // While running, the leading edge pulses toward the next test.
-        if app.active {
-            let pulse = (app.elapsed_now().as_millis() / 120) as usize % rest.max(1);
+        if app.session.run().active() {
+            let pulse = (elapsed(app).as_millis() / 120) as usize % rest.max(1);
             spans.push(Span::styled("─".repeat(pulse), theme::dim()));
             spans.push(Span::styled("─", theme::fg(theme::accent_color())));
             spans.push(Span::styled("─".repeat(rest - pulse - 1), theme::dim()));
@@ -397,8 +405,8 @@ fn summary(frame: &mut Frame<'_>, app: &App, area: Rect) {
 /// Each count in its own status color; zeros recede, so "9 passed" never
 /// reads as a failure just because another test failed.
 pub fn counts(app: &App, width: u16, compact: bool) -> Vec<Span<'static>> {
-    let icons = theme::icons(app.config.icons);
-    let (pass, fail, skip, _) = app.progress();
+    let icons = theme::icons(app.session.config().icons);
+    let (pass, fail, skip, _) = app.session.progress();
     let long = !compact && width >= 48;
     [
         (pass, icons.pass, "passed", theme::GREEN),
@@ -440,13 +448,14 @@ pub fn results(frame: &mut Frame<'_>, app: &App, area: Rect) {
     ])
     .split(area);
     summary(frame, app, rows[0]);
-    if app.results.is_empty() {
-        let lines: Vec<Line> = if let Some(error) = &app.result_error {
+    let run = app.session.run();
+    if run.results.is_empty() {
+        let lines: Vec<Line> = if let Some(error) = &run.result_error {
             error
                 .lines()
                 .map(|line| Line::styled(line, theme::fg(theme::RED)))
                 .collect()
-        } else if app.active {
+        } else if run.active() {
             vec![
                 Line::raw(""),
                 Line::styled("Execution in progress.", theme::subtle()),
@@ -469,7 +478,7 @@ pub fn results(frame: &mut Frame<'_>, app: &App, area: Rect) {
             rows[1],
         );
     } else {
-        let cursor = app.result_cursor.min(app.results.len() - 1);
+        let cursor = app.result_cursor.min(run.results.len() - 1);
         if rows[1].width >= 90 {
             let columns = Layout::horizontal([
                 Constraint::Percentage(45),
@@ -482,7 +491,7 @@ pub fn results(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 .map(|_| Line::styled(" │ ", theme::dim()))
                 .collect();
             frame.render_widget(Paragraph::new(divider), columns[1]);
-            result_details(frame, app, &app.results[cursor], columns[2]);
+            result_details(frame, app, &run.results[cursor], columns[2]);
         } else if rows[1].height >= 8 {
             let list_height = (rows[1].height / 3).clamp(4, 9);
             let body = Layout::vertical([
@@ -499,7 +508,7 @@ pub fn results(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 )),
                 body[1],
             );
-            result_details(frame, app, &app.results[cursor], body[2]);
+            result_details(frame, app, &run.results[cursor], body[2]);
         } else {
             result_list(frame, app, cursor, rows[1]);
         }
@@ -508,15 +517,12 @@ pub fn results(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn result_list(frame: &mut Frame<'_>, app: &App, cursor: usize, area: Rect) {
-    let icons = theme::icons(app.config.icons);
-    let ids: HashMap<usize, &str> = app
-        .result_by_id
-        .iter()
-        .map(|(id, &index)| (index, id.as_str()))
-        .collect();
+    let session = &app.session;
+    let icons = theme::icons(session.config().icons);
     let offset = cursor.saturating_sub(usize::from(area.height).saturating_sub(1));
     let width = area.width as usize;
-    let lines: Vec<_> = app
+    let lines: Vec<_> = session
+        .run()
         .results
         .iter()
         .enumerate()
@@ -544,7 +550,7 @@ fn result_list(frame: &mut Frame<'_>, app: &App, cursor: usize, area: Rect) {
                 ),
                 Span::styled(test.name.as_str(), theme::fg(color)),
             ]);
-            let flash = ids.get(&index).and_then(|id| app.flash(id));
+            let flash = session.result_test_id(index).and_then(|id| app.flash(id));
             theme::row(line, width, selected, theme::flash_band(flash))
         })
         .collect();
@@ -552,7 +558,8 @@ fn result_list(frame: &mut Frame<'_>, app: &App, cursor: usize, area: Rect) {
 }
 
 fn result_details(frame: &mut Frame<'_>, app: &App, result: &TestResult, area: Rect) {
-    let icons = theme::icons(app.config.icons);
+    let run = app.session.run();
+    let icons = theme::icons(app.session.config().icons);
     let color = theme::status_color(result.status);
     let mut lines = vec![
         Line::from(vec![
@@ -589,7 +596,7 @@ fn result_details(frame: &mut Frame<'_>, app: &App, result: &TestResult, area: R
     lines.push(Line::raw(""));
     lines.push(Line::styled(result.long_name.as_str(), theme::muted()));
     if let Some(source) = &result.source {
-        let source = app.relative(source);
+        let source = app.session.project().relative(source);
         let path = result
             .line
             .map(|line| format!("{}:{line}", source.display()))
@@ -599,13 +606,13 @@ fn result_details(frame: &mut Frame<'_>, app: &App, result: &TestResult, area: R
             theme::muted(),
         ));
     }
-    if !app.active {
+    if !run.active() {
         lines.push(Line::raw(""));
         let mut hints = vec![
             theme::keycap("t"),
             Span::styled(" rerun this test", theme::muted()),
         ];
-        let failed = app
+        let failed = run
             .results
             .iter()
             .filter(|r| r.status == Status::Fail)
@@ -632,17 +639,16 @@ fn artifacts(frame: &mut Frame<'_>, app: &App, area: Rect) {
     if area.is_empty() {
         return;
     }
-    let icons = theme::icons(app.config.icons);
-    let path = app
-        .last_plan
-        .as_ref()
+    let icons = theme::icons(app.session.config().icons);
+    let last_plan = app.session.run().last_plan.as_ref();
+    let path = last_plan
         .map(|plan| plan.output_dir.display().to_string())
         .unwrap_or_else(|| "No execution artifacts yet".into());
     let mut spans = vec![
         Span::styled(format!("{} Artifacts  ", icons.file), theme::muted()),
         Span::styled(path, theme::subtle()),
     ];
-    if area.width >= 90 && app.last_plan.is_some() {
+    if area.width >= 90 && last_plan.is_some() {
         spans.push(Span::styled(
             "  output.xml · log.html · report.html",
             theme::dim(),
@@ -661,11 +667,35 @@ fn artifacts(frame: &mut Frame<'_>, app: &App, area: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{config::Config, model::Project};
+    use crate::testing::{app_for, console, event, small, start};
     use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
+    use robotrun_core::{execution::results::RunResults, model::Project, protocol::CoreEvent};
+    use tempfile::TempDir;
 
     fn app() -> App {
-        App::new(Project::default(), Config::default(), true)
+        app_for(Project::default())
+    }
+    /// An active run of three planned tests.
+    fn running() -> (TempDir, App) {
+        let (directory, mut app) = small();
+        start(&mut app, "sub/");
+        (directory, app)
+    }
+    /// Final results (or a reconciliation error) installed without a run.
+    fn install(app: &mut App, results: Result<Vec<TestResult>, String>) {
+        let results = results.map(|tests| RunResults { tests });
+        let elapsed = Duration::ZERO;
+        let cancelled = false;
+        let code = Some(0);
+        event(
+            app,
+            CoreEvent::Finished {
+                code,
+                cancelled,
+                elapsed,
+                results,
+            },
+        );
     }
     fn buffer_text(buffer: &Buffer) -> String {
         (0..buffer.area.height)
@@ -734,12 +764,11 @@ mod tests {
             "3 tests, 1 passed, 1 failed, 1 skipped",
             "==========================================",
         ];
-        let mut app = app();
-        app.active = true;
+        let (_directory, mut app) = running();
         for line in lines {
             assert_eq!(console_line(false, line).to_string(), line);
             assert_eq!(console_line(true, line).to_string(), line);
-            app.logs.push_back((false, line.into()));
+            console(&mut app, false, &[line]);
         }
         let mut terminal = Terminal::new(TestBackend::new(72, 20)).unwrap();
         terminal
@@ -772,7 +801,7 @@ mod tests {
             "Suite :: doc | FAIL |",
             "1 test, 0 passed, 1 failed",
         ] {
-            app.logs.push_back((false, line.into()));
+            console(&mut app, false, &[line]);
         }
         // Scrolled so the statistics line sits just below the viewport.
         app.follow_output = false;
@@ -838,14 +867,18 @@ mod tests {
 
     #[test]
     fn narrow_console_wraps_right_aligned_markers_and_keeps_counts_pending() {
-        let mut app = app();
-        app.active = true;
-        app.results
-            .push(result("Previous result", Status::Pass, ""));
-        app.logs.push_back((
+        // The core clears earlier results when a run starts (ADR 0001 §3).
+        let (_directory, mut app) = small();
+        install(
+            &mut app,
+            Ok(vec![result("Previous result", Status::Pass, "")]),
+        );
+        start(&mut app, "sub/");
+        console(
+            &mut app,
             false,
-            "A test name wider than the pane .................................. | PASS |".into(),
-        ));
+            &["A test name wider than the pane .................................. | PASS |"],
+        );
         let mut terminal = Terminal::new(TestBackend::new(44, 18)).unwrap();
         terminal
             .draw(|frame| render(frame, &app, frame.area()))
@@ -862,11 +895,14 @@ mod tests {
     fn narrow_results_stack_complete_status_labels_above_failure_details() {
         let mut app = app();
         app.inspector_focus = true;
-        app.results = vec![
-            result("Alpha", Status::Pass, ""),
-            result("Beta", Status::Fail, "Cannot connect to service."),
-            result("Gamma", Status::Skip, "Maintenance"),
-        ];
+        install(
+            &mut app,
+            Ok(vec![
+                result("Alpha", Status::Pass, ""),
+                result("Beta", Status::Fail, "Cannot connect to service."),
+                result("Gamma", Status::Skip, "Maintenance"),
+            ]),
+        );
         app.result_cursor = 1;
         let mut terminal = Terminal::new(TestBackend::new(68, 25)).unwrap();
         terminal
@@ -897,10 +933,13 @@ mod tests {
     #[test]
     fn narrow_results_allow_scrolling_the_complete_execution_error() {
         let mut app = app();
-        app.result_error = Some(format!(
-            "{}Final useful detail",
-            "Context line\n".repeat(24)
-        ));
+        install(
+            &mut app,
+            Err(format!(
+                "{}Final useful detail",
+                "Context line\n".repeat(24)
+            )),
+        );
         let mut terminal = Terminal::new(TestBackend::new(44, 16)).unwrap();
         terminal
             .draw(|frame| results(frame, &app, frame.area()))
@@ -920,11 +959,14 @@ mod tests {
     #[test]
     fn results_and_execution_adapt_to_short_and_narrow_panes() {
         let mut app = app();
-        app.results = vec![result(
-            "Selected test",
-            Status::Fail,
-            "A useful failure reason.",
-        )];
+        install(
+            &mut app,
+            Ok(vec![result(
+                "Selected test",
+                Status::Fail,
+                "A useful failure reason.",
+            )]),
+        );
         for (width, height) in [(120, 30), (72, 25), (48, 16), (28, 10), (10, 4), (1, 1)] {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal

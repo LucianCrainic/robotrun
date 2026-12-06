@@ -1,11 +1,7 @@
 //! The persistent workspace: the explorer card on the left and the tabbed
 //! detail card (Source · Output · Results) on the right.
 use super::theme::{self, Icons};
-use crate::{
-    app::{App, Node, NodeKind, Pane, plural},
-    execution::results::Status,
-    model::{normalize, split_code},
-};
+use crate::app::{App, Pane, plural};
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
@@ -13,7 +9,12 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Wrap},
 };
-use std::ops::Range;
+use robotrun_core::{
+    execution::results::Status,
+    model::{normalize, split_code},
+    tree::{Node, NodeKind},
+};
+use std::{ops::Range, time::Instant};
 
 pub fn render(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     if area.width < 78 {
@@ -62,12 +63,13 @@ fn tabs(app: &App) -> Line<'static> {
 
 fn detail(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let focused = app.inspector_focus;
+    let run = app.session.run();
     let context = match app.pane {
         Pane::Inspector => String::new(),
-        Pane::Execution if app.logs.is_empty() => String::new(),
+        Pane::Execution if run.logs.is_empty() => String::new(),
         Pane::Execution => format!(
             "{} lines · {}{} ",
-            app.logs.len(),
+            run.logs.len(),
             if app.follow_output {
                 "following"
             } else {
@@ -77,11 +79,11 @@ fn detail(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 .map(|exit| format!(" · {exit}"))
                 .unwrap_or_default()
         ),
-        Pane::Results if app.results.is_empty() => String::new(),
+        Pane::Results if run.results.is_empty() => String::new(),
         Pane::Results => format!(
             "{} of {} ",
-            app.result_cursor.min(app.results.len() - 1) + 1,
-            app.results.len()
+            app.result_cursor.min(run.results.len() - 1) + 1,
+            run.results.len()
         ),
     };
     let mut block = card(focused).title(tabs(app));
@@ -113,12 +115,12 @@ fn detail(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
 /// Status of every test for this frame: one lookup per test, not per row.
 fn statuses(app: &App) -> Vec<Option<Status>> {
-    if app.results.is_empty() && app.live.is_empty() {
-        return vec![None; app.project.tests.len()];
+    let session = &app.session;
+    let tests = session.project().tests.len();
+    if session.run().results.is_empty() && session.run().live.is_empty() {
+        return vec![None; tests];
     }
-    (0..app.project.tests.len())
-        .map(|i| app.status_of(i))
-        .collect()
+    (0..tests).map(|i| session.status_of(i)).collect()
 }
 
 /// One explorer row: `left` never elides, `label` elides from its end, and
@@ -141,30 +143,34 @@ struct RowContext {
 
 fn tree(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let focused = !app.inspector_focus;
-    let icons = theme::icons(app.config.icons);
-    let total = app.project.tests.len();
+    let session = &app.session;
+    let icons = theme::icons(session.config().icons);
+    let total = session.project().tests.len();
+    let matching = session.matching().len();
+    let rows = session.tree().visible().len();
     let mut block = card(focused).title(Line::from(vec![
         Span::raw(" "),
         Span::styled("Explorer", theme::title(focused)),
         Span::raw(" "),
     ]));
     if area.width >= 30 {
-        let mut count = if app.matching.len() == total {
+        let mut count = if matching == total {
             vec![
                 Span::styled(total.to_string(), theme::subtle()),
                 Span::styled(format!(" test{} ", plural(total)), theme::muted()),
             ]
         } else {
             vec![
-                Span::styled(app.matching.len().to_string(), theme::bold(theme::YELLOW)),
+                Span::styled(matching.to_string(), theme::bold(theme::YELLOW)),
                 Span::styled(format!(" of {total} match "), theme::muted()),
             ]
         };
-        if !app.selected.is_empty() && area.width >= 44 {
+        let selected = session.selected().len();
+        if selected > 0 && area.width >= 44 {
             count.splice(
                 0..0,
                 [
-                    Span::styled(app.selected.len().to_string(), theme::accent()),
+                    Span::styled(selected.to_string(), theme::accent()),
                     Span::styled(" selected · ", theme::muted()),
                 ],
             );
@@ -173,8 +179,8 @@ fn tree(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     }
     let inner = block.inner(area);
     let height = inner.height as usize;
-    let overflow = app.visible.len() > height && height > 0;
-    let position = overflow.then(|| format!(" {}/{} ", app.cursor + 1, app.visible.len()));
+    let overflow = rows > height && height > 0;
+    let position = overflow.then(|| format!(" {}/{} ", app.cursor + 1, rows));
     if let Some(position) = &position {
         block = block.title_bottom(Line::styled(position.clone(), theme::muted()).right_aligned());
     }
@@ -194,10 +200,11 @@ fn tree(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     if app.cursor >= app.tree_offset.saturating_add(height) {
         app.tree_offset = app.cursor + 1 - height;
     }
-    app.tree_offset = app
-        .tree_offset
-        .min(app.visible.len().saturating_sub(height));
-    if app.visible.is_empty() {
+    app.tree_offset = app.tree_offset.min(rows.saturating_sub(height));
+    let app = &*app;
+    let session = &app.session;
+    let tree = session.tree();
+    if rows == 0 {
         frame.render_widget(
             Paragraph::new(vec![
                 Line::raw(""),
@@ -217,18 +224,18 @@ fn tree(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let context = RowContext {
         icons,
         statuses: statuses(app),
-        running: app.running_test(),
-        spinner: theme::spinner(app.elapsed_now()),
-        search: normalize(&app.filter.search),
+        running: session.running_test(),
+        spinner: theme::spinner(session.elapsed(Instant::now())),
+        search: normalize(&session.filter().search),
     };
     let width = inner.width as usize;
     let mut lines = Vec::with_capacity(height);
-    for row in app.tree_offset..(app.tree_offset + height).min(app.visible.len()) {
-        let node = &app.nodes[app.visible[row]];
+    for row in app.tree_offset..(app.tree_offset + height).min(rows) {
+        let node = &tree.nodes()[tree.visible()[row]];
         let cursor = row == app.cursor;
-        let mut built = tree_row(app, node, app.rails[row], &context);
+        let mut built = tree_row(app, node, tree.rails()[row], &context);
         let flash = (node.kind == NodeKind::Test)
-            .then(|| app.flash(&app.project.tests[node.tests[0]].id))
+            .then(|| app.flash(&session.project().tests[node.tests[0]].id))
             .flatten();
         // A bright edge marks the cursor even where background colors are unavailable.
         let edge = if cursor && focused {
@@ -248,14 +255,7 @@ fn tree(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     }
     frame.render_widget(Paragraph::new(lines), inner);
     if overflow {
-        scrollbar(
-            frame,
-            area,
-            app.tree_offset,
-            height,
-            app.visible.len(),
-            focused,
-        );
+        scrollbar(frame, area, app.tree_offset, height, rows, focused);
     }
 }
 
@@ -295,10 +295,11 @@ fn breadcrumb(app: &App, room: usize) -> Option<Line<'static>> {
     if node.depth == 0 || room < 12 {
         return None;
     }
+    let tree = app.session.tree();
     let mut trail = vec![];
     let mut depth = node.depth;
-    for &i in app.visible[..app.cursor].iter().rev() {
-        let ancestor = &app.nodes[i];
+    for &i in tree.visible()[..app.cursor].iter().rev() {
+        let ancestor = &tree.nodes()[i];
         if ancestor.depth < depth {
             trail.push(ancestor.label.trim_end_matches('/'));
             depth = ancestor.depth;
@@ -318,8 +319,9 @@ fn breadcrumb(app: &App, room: usize) -> Option<Line<'static>> {
 }
 
 fn tree_row<'a>(app: &'a App, node: &'a Node, rails: u128, context: &RowContext) -> Row<'a> {
+    let session = &app.session;
     let icons = context.icons;
-    let selected = app.selected_in(node);
+    let selected = session.selected_in(node);
     let (check, check_style) = if selected == node.tests.len() {
         (icons.checked, theme::accent())
     } else if selected > 0 {
@@ -355,7 +357,7 @@ fn tree_row<'a>(app: &'a App, node: &'a Node, rails: u128, context: &RowContext)
     let (code_style, title_style, mark) = match node.kind {
         NodeKind::Test => {
             let test = node.tests[0];
-            let id = &app.project.tests[test].id;
+            let id = &session.project().tests[test].id;
             let status = context.statuses[test];
             let running = context.running == Some(test);
             let (glyph, style) = if running {
@@ -365,7 +367,7 @@ fn tree_row<'a>(app: &'a App, node: &'a Node, rails: u128, context: &RowContext)
                     icons.status(status),
                     theme::bold(theme::status_color(status)),
                 )
-            } else if app.active && app.planned.contains(id) {
+            } else if session.run().active() && session.run().planned.contains(id) {
                 (icons.queued, theme::muted())
             } else {
                 (icons.idle, theme::dim())
@@ -385,7 +387,7 @@ fn tree_row<'a>(app: &'a App, node: &'a Node, rails: u128, context: &RowContext)
             (code, title, find_folded(label, &context.search))
         }
         kind => {
-            let open = app.expanded.contains(&node.key);
+            let open = session.tree().expanded().contains(&node.key);
             left.push(Span::styled(
                 if open {
                     icons.expanded
@@ -452,7 +454,7 @@ fn tree_row<'a>(app: &'a App, node: &'a Node, rails: u128, context: &RowContext)
     );
     // When `r` runs the selection, what it would leave out recedes, so the
     // chosen tests stand out as the run.
-    if app.selection_scoped() && selected == 0 {
+    if session.selection_scoped() && selected == 0 {
         for span in left.iter_mut().chain(&mut title).chain(&mut badge) {
             span.style = span.style.add_modifier(Modifier::DIM);
         }
@@ -624,7 +626,9 @@ fn rule(label: &str, width: u16) -> Line<'static> {
 }
 
 fn inspector(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let icons = theme::icons(app.config.icons);
+    let session = &app.session;
+    let run = session.run();
+    let icons = theme::icons(session.config().icons);
     let Some(test) = app.current_test() else {
         group_summary(frame, app, area);
         return;
@@ -641,7 +645,7 @@ fn inspector(frame: &mut Frame<'_>, app: &App, area: Rect) {
             Span::styled(
                 format!(
                     "{}:{}–{}",
-                    app.relative(&test.path).display(),
+                    session.project().relative(&test.path).display(),
                     test.start_line,
                     test.end_line
                 ),
@@ -650,14 +654,14 @@ fn inspector(frame: &mut Frame<'_>, app: &App, area: Rect) {
         ]),
         Line::raw(""),
     ];
-    let index = app
-        .project
+    let index = session
+        .project()
         .tests
         .iter()
         .position(|t| t.id == test.id)
         .unwrap_or_default();
-    if let Some(status) = app.status_of(index) {
-        let provisional = !app.result_by_id.contains_key(&test.id);
+    if let Some(status) = session.status_of(index) {
+        let provisional = !run.result_by_id.contains_key(&test.id);
         let mut spans = vec![
             theme::pill(
                 format!("{} {}", icons.status(status), theme::status_label(status)),
@@ -672,14 +676,14 @@ fn inspector(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 theme::muted(),
             ),
         ];
-        if !app.active {
+        if !run.active() {
             spans.push(Span::raw("   "));
             spans.push(theme::keycap("t"));
             spans.push(Span::styled(" rerun", theme::muted()));
         }
         lines.push(Line::from(spans));
-        if let Some(&result) = app.result_by_id.get(&test.id) {
-            for line in app.results[result].message.lines() {
+        if let Some(&result) = run.result_by_id.get(&test.id) {
+            for line in run.results[result].message.lines() {
                 lines.push(Line::styled(
                     format!("  {line}"),
                     theme::fg(theme::status_color(status)),
@@ -687,9 +691,12 @@ fn inspector(frame: &mut Frame<'_>, app: &App, area: Rect) {
             }
         }
         lines.push(Line::raw(""));
-    } else if app.running_test() == Some(index) {
+    } else if session.running_test() == Some(index) {
         lines.push(Line::from(vec![theme::pill(
-            format!("{} RUNNING", theme::spinner(app.elapsed_now())),
+            format!(
+                "{} RUNNING",
+                theme::spinner(session.elapsed(Instant::now()))
+            ),
             theme::accent_color(),
         )]));
         lines.push(Line::raw(""));
@@ -750,7 +757,9 @@ fn inspector(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
 /// Directory or suite under the cursor: what it holds and how it last ran.
 fn group_summary(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let icons = theme::icons(app.config.icons);
+    let session = &app.session;
+    let project = session.project();
+    let icons = theme::icons(session.config().icons);
     let mut lines = vec![Line::raw("")];
     if let Some(node) = app.current_node() {
         let (kind, icon, color) = match node.kind {
@@ -766,7 +775,7 @@ fn group_summary(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 format!(
                     "  {} {}",
                     icons.file,
-                    app.relative(&app.project.tests[test].path).display()
+                    project.relative(&project.tests[test].path).display()
                 ),
                 theme::muted(),
             ));
@@ -774,7 +783,7 @@ fn group_summary(frame: &mut Frame<'_>, app: &App, area: Rect) {
         lines.push(Line::from(about));
         lines.push(Line::raw(""));
         let total = node.tests.len();
-        let selected = app.selected_in(node);
+        let selected = session.selected_in(node);
         lines.push(Line::from(vec![
             Span::styled(format!("{total}"), theme::bold(theme::FG)),
             Span::styled(format!(" test{}   ", plural(total)), theme::muted()),
@@ -783,7 +792,7 @@ fn group_summary(frame: &mut Frame<'_>, app: &App, area: Rect) {
         ]));
         let (mut pass, mut fail, mut skip) = (0, 0, 0);
         for &test in &node.tests {
-            match app.status_of(test) {
+            match session.status_of(test) {
                 Some(Status::Pass) => pass += 1,
                 Some(Status::Fail) => fail += 1,
                 Some(Status::Skip) => skip += 1,
@@ -810,12 +819,12 @@ fn group_summary(frame: &mut Frame<'_>, app: &App, area: Rect) {
             for &test in node
                 .tests
                 .iter()
-                .filter(|&&t| app.status_of(t) == Some(Status::Fail))
+                .filter(|&&t| session.status_of(t) == Some(Status::Fail))
                 .take(8)
             {
                 lines.push(Line::from(vec![
                     Span::styled(format!("  {} ", icons.fail), theme::fg(theme::RED)),
-                    Span::styled(app.project.tests[test].name.as_str(), theme::text()),
+                    Span::styled(project.tests[test].name.as_str(), theme::text()),
                 ]));
             }
         }
@@ -842,10 +851,10 @@ fn group_summary(frame: &mut Frame<'_>, app: &App, area: Rect) {
             theme::muted(),
         ));
     }
-    if !app.project.warnings.is_empty() {
+    if !project.warnings.is_empty() {
         lines.push(Line::raw(""));
         lines.push(Line::styled("⚠ Discovery notes", theme::fg(theme::YELLOW)));
-        for warning in &app.project.warnings {
+        for warning in &project.warnings {
             lines.push(Line::styled(format!("  • {warning}"), theme::muted()));
         }
     }
@@ -954,8 +963,9 @@ fn highlight(source: &str) -> Vec<Span<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{config::Config, model::Project};
+    use crate::testing::{app_for, demo, id_of, select, set_field, set_scope, statuses};
     use ratatui::{Terminal, backend::TestBackend};
+    use robotrun_core::{execution::Scope, model::Project, protocol::FilterField};
 
     #[test]
     fn search_matches_map_back_to_the_original_label() {
@@ -971,14 +981,6 @@ mod tests {
         assert_eq!(find("Valid", ""), None);
     }
 
-    fn demo() -> App {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo");
-        App::new(
-            crate::discovery::discover(&root, true).unwrap(),
-            Config::default(),
-            true,
-        )
-    }
     fn draw(app: &mut App, width: u16, height: u16) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
@@ -1010,21 +1012,14 @@ mod tests {
     #[test]
     fn every_result_colors_its_test_name() {
         let mut app = demo();
-        for (name, status) in [
-            ("T01-TC01 Valid Login", Status::Pass),
-            ("T01-TC02 Invalid Password", Status::Fail),
-            ("T01-TC04 Session Expired", Status::Skip),
-        ] {
-            let id = app
-                .project
-                .tests
-                .iter()
-                .find(|t| t.name == name)
-                .unwrap()
-                .id
-                .clone();
-            app.live.insert(id, status);
-        }
+        statuses(
+            &mut app,
+            &[
+                ("T01-TC01 Valid Login", Status::Pass),
+                ("T01-TC02 Invalid Password", Status::Fail),
+                ("T01-TC04 Session Expired", Status::Skip),
+            ],
+        );
         app.cursor = 0;
         for (word, color) in [
             ("Valid Login", theme::GREEN),
@@ -1050,17 +1045,10 @@ mod tests {
             "T02-TC02 Email Addresses Are Checked",
         ];
         for name in pair {
-            let id = app
-                .project
-                .tests
-                .iter()
-                .find(|t| t.name == name)
-                .unwrap()
-                .id
-                .clone();
-            app.selected.insert(id);
+            let id = id_of(&app, name);
+            select(&mut app, &id);
         }
-        app.scope = crate::execution::planner::Scope::SelectedMatching;
+        set_scope(&mut app, Scope::SelectedMatching);
         assert!(
             !cell_of(&mut app, "Email Addresses")
                 .1
@@ -1082,7 +1070,7 @@ mod tests {
                 .contains(Modifier::DIM)
         );
         // Running the whole project ignores the selection, so nothing recedes.
-        app.scope = crate::execution::planner::Scope::Project;
+        set_scope(&mut app, Scope::Project);
         assert!(
             !cell_of(&mut app, "Session Expired")
                 .1
@@ -1119,8 +1107,7 @@ mod tests {
     #[test]
     fn search_matches_are_emphasised_in_the_tree() {
         let mut app = demo();
-        app.filter.search = "password".into();
-        app.refresh_filter();
+        set_field(&mut app, FilterField::Search, "password");
         let mut terminal = Terminal::new(TestBackend::new(60, 8)).unwrap();
         terminal
             .draw(|frame| tree(frame, &mut app, frame.area()))
@@ -1138,7 +1125,7 @@ mod tests {
 
     #[test]
     fn deep_and_tiny_trees_never_panic() {
-        let mut app = App::new(Project::default(), Config::default(), true);
+        let mut app = app_for(Project::default());
         for (width, height) in [(1, 1), (8, 3), (30, 4)] {
             draw(&mut app, width, height);
         }
