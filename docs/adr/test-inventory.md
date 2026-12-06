@@ -192,3 +192,96 @@ its unchanged name; only the target moved. No test was removed or skipped.
 ### Skipped
 
 None.
+
+## Gate 3 — 236 tests (153 at Gate 1/2 + 2 protocol + 81 Phase 3), 0 skipped
+
+All Gate 1/2 tests unchanged. The 32 `app.rs` tests still run against the old `App`
+(it is replaced in Phase 4); their product behaviour is now also pinned against `Session`
+in `crates/robotrun-core/tests/session.rs` under the same names (mapping: ADR 0001 §11).
+Engine race/shutdown and end-to-end tests: 20/20 consecutive passes.
+
+New tests:
+
+- `a_missing_engine_fails_to_start_with_an_actionable_message`
+- `characterize_ambiguous_console_names_mark_nothing`
+- `characterize_filter_view_builds_tag_expressions`
+- `characterize_filter_view_fields_reset_and_clear`
+- `characterize_finish_stores_the_outcome_and_chooses_one_of_four_notices`
+- `characterize_initial_filter_narrows_the_tree_and_invalid_keeps_matches`
+- `characterize_only_active_stdout_feeds_live_status`
+- `characterize_output_is_sanitized_truncated_and_bounded`
+- `characterize_progress_status_selection_scope_and_running_test`
+- `characterize_refresh_keeps_existing_selection_and_expansion_and_reassociates_results`
+- `characterize_refresh_key_is_blocked_while_refreshing_or_active`
+- `characterize_rerun_failed_and_run_this_guards`
+- `characterize_rerun_from_the_output_pane_uses_a_fresh_copy_of_the_last_plan`
+- `characterize_review_reports_filter_and_plan_errors_but_still_opens`
+- `characterize_review_scope_cycles_and_updates_the_preview`
+- `characterize_review_while_active_and_start_clears_review_state`
+- `characterize_run_this_targets_every_test_of_the_node_regardless_of_filters`
+- `characterize_start_state_resets_the_previous_run`
+- `characterize_stop_dialog_and_quit_keys`
+- `characterize_tree_navigation_expansion_and_selection`
+- `collapse_navigation_and_search_preserve_selection`
+- `command_begin_filter_edit_snapshots_only_once`
+- `command_close_review_keeps_the_selection_and_scope`
+- `command_confirm_run_starts_after_run_started_and_launching`
+- `command_cycle_scope_without_a_review_changes_only_the_scope`
+- `command_review_node_without_tests_has_nothing_to_run`
+- `command_set_filter_field_without_begin_edits_the_applied_filter`
+- `command_toggle_selection_reaches_hidden_nodes_and_ignores_unknown_keys`
+- `command_tree_commands_ignore_unknown_keys`
+- `console_progress_marks_live_status_and_running_test_then_flashes`
+- `discover_select_plan_run_and_associate_results_on_the_demo`
+- `elapsed_is_computed_from_the_instants_passed_in`
+- `engine::tests::a_dropped_engine_cancels_its_run_and_exits`
+- `engine::tests::a_launch_that_won_the_race_with_cancel_is_kept_and_cancelled`
+- `engine::tests::a_panicking_launch_is_reported_as_lost`
+- `engine::tests::a_poisoned_discovery_cache_fails_the_refresh`
+- `engine::tests::a_run_stream_that_closes_without_finished_is_lost`
+- `engine::tests::cancel_while_running_requests_cancellation_once`
+- `engine::tests::cancel_with_nothing_active_and_front_end_effects_do_nothing`
+- `engine::tests::cancelling_a_launch_that_never_resolves_aborts_it`
+- `engine::tests::run_events_are_forwarded_and_the_handle_is_dropped_after_finished`
+- `engine::tests::shutdown_completes_when_the_front_end_stopped_draining`
+- `engine::tests::shutdown_gives_up_on_a_launch_after_the_grace_period`
+- `engine::tests::shutdown_gives_up_on_a_run_that_never_finishes`
+- `engine::tests::start_failures_are_reported_with_their_full_context`
+- `event_cancel_failed_clears_quit_after_cancel`
+- `event_finished_reports_changed_statuses_then_ends_then_exits_after_quit`
+- `event_launched_moves_a_launching_run_to_running`
+- `event_refresh_failed_ends_the_refresh`
+- `event_refreshed_during_a_filter_edit_restores_against_the_new_project`
+- `event_refreshed_with_an_invalid_draft_rebuilds_with_the_last_valid_filter`
+- `event_start_cancelled_measures_elapsed_from_now_and_exits_after_quit`
+- `event_start_failed_closes_the_prompt_records_the_error_and_exits_after_quit`
+- `event_start_lost_and_run_lost_end_the_run_without_exiting`
+- `fake::a_run_reports_launched_then_its_output_then_finished`
+- `fake::cancelling_a_run_finishes_it_as_cancelled_and_kills_it`
+- `fake::cancelling_during_launch_kills_the_version_probe`
+- `fake::shutdown_reaps_a_running_engine`
+- `fake::shutdown_waits_for_a_pending_launch_then_reaps_its_run`
+- `filter_popup_previews_then_applies_or_restores_the_workspace`
+- `invalid_popup_draft_cannot_apply_and_shortcuts_remain_text`
+- `minus_collapses_everything_onto_the_cursor_family_and_plus_restores`
+- `output_is_bounded_and_cancel_requires_confirmation`
+- `protocol::tests::only_start_cancel_and_refresh_are_engine_effects`
+- `protocol::tests::operators_append_their_tokens`
+- `real_robot_run_finishes_with_its_results`
+- `recursive_selection_has_no_duplicates_and_clears`
+- `refresh_reports_the_rediscovered_project_or_the_failure`
+- `refresh_round_trips_through_the_engine`
+- `result_association_requires_a_unique_source_identity`
+- `results_rerun_the_highlighted_test_and_failures_keep_the_selection`
+- `run_this_targets_the_cursor_without_changing_the_selection`
+- `starting_an_execution_opens_output_in_the_same_workspace`
+- `tree::tests::expanding_a_test_key_is_kept_like_any_other_key`
+- `tree::tests::family_codes_share_a_column_and_rails_close_each_group`
+- `tree::tests::generation_changes_only_when_rows_are_rebuilt`
+- `tree::tests::new_expands_every_group_and_directories_collect_their_tests`
+- `tree::tests::parent_row_is_the_nearest_shallower_row_above`
+- `tree::tests::refocus_keeps_a_visible_key_else_clamps_the_previous_row`
+- `tree::tests::replace_project_keeps_expanded_and_new_groups_start_collapsed`
+- `tree::tests::root_row_is_the_depth_zero_row_at_or_above_the_clamped_row`
+- `tree::tests::row_and_row_of_address_visible_rows_only`
+- `tree::tests::rows_follow_the_matching_tests`

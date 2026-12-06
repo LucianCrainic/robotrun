@@ -477,6 +477,29 @@ dies without its reap sequence, and the engine — in its own process group — 
 Recorded for a separate change; this refactor must not make it worse (the engine's
 `Drop`/process-group guards stay as they are).
 
+## 11. Phase 3 record (Gate 3)
+
+`tree`, `session` (3a) and `engine` (3b) were built in parallel worktrees on the frozen
+`protocol` module and merged without conflicts. Additions within the frozen API:
+`TestTree::find(key)` (pub(crate), any node by key), derives `Debug` on `Session`/
+`RunState` and `Clone, Debug` on `TestTree`, a private result→test reverse index
+(`result_test_id` in O(1)), and `ShutdownReport` field docs. `tests/end_to_end.rs`
+wires `Session` + `Engine` like a front-end (refresh round trip; demo T01 run against
+real Robot with every result associated).
+
+Notes for Phase 4 (the TUI must compensate, so screens stay identical):
+- Tree expansion commands rebuild rows only when the expanded set changes
+  (`generation()` unchanged otherwise). Old `l`/Right/Enter always rebuilt and thereby
+  reset `inspector_scroll`; the TUI resets `inspector_scroll` itself on those keys.
+- `StatusChanged` effects from `Finished` come in result order (old: HashMap order);
+  flashes are a set, so nothing visible changes.
+- `Launched` may now also arrive in the cancel race (the engine reports the handle it
+  kept); the session ignores it unless launching.
+- `CancelFailed` is mapped but unreachable (`RunHandle::request_cancel` never fails).
+- Hardening, no visible change: a refresh during a filter edit re-indexes the snapshot's
+  matches against the new project; `root_row` on an empty tree is `None` (old `-` on an
+  empty tree panicked); a panicked refresh reports `RefreshFailed("discovery task failed: …")`.
+
 ## 10. Deviations from the brief
 
 - D2: Phase 1 and Phase 2 merged.
