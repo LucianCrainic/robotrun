@@ -244,6 +244,39 @@ fn startup_restore_reads_the_project_state_and_notices_an_ignored_project_file()
     );
 }
 
+#[test]
+fn without_a_known_home_the_project_state_is_neither_read_nor_saved() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let project = project(&root);
+    // `HOME` unset and no account home: relative paths would be below the
+    // current directory, where an untrusted checkout could plant a state file.
+    let unknown = Dirs {
+        home: PathBuf::new(),
+        config_home: PathBuf::new(),
+        state_home: PathBuf::new(),
+    };
+    let restore = startup::restore(&project, &Config::default(), &unknown);
+    assert_eq!(restore.state_path, None, "nothing is saved");
+    assert_eq!(restore.state, ProjectState::default());
+    let warning = restore.state_warning.unwrap();
+    assert!(
+        warning.contains("no home directory is known")
+            && warning.contains("the configuration file is not read"),
+        "{warning}"
+    );
+    // An absolute `XDG_CONFIG_HOME` still finds the configuration file.
+    let partial = Dirs {
+        config_home: temp.path().join("config"),
+        ..unknown
+    };
+    let warning = startup::restore(&project, &Config::default(), &partial)
+        .state_warning
+        .unwrap();
+    assert!(!warning.contains("configuration file"), "{warning}");
+}
+
 // ---- Session ----
 
 fn session() -> Session {

@@ -99,6 +99,7 @@ const VARS: [&str; 4] = ["VIRTUAL_ENV", "CONDA_PREFIX", "WORKON_HOME", "PYENV_RO
 impl DiscoveryInput {
     /// Read the process environment. Without `auto_detect` only `search_paths`
     /// are searched; non-empty `search_paths` imply the `configured` source.
+    /// Search paths expand `~`; relative ones are inside `project`.
     pub fn from_env(project: &Path, config: &EnvironmentsConfig, dirs: &Dirs) -> Self {
         let vars = VARS
             .iter()
@@ -110,7 +111,14 @@ impl DiscoveryInput {
         let search_paths: Vec<_> = config
             .search_paths
             .iter()
-            .map(|path| expand_tilde(path, &dirs.home))
+            .map(|path| {
+                let path = expand_tilde(path, &dirs.home);
+                if path.is_absolute() {
+                    path
+                } else {
+                    project.join(path)
+                }
+            })
             .collect();
         let mut include = if config.auto_detect {
             config.include.clone()
@@ -208,7 +216,13 @@ const CONDA_BASES: [&str; 6] = [
 /// The `(name, root)` pairs a source offers; the caller drops roots without
 /// an interpreter.
 fn candidates(source: EnvSource, input: &DiscoveryInput) -> Vec<(String, PathBuf)> {
-    let home = &input.home;
+    // Without a known home, home-relative places would be below the current
+    // directory: they are not searched (a variable such as `WORKON_HOME` is).
+    let home = |path: &str| {
+        (input.home.is_absolute())
+            .then(|| input.home.join(path))
+            .into_iter()
+    };
     let var = |name: &str| {
         input
             .vars
@@ -224,33 +238,38 @@ fn candidates(source: EnvSource, input: &DiscoveryInput) -> Vec<(String, PathBuf
             .map(|root| (dir_name(&root), root))
             .collect(),
         EnvSource::Virtualenvwrapper => {
-            let workon = var("WORKON_HOME").unwrap_or_else(|| home.join(".virtualenvs"));
-            [workon, home.join(".venvs"), home.join("venvs")]
-                .iter()
-                .flat_map(|dir| children(dir))
-                .collect()
+            let workon = var("WORKON_HOME").map_or_else(|| home(".virtualenvs").next(), Some);
+            (workon
+                .into_iter()
+                .chain(home(".venvs"))
+                .chain(home("venvs")))
+            .flat_map(|dir| children(&dir))
+            .collect()
         }
         EnvSource::Pyenv => {
-            let versions = var("PYENV_ROOT")
-                .unwrap_or_else(|| home.join(".pyenv"))
-                .join("versions");
-            let mut found = children(&versions);
-            for version in subdirectories(&versions) {
-                found.extend(children(&version.join("envs")));
+            let root = var("PYENV_ROOT").map_or_else(|| home(".pyenv").next(), Some);
+            let mut found = vec![];
+            if let Some(versions) = root.map(|root| root.join("versions")) {
+                found.extend(children(&versions));
+                for version in subdirectories(&versions) {
+                    found.extend(children(&version.join("envs")));
+                }
             }
             found
         }
         EnvSource::Poetry => {
-            let mut dirs = vec![home.join(".cache/pypoetry/virtualenvs")];
+            let mut dirs: Vec<_> = home(".cache/pypoetry/virtualenvs").collect();
             if cfg!(target_os = "macos") {
-                dirs.push(home.join("Library/Caches/pypoetry/virtualenvs"));
+                dirs.extend(home("Library/Caches/pypoetry/virtualenvs"));
             }
             dirs.iter().flat_map(|dir| children(dir)).collect()
         }
-        EnvSource::Pipenv => children(&home.join(".local/share/virtualenvs")),
+        EnvSource::Pipenv => home(".local/share/virtualenvs")
+            .flat_map(|dir| children(&dir))
+            .collect(),
         EnvSource::Conda => {
             let mut found = vec![];
-            for base in CONDA_BASES.map(|base| home.join(base)) {
+            for base in CONDA_BASES.into_iter().flat_map(home) {
                 if base.join("conda-meta").is_dir() {
                     found.push((dir_name(&base), base.clone()));
                 }
@@ -263,9 +282,9 @@ fn candidates(source: EnvSource, input: &DiscoveryInput) -> Vec<(String, PathBuf
             found
         }
         EnvSource::Hatch => {
-            let mut roots = vec![home.join(".local/share/hatch/env/virtual")];
+            let mut roots: Vec<_> = home(".local/share/hatch/env/virtual").collect();
             if cfg!(target_os = "macos") {
-                roots.push(home.join("Library/Application Support/hatch/env/virtual"));
+                roots.extend(home("Library/Application Support/hatch/env/virtual"));
             }
             let mut found = vec![];
             for root in &roots {
@@ -388,8 +407,13 @@ pub fn interpreter(root: &Path) -> PathBuf {
 
 /// Prints the Python version, then the Robot Framework version; when
 /// `import robot` fails only the first line is printed (one process).
-const PROBE_SCRIPT: &str =
-    "import sys; print(sys.version.split()[0], flush=True); import robot; print(robot.__version__)";
+///
+/// `python -c` puts the current directory first on `sys.path`; the script
+/// drops that entry before importing, so a `robot.py` in the directory the
+/// probe runs in is never imported (unless `-P`/`PYTHONSAFEPATH` already left
+/// it out, Python 3.11+). `-I` would do it too but also drops the user
+/// site-packages, where Robot Framework may be installed.
+const PROBE_SCRIPT: &str = "import sys; getattr(sys.flags, 'safe_path', 0) or sys.path.pop(0); print(sys.version.split()[0], flush=True); import robot; print(robot.__version__)";
 /// Probe output beyond this many bytes per pipe is rejected.
 const PROBE_MAX_BYTES: usize = 32 * 1024;
 
@@ -399,9 +423,22 @@ const PROBE_MAX_BYTES: usize = 32 * 1024;
 /// output; the probe's process group is killed when it exits and when
 /// `timeout` passes.
 pub async fn probe(interpreter: &Path, timeout: Duration) -> Probe {
+    // The probe runs in a neutral directory: the interpreter's own, else the
+    // temporary directory; a relative interpreter path is resolved first.
+    let interpreter = if interpreter.components().count() > 1 && interpreter.is_relative() {
+        std::env::current_dir()
+            .map_or_else(|_| interpreter.to_path_buf(), |cwd| cwd.join(interpreter))
+    } else {
+        interpreter.to_path_buf()
+    };
+    let interpreter = interpreter.as_path();
+    let neutral = (interpreter.parent())
+        .filter(|parent| parent.is_absolute() && parent.is_dir())
+        .map_or_else(std::env::temp_dir, Path::to_path_buf);
     let mut command = tokio::process::Command::new(interpreter);
     command
         .args(["-c", PROBE_SCRIPT])
+        .current_dir(neutral)
         .env_remove("ROBOT_OPTIONS")
         .env_remove("REBOT_OPTIONS")
         .stdin(Stdio::null())
@@ -581,6 +618,60 @@ mod tests {
         };
         let input = DiscoveryInput::from_env(Path::new("/project"), &manual, &dirs);
         assert!(input.include.is_empty());
+    }
+
+    #[test]
+    fn relative_search_paths_are_inside_the_project() {
+        let dirs = Dirs {
+            home: PathBuf::from("/home/me"),
+            config_home: PathBuf::from("/home/me/.config"),
+            state_home: PathBuf::from("/home/me/.local/state"),
+        };
+        let absolute = if cfg!(windows) {
+            "C:\\envs"
+        } else {
+            "/opt/envs"
+        };
+        let config = EnvironmentsConfig {
+            search_paths: vec!["envs".into(), "./more/../venvs".into(), absolute.into()],
+            ..EnvironmentsConfig::default()
+        };
+        let project = Path::new("/project");
+        let input = DiscoveryInput::from_env(project, &config, &dirs);
+        assert_eq!(
+            input.search_paths,
+            [
+                project.join("envs"),
+                project.join("./more/../venvs"),
+                PathBuf::from(absolute)
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn home_sources_are_not_searched_without_a_known_home() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let python = home.join(".virtualenvs/one/bin/python");
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, "").unwrap();
+        // The same directory as a path relative to the current directory,
+        // which is where a relative home would be looked up.
+        let current = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let up = "../".repeat(current.components().count() - 1);
+        let relative = PathBuf::from(up).join(home.strip_prefix("/").unwrap());
+        assert!(relative.is_relative() && relative.join(".virtualenvs").is_dir());
+        let input = |home: PathBuf| DiscoveryInput {
+            project: home.join("project"),
+            home,
+            vars: Default::default(),
+            search_paths: vec![],
+            include: vec![EnvSource::Virtualenvwrapper],
+        };
+        assert_eq!(discover(&input(home.clone())).len(), 1);
+        assert!(discover(&input(relative)).is_empty());
+        assert!(discover(&input(PathBuf::new())).is_empty());
     }
 
     #[test]
