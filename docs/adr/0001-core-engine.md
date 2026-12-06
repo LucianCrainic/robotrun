@@ -124,6 +124,8 @@ rebuilds with the last valid compiled filter.
 // robotrun_core (lib.rs)
 pub mod model; pub mod discovery; pub mod filter; pub mod execution;   // moved unchanged
 pub mod config; pub mod tree; pub mod session; pub mod engine; pub mod startup;
+pub mod protocol;  // Command, CoreEvent, Effect, Notice, FilterField, Operator, RunOutcome;
+                   // re-exported from `session`. Owned by the architect so 3a/3b share it.
 
 // ---- config ----
 #[derive(Clone, Debug, Deserialize)] #[serde(default, deny_unknown_fields)]
