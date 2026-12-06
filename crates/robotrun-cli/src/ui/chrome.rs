@@ -577,7 +577,7 @@ pub fn footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         [
             Span::raw("  "),
             theme::keycap(&binding.hint()),
-            Span::styled(format!(" {}", binding.label), theme::muted()),
+            Span::styled(format!(" {}", binding.label_for(app)), theme::muted()),
         ]
     };
     let reserve = help.map_or(0, |binding| width(&chip(binding)));
