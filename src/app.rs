@@ -1666,4 +1666,998 @@ mod tests {
             Action::Cancel
         ));
     }
+
+    // Characterization tests: they pin the current behaviour before the
+    // state moves into a UI-independent core. Each name starts `characterize_`.
+
+    fn press(app: &mut App, code: KeyCode) -> Action {
+        app.key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+    fn ctrl(app: &mut App, c: char) -> Action {
+        app.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
+    }
+    fn write_files(root: &Path, files: &[(&str, &str)]) {
+        for (relative, text) in files {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+    }
+    /// A discovered on-disk project, so plans resolve a real working directory.
+    fn disk(files: &[(&str, &str)]) -> (tempfile::TempDir, App) {
+        let directory = tempfile::tempdir().unwrap();
+        write_files(directory.path(), files);
+        let project = crate::discovery::discover(directory.path(), true).unwrap();
+        (directory, App::new(project, Config::default(), true))
+    }
+    const THREE: &str = "*** Test Cases ***\nOne\n    No Operation\nTwo\n    No Operation\nThree\n    No Operation\n";
+    fn row(app: &App, label: &str) -> Option<usize> {
+        app.visible
+            .iter()
+            .position(|&i| app.nodes[i].label == label)
+    }
+    fn id_of(app: &App, name: &str) -> String {
+        let test = app.project.tests.iter().find(|t| t.name == name).unwrap();
+        test.id.clone()
+    }
+    fn names(app: &App, ids: &[String]) -> Vec<String> {
+        let mut names: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                let test = app.project.tests.iter().find(|t| &t.id == id).unwrap();
+                test.name.clone()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+    fn preview_names(app: &App) -> Vec<String> {
+        names(app, &app.preview.as_ref().expect("a preview").test_ids)
+    }
+    fn result(long_name: &str, status: Status) -> TestResult {
+        TestResult {
+            name: long_name.rsplit('.').next().unwrap().into(),
+            long_name: long_name.into(),
+            source: None,
+            line: None,
+            status,
+            message: String::new(),
+        }
+    }
+    fn results(tests: Vec<TestResult>) -> std::result::Result<RunResults, String> {
+        Ok(RunResults { tests })
+    }
+    fn console(app: &mut App, stderr: bool, lines: &[&str]) {
+        for line in lines {
+            app.append_output(stderr, (*line).into());
+        }
+    }
+    const SUITE_HEADER: [&str; 3] = [
+        "========================================",
+        "Project.Suite :: docs",
+        "========================================",
+    ];
+    fn manual_plan(ids: &[&str]) -> ExecutionPlan {
+        ExecutionPlan {
+            root: PathBuf::from("/project"),
+            program: "robot".into(),
+            args: vec!["--outputdir".into(), "/out/run-1".into()],
+            cwd: PathBuf::from("/project"),
+            output_dir: PathBuf::from("/out/run-1"),
+            test_ids: ids.iter().map(|id| (*id).into()).collect(),
+            scope: Scope::Project,
+            selected_suites: vec![],
+            filter_expression: String::new(),
+            expected_tests: vec![],
+            source_stamps: vec![],
+            selection_file: None,
+        }
+    }
+
+    #[test]
+    fn characterize_refresh_keeps_existing_selection_and_expansion_and_reassociates_results() {
+        let (directory, mut app) = disk(&[
+            (
+                "a/one.robot",
+                "*** Test Cases ***\nFirst\n    No Operation\nSecond\n    No Operation\n",
+            ),
+            (
+                "b/two.robot",
+                "*** Test Cases ***\nThird\n    No Operation\n",
+            ),
+        ]);
+        key(&mut app, KeyCode::Char('a'));
+        assert_eq!(app.selected.len(), 3);
+        app.cursor = row(&app, "b/").unwrap();
+        key(&mut app, KeyCode::Left);
+        assert!(row(&app, "Third").is_none(), "b/ is collapsed");
+        let expanded = app.expanded.clone();
+        let first = id_of(&app, "First");
+        let old_third = id_of(&app, "Third");
+        let prefix = |app: &App, name: &str| {
+            let test = app.project.tests.iter().find(|t| t.name == name).unwrap();
+            format!("{}.{}", test.suite_name, test.name)
+        };
+        app.results = vec![
+            result(&prefix(&app, "First"), Status::Fail),
+            result(&prefix(&app, "Second"), Status::Pass),
+            result(&prefix(&app, "Third"), Status::Pass),
+            // A test that only exists after the refresh.
+            result(
+                &prefix(&app, "First").replace(".A.One.First", ".C.Three.Fourth"),
+                Status::Skip,
+            ),
+        ];
+        app.associate_results();
+        assert_eq!(app.result_by_id.len(), 3);
+        app.refreshing = true;
+        // Remove Second, shift Third down a line (ids are line independent) and add c/.
+        write_files(
+            directory.path(),
+            &[
+                (
+                    "a/one.robot",
+                    "*** Test Cases ***\nFirst\n    No Operation\n",
+                ),
+                (
+                    "b/two.robot",
+                    "\n*** Test Cases ***\nThird\n    No Operation\n",
+                ),
+                (
+                    "c/three.robot",
+                    "*** Test Cases ***\nFourth\n    No Operation\n",
+                ),
+            ],
+        );
+        let project = crate::discovery::discover(directory.path(), true).unwrap();
+        app.replace_project(project);
+        let new_third = id_of(&app, "Third");
+        assert_eq!(old_third, new_third, "ids do not embed the start line");
+        assert_eq!(
+            app.selected,
+            HashSet::from([first.clone(), new_third.clone()]),
+            "only ids that still exist stay selected"
+        );
+        assert_eq!(app.expanded, expanded, "expansion is kept as-is");
+        let c = row(&app, "c/").expect("the new directory is visible");
+        assert!(!app.expanded.contains(&app.nodes[app.visible[c]].key));
+        assert!(
+            row(&app, "Fourth").is_none(),
+            "the new directory is collapsed"
+        );
+        assert!(row(&app, "Third").is_none(), "b/ stays collapsed");
+        assert!(row(&app, "First").is_some());
+        assert_eq!(app.results.len(), 4, "results are kept");
+        assert_eq!(
+            app.result_by_id,
+            HashMap::from([(first, 0), (new_third, 2), (id_of(&app, "Fourth"), 3)]),
+            "results re-associate against the new project"
+        );
+        assert!(!app.refreshing);
+        assert!(
+            app.notice.starts_with("Refreshed 3 tests in "),
+            "{}",
+            app.notice
+        );
+    }
+
+    #[test]
+    fn characterize_refresh_key_is_blocked_while_refreshing_or_active() {
+        let mut app = self::app();
+        assert!(matches!(
+            press(&mut app, KeyCode::Char('R')),
+            Action::Refresh
+        ));
+        assert!(app.refreshing);
+        assert_eq!(app.notice, "Refreshing project…");
+        app.notice = "unchanged".into();
+        assert!(matches!(press(&mut app, KeyCode::Char('R')), Action::None));
+        assert!(app.refreshing);
+        assert_eq!(app.notice, "unchanged");
+        app.refreshing = false;
+        app.active = true;
+        assert!(matches!(press(&mut app, KeyCode::Char('R')), Action::None));
+        assert!(!app.refreshing);
+        assert_eq!(app.notice, "unchanged");
+        // Inspector focus does not change the shortcut.
+        app.active = false;
+        app.show_pane(Pane::Results);
+        assert!(matches!(
+            press(&mut app, KeyCode::Char('R')),
+            Action::Refresh
+        ));
+    }
+
+    #[test]
+    fn characterize_finish_stores_the_outcome_and_chooses_one_of_four_notices() {
+        let fail = || result("Project.Suite.Test 0", Status::Fail);
+        let pass = || result("Project.Suite.Test 1", Status::Pass);
+        let cases: [(bool, std::result::Result<RunResults, String>, &str); 5] = [
+            (
+                true,
+                results(vec![pass()]),
+                "Execution cancelled. Partial artifacts may be incomplete.",
+            ),
+            (
+                true,
+                Err("broken".into()),
+                "Execution cancelled. Partial artifacts may be incomplete.",
+            ),
+            (
+                false,
+                Err("broken".into()),
+                "Execution ended; result reconciliation failed. See execution output.",
+            ),
+            (
+                false,
+                results(vec![pass(), fail()]),
+                "Run finished · 3 shows each failure · F reruns the failed tests",
+            ),
+            (
+                false,
+                results(vec![pass()]),
+                "Run finished · 3 lists results and artifacts",
+            ),
+        ];
+        for (cancelled, outcome, notice) in cases {
+            let mut app = self::app();
+            let error = outcome.as_ref().err().cloned();
+            app.active = true;
+            app.dialog = Some(Dialog::Cancel { quit: false });
+            app.results = vec![pass(), pass(), pass()];
+            app.result_error = Some("stale".into());
+            app.live.insert("id2".into(), Status::Pass);
+            app.result_cursor = 2;
+            app.result_scroll = 4;
+            app.finish(Some(3), cancelled, Duration::from_millis(1500), outcome);
+            assert_eq!(app.notice, notice);
+            assert!(!app.active);
+            assert!(app.dialog.is_none(), "an open stop dialog is closed");
+            assert!(app.live.is_empty());
+            assert_eq!(app.elapsed, Duration::from_millis(1500));
+            assert_eq!(app.exit_code, Some(3));
+            assert_eq!(app.cancelled, cancelled);
+            assert_eq!((app.result_cursor, app.result_scroll), (0, 0));
+            assert!(app.finished_at.is_some());
+            assert_eq!(app.result_error, error);
+            if error.is_some() {
+                assert!(app.results.is_empty(), "an error clears the results");
+                assert!(app.result_by_id.is_empty());
+            } else {
+                assert_ne!(app.results.len(), 3, "results are replaced");
+            }
+        }
+        // Only the stop dialog is closed; a review stays open.
+        let mut app = self::app();
+        app.active = true;
+        app.dialog = Some(Dialog::Confirm);
+        app.finish(None, false, Duration::ZERO, results(vec![]));
+        assert!(matches!(app.dialog, Some(Dialog::Confirm)));
+        assert_eq!(app.exit_code, None);
+        assert_eq!(app.notice, "Run finished · 3 lists results and artifacts");
+    }
+
+    #[test]
+    fn characterize_stop_dialog_and_quit_keys() {
+        let mut app = self::app();
+        // Not active: `c` does nothing, `q` and Ctrl+C quit at once.
+        app.notice = "unchanged".into();
+        assert!(matches!(press(&mut app, KeyCode::Char('c')), Action::None));
+        assert!(app.dialog.is_none());
+        assert_eq!(app.notice, "unchanged");
+        assert!(matches!(press(&mut app, KeyCode::Char('q')), Action::Quit));
+        assert!(matches!(ctrl(&mut app, 'c'), Action::Quit));
+        // Ctrl+C quits from the filter popup too, where `q` only closes it.
+        app.open_filters();
+        assert!(matches!(ctrl(&mut app, 'c'), Action::Quit));
+        assert!(matches!(press(&mut app, KeyCode::Char('q')), Action::None));
+        assert_eq!(app.view, View::Explorer);
+        // In help, `q` closes help instead of quitting.
+        key(&mut app, KeyCode::Char('?'));
+        assert!(matches!(press(&mut app, KeyCode::Char('q')), Action::None));
+        assert_eq!(app.view, View::Explorer);
+        // A text field swallows Ctrl+C.
+        key(&mut app, KeyCode::Char('/'));
+        assert!(matches!(ctrl(&mut app, 'c'), Action::None));
+        assert_eq!(app.input, Some(Field::Search));
+        key(&mut app, KeyCode::Esc);
+
+        app.active = true;
+        for dismiss in [KeyCode::Char('n'), KeyCode::Esc] {
+            assert!(matches!(press(&mut app, KeyCode::Char('c')), Action::None));
+            assert!(matches!(app.dialog, Some(Dialog::Cancel { quit: false })));
+            assert!(matches!(press(&mut app, dismiss), Action::None));
+            assert!(app.dialog.is_none());
+            assert!(app.active);
+        }
+        for confirm in [KeyCode::Char('y'), KeyCode::Enter] {
+            app.quit_after_cancel = true;
+            key(&mut app, KeyCode::Char('c'));
+            assert!(matches!(press(&mut app, confirm), Action::Cancel));
+            assert!(app.dialog.is_none());
+            assert!(!app.quit_after_cancel);
+            assert_eq!(app.notice, "Cancellation requested");
+            assert!(app.active, "the run stays active until it finishes");
+        }
+        // Other keys are ignored while the dialog is open.
+        key(&mut app, KeyCode::Char('c'));
+        assert!(matches!(press(&mut app, KeyCode::Char('q')), Action::None));
+        assert!(matches!(app.dialog, Some(Dialog::Cancel { quit: false })));
+        key(&mut app, KeyCode::Esc);
+        assert!(matches!(ctrl(&mut app, 'c'), Action::None));
+        assert!(matches!(app.dialog, Some(Dialog::Cancel { quit: true })));
+        assert!(matches!(
+            press(&mut app, KeyCode::Char('y')),
+            Action::Cancel
+        ));
+        assert!(app.quit_after_cancel);
+        assert_eq!(
+            app.notice,
+            "Cancelling execution; quit after the process has stopped"
+        );
+    }
+
+    #[test]
+    fn characterize_review_reports_filter_and_plan_errors_but_still_opens() {
+        let mut app = self::app();
+        app.filter.expression = "smoke AND".into();
+        app.refresh_filter();
+        key(&mut app, KeyCode::Char('r'));
+        assert!(matches!(app.dialog, Some(Dialog::Confirm)));
+        assert!(app.preview.is_none());
+        assert!(
+            app.notice
+                .starts_with("Fix the filter expression before execution:"),
+            "{}",
+            app.notice
+        );
+        // Enter without a preview does nothing.
+        assert!(matches!(press(&mut app, KeyCode::Enter), Action::None));
+        assert!(matches!(app.dialog, Some(Dialog::Confirm)));
+        key(&mut app, KeyCode::Esc);
+        assert!(app.dialog.is_none());
+
+        let mut app = self::app();
+        assert_eq!(app.scope, Scope::SelectedMatching);
+        key(&mut app, KeyCode::Char('r'));
+        assert!(matches!(app.dialog, Some(Dialog::Confirm)));
+        assert!(app.preview.is_none());
+        assert_eq!(
+            app.notice,
+            "Execution scope contains zero tests. No process was started"
+        );
+        // `q` closes the review rather than quitting.
+        assert!(matches!(press(&mut app, KeyCode::Char('q')), Action::None));
+        assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn characterize_review_scope_cycles_and_updates_the_preview() {
+        let (_directory, mut app) = disk(&[("suite.robot", THREE)]);
+        for name in ["One", "Two"] {
+            app.cursor = row(&app, name).unwrap();
+            key(&mut app, KeyCode::Char(' '));
+        }
+        app.filter.search = "t".into();
+        app.refresh_filter();
+        key(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.scope, Scope::SelectedMatching);
+        assert_eq!(preview_names(&app), ["Two"]);
+        assert_eq!(app.notice, "Review 1 test before starting");
+        let forward = [
+            (KeyCode::Right, Scope::Selected, &["One", "Two"][..]),
+            (KeyCode::Char('l'), Scope::Matching, &["Three", "Two"][..]),
+            (KeyCode::Tab, Scope::Project, &["One", "Three", "Two"][..]),
+            (KeyCode::Char('s'), Scope::SelectedMatching, &["Two"][..]),
+            (KeyCode::Left, Scope::Project, &["One", "Three", "Two"][..]),
+            (KeyCode::Char('h'), Scope::Matching, &["Three", "Two"][..]),
+        ];
+        for (code, scope, expected) in forward {
+            app.dialog_scroll = 5;
+            key(&mut app, code);
+            assert_eq!(app.scope, scope, "{code:?}");
+            assert_eq!(preview_names(&app), expected, "{code:?}");
+            assert_eq!(app.dialog_scroll, 0);
+        }
+        assert_eq!(app.notice, "Review 2 tests before starting");
+        // The scope chosen in the review stays after the review closes.
+        key(&mut app, KeyCode::Esc);
+        assert_eq!(app.scope, Scope::Matching);
+        assert!(app.preview.is_none());
+    }
+
+    #[test]
+    fn characterize_review_while_active_and_start_clears_review_state() {
+        let (_directory, mut app) = disk(&[("suite.robot", THREE)]);
+        app.active = true;
+        key(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.notice, "An execution is already active");
+        assert_eq!(app.pane, Pane::Execution);
+        assert!(app.inspector_focus);
+        assert!(app.dialog.is_none());
+        assert!(app.preview.is_none());
+        app.active = false;
+        key(&mut app, KeyCode::Tab);
+        app.cursor = row(&app, "Two").unwrap();
+        key(&mut app, KeyCode::Char('t'));
+        assert!(app.target.is_some());
+        let Action::Start(plan) = press(&mut app, KeyCode::Enter) else {
+            panic!("the review did not start")
+        };
+        assert_eq!(names(&app, &plan.test_ids), ["Two"]);
+        assert_eq!(plan.scope, Scope::Selected, "a target runs as a selection");
+        assert!(app.dialog.is_none());
+        assert!(app.target.is_none());
+        assert!(app.preview.is_none());
+        assert!(!app.active, "only start_state marks the run active");
+        assert!(app.selected.is_empty());
+    }
+
+    #[test]
+    fn characterize_rerun_from_the_output_pane_uses_a_fresh_copy_of_the_last_plan() {
+        let (_directory, mut app) = disk(&[("suite.robot", THREE)]);
+        app.show_pane(Pane::Execution);
+        app.notice = "unchanged".into();
+        key(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.notice, "No previous execution to rerun");
+        assert!(app.dialog.is_none());
+        key(&mut app, KeyCode::Tab);
+        key(&mut app, KeyCode::Char('a'));
+        key(&mut app, KeyCode::Char('r'));
+        let Action::Start(plan) = press(&mut app, KeyCode::Enter) else {
+            panic!("the review did not start")
+        };
+        let last = (*plan).clone();
+        app.start_state(*plan);
+        assert!(app.inspector_focus && app.pane == Pane::Execution);
+        key(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.notice, "An execution is already active");
+        assert!(app.dialog.is_none());
+        app.finish(Some(0), false, Duration::ZERO, results(vec![]));
+        app.scope = Scope::Project;
+        app.dialog_scroll = 3;
+        let notice = app.notice.clone();
+        key(&mut app, KeyCode::Char('r'));
+        assert!(matches!(app.dialog, Some(Dialog::Confirm)));
+        let preview = app.preview.as_ref().unwrap();
+        assert_ne!(preview.output_dir, last.output_dir);
+        assert_eq!(preview.output_dir.parent(), last.output_dir.parent());
+        assert_eq!(preview.test_ids, last.test_ids);
+        assert_eq!(app.scope, last.scope);
+        assert_eq!(app.scope, Scope::SelectedMatching);
+        assert_eq!(app.dialog_scroll, 0);
+        assert_eq!(app.notice, notice, "the rerun review keeps the notice");
+        assert!(app.target.is_none());
+        let Action::Start(next) = press(&mut app, KeyCode::Enter) else {
+            panic!("the rerun did not start")
+        };
+        assert_eq!(next.test_ids, last.test_ids);
+    }
+
+    #[test]
+    fn characterize_rerun_failed_and_run_this_guards() {
+        let mut app = self::app();
+        app.notice = "unchanged".into();
+        key(&mut app, KeyCode::Char('F'));
+        assert_eq!(app.notice, "No uniquely associated failed tests to rerun");
+        // One failure is associated, another is not: nothing reruns.
+        app.results = vec![
+            result("Project.Suite.Test 0", Status::Fail),
+            result("Project.Suite.Missing", Status::Fail),
+        ];
+        app.associate_results();
+        assert_eq!(app.result_by_id.len(), 1);
+        app.notice = "unchanged".into();
+        key(&mut app, KeyCode::Char('F'));
+        assert_eq!(app.notice, "No uniquely associated failed tests to rerun");
+        assert!(app.dialog.is_none() && app.target.is_none());
+        app.active = true;
+        key(&mut app, KeyCode::Char('F'));
+        assert_eq!(app.notice, "Wait for the active execution to finish");
+        assert!(app.dialog.is_none());
+        key(&mut app, KeyCode::Char('t'));
+        assert_eq!(app.notice, "Wait for the active execution to finish");
+        assert!(app.dialog.is_none());
+        app.active = false;
+        // Results pane: an unassociated or missing result cannot rerun.
+        app.show_pane(Pane::Results);
+        app.result_cursor = 1;
+        key(&mut app, KeyCode::Char('t'));
+        assert_eq!(
+            app.notice,
+            "Missing is not uniquely associated with a source test"
+        );
+        app.results.clear();
+        app.result_by_id.clear();
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.notice, "No result to rerun");
+        key(&mut app, KeyCode::Char('t'));
+        assert_eq!(app.notice, "No result to rerun");
+        assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn characterize_run_this_targets_every_test_of_the_node_regardless_of_filters() {
+        let (_directory, mut app) = disk(&[("suite.robot", THREE)]);
+        app.filter.search = "t".into();
+        app.refresh_filter();
+        assert_eq!(app.matching.len(), 2);
+        let suite = app.project.suites[0].name.clone();
+        app.cursor = row(&app, &suite).unwrap();
+        key(&mut app, KeyCode::Char('t'));
+        let target = app.target.as_ref().unwrap();
+        assert_eq!(target.label, suite);
+        assert_eq!(target.ids.len(), 3, "hidden tests of the node are included");
+        assert_eq!(preview_names(&app), ["One", "Three", "Two"]);
+        key(&mut app, KeyCode::Esc);
+        // A filter that hides every row leaves no node to run.
+        app.filter.search = "nothing matches".into();
+        app.refresh_filter();
+        assert!(app.visible.is_empty());
+        app.notice = "unchanged".into();
+        key(&mut app, KeyCode::Char('t'));
+        assert!(app.dialog.is_none() && app.target.is_none());
+        assert_eq!(app.notice, "unchanged");
+        // Directory labels drop their trailing slash.
+        let mut app = self::app();
+        app.cursor = 0;
+        key(&mut app, KeyCode::Char('t'));
+        assert_eq!(app.target.as_ref().unwrap().label, "sub");
+        assert_eq!(app.target.as_ref().unwrap().ids.len(), 3);
+    }
+
+    fn tagged() -> App {
+        let mut app = self::app();
+        for tag in ["a\"b\\c", "regression", "smoke", "two words"] {
+            app.project.tags.insert(tag.into(), vec![]);
+        }
+        app.open_filters();
+        app
+    }
+    #[test]
+    fn characterize_filter_view_builds_tag_expressions() {
+        let mut app = tagged();
+        let space = |app: &mut App| key(app, KeyCode::Char(' '));
+        space(&mut app);
+        assert_eq!(app.filter.expression, r#""a\"b\\c""#);
+        key(&mut app, KeyCode::Char('&'));
+        assert_eq!(app.filter.expression, r#""a\"b\\c" AND"#);
+        key(&mut app, KeyCode::Char('j'));
+        space(&mut app);
+        assert_eq!(app.filter.expression, r#""a\"b\\c" AND "regression""#);
+        key(&mut app, KeyCode::Char('|'));
+        key(&mut app, KeyCode::Char('!'));
+        key(&mut app, KeyCode::Char('j'));
+        space(&mut app);
+        let built = r#""a\"b\\c" AND "regression" OR NOT "smoke""#;
+        assert_eq!(app.filter.expression, built);
+        assert!(app.filter_error.is_none());
+        space(&mut app);
+        assert_eq!(app.filter.expression, format!(r#"{built} AND "smoke""#));
+        key(&mut app, KeyCode::Backspace);
+        assert_eq!(app.filter.expression, format!("{built} AND"));
+        key(&mut app, KeyCode::Backspace);
+        assert_eq!(app.filter.expression, built);
+        key(&mut app, KeyCode::Backspace);
+        key(&mut app, KeyCode::Backspace);
+        assert_eq!(app.filter.expression, r#""a\"b\\c" AND "regression" OR"#);
+        assert!(app.filter_error.is_some());
+        key(&mut app, KeyCode::Char('('));
+        space(&mut app);
+        key(&mut app, KeyCode::Char(')'));
+        assert_eq!(
+            app.filter.expression,
+            r#""a\"b\\c" AND "regression" OR ( "smoke" )"#
+        );
+        assert!(app.filter_error.is_none());
+
+        // Operators on an empty expression have no leading space.
+        app.filter.expression.clear();
+        key(&mut app, KeyCode::Char('('));
+        assert_eq!(app.filter.expression, "(");
+        space(&mut app);
+        assert_eq!(app.filter.expression, r#"( "smoke""#);
+        // Backspace removes the last space-separated word, even inside quotes.
+        key(&mut app, KeyCode::Char('j'));
+        space(&mut app);
+        assert_eq!(app.filter.expression, r#"( "smoke" AND "two words""#);
+        key(&mut app, KeyCode::Backspace);
+        assert_eq!(app.filter.expression, r#"( "smoke" AND "two"#);
+        assert!(app.filter_error.is_some());
+        key(&mut app, KeyCode::Backspace);
+        key(&mut app, KeyCode::Backspace);
+        key(&mut app, KeyCode::Backspace);
+        assert_eq!(app.filter.expression, "(");
+        key(&mut app, KeyCode::Backspace);
+        assert_eq!(app.filter.expression, "");
+        key(&mut app, KeyCode::Backspace);
+        assert_eq!(app.filter.expression, "");
+
+        // The operator check is a case-sensitive suffix test on the raw text.
+        app.tag_cursor = 2;
+        app.filter.expression = "BRAND".into();
+        space(&mut app);
+        assert_eq!(app.filter.expression, r#"BRAND "smoke""#);
+        assert!(app.filter_error.is_some());
+        app.filter.expression = "smoke and".into();
+        space(&mut app);
+        assert_eq!(app.filter.expression, r#"smoke and AND "smoke""#);
+        assert!(app.filter_error.is_some());
+        // A cursor past the last tag adds nothing.
+        app.tag_cursor = 99;
+        app.filter.expression = "smoke".into();
+        space(&mut app);
+        assert_eq!(app.filter.expression, "smoke");
+    }
+
+    #[test]
+    fn characterize_filter_view_fields_reset_and_clear() {
+        let mut app = tagged();
+        for (code, field) in [
+            (KeyCode::Tab, Some(Field::Search)),
+            (KeyCode::Tab, Some(Field::Suite)),
+            (KeyCode::Tab, Some(Field::Directory)),
+            (KeyCode::Tab, Some(Field::Expression)),
+            (KeyCode::Tab, None),
+            (KeyCode::BackTab, Some(Field::Search)),
+        ] {
+            key(&mut app, code);
+            assert_eq!(app.input, field, "{code:?}");
+        }
+        // BackTab inside a field is ignored.
+        key(&mut app, KeyCode::BackTab);
+        assert_eq!(app.input, Some(Field::Search));
+        key(&mut app, KeyCode::Esc);
+        for (open, field, text) in [
+            ('/', Field::Search, "te"),
+            ('s', Field::Suite, "su"),
+            ('d', Field::Directory, "sub"),
+            ('e', Field::Expression, "x"),
+        ] {
+            key(&mut app, KeyCode::Char(open));
+            assert_eq!(app.input, Some(field));
+            for c in text.chars() {
+                key(&mut app, KeyCode::Char(c));
+            }
+            key(&mut app, KeyCode::Enter);
+            assert_eq!(app.input, None);
+            assert_eq!(app.view, View::Filters);
+        }
+        assert_eq!(
+            (
+                app.filter.search.as_str(),
+                app.filter.suite.as_str(),
+                app.filter.directory.as_str(),
+                app.filter.expression.as_str()
+            ),
+            ("te", "su", "sub", "x")
+        );
+        // Ctrl+U clears only the focused field.
+        key(&mut app, KeyCode::Char('s'));
+        assert!(matches!(ctrl(&mut app, 'u'), Action::None));
+        assert_eq!(app.filter.suite, "");
+        assert_eq!(app.filter.search, "te");
+        assert_eq!(app.filter.expression, "x");
+        // Backspace inside a field removes one character.
+        key(&mut app, KeyCode::Esc);
+        key(&mut app, KeyCode::Char('d'));
+        key(&mut app, KeyCode::Backspace);
+        assert_eq!(app.filter.directory, "su");
+        key(&mut app, KeyCode::Esc);
+        // `u` outside a field resets all four fields.
+        key(&mut app, KeyCode::Char('u'));
+        assert_eq!(
+            (
+                app.filter.search.as_str(),
+                app.filter.suite.as_str(),
+                app.filter.directory.as_str(),
+                app.filter.expression.as_str()
+            ),
+            ("", "", "", "")
+        );
+        assert!(app.filter_error.is_none());
+        assert_eq!(app.matching.len(), 3);
+        assert_eq!(app.view, View::Filters);
+    }
+
+    #[test]
+    fn characterize_output_is_sanitized_truncated_and_bounded() {
+        let mut app = self::app();
+        app.append_output(false, "a\u{1b}[31mb\tc\r\u{7}\u{85}d".into());
+        assert_eq!(app.logs.back().unwrap(), &(false, "a[31mb\tcd".to_owned()));
+        app.append_output(true, "é".repeat(5000));
+        let (stderr, line) = app.logs.back().unwrap();
+        assert!(*stderr);
+        assert_eq!(line.chars().count(), 4096);
+        app.logs.clear();
+        for i in 0..5003 {
+            app.append_output(false, format!("line {i}"));
+        }
+        assert_eq!(app.logs.len(), 5000);
+        assert_eq!(app.logs.front().unwrap().1, "line 3");
+        assert_eq!(app.logs.back().unwrap().1, "line 5002");
+    }
+
+    #[test]
+    fn characterize_only_active_stdout_feeds_live_status() {
+        let status_line = "Test 0 :: something                 | PASS |";
+        let mut app = self::app();
+        app.planned = app.project.tests.iter().map(|t| t.id.clone()).collect();
+        app.active = true;
+        console(&mut app, true, &SUITE_HEADER);
+        console(&mut app, true, &[status_line]);
+        assert!(app.live.is_empty(), "stderr never reports progress");
+        assert_eq!(app.running_test(), None, "stderr opens no suite");
+        assert_eq!(app.logs.len(), 4);
+        assert!(app.logs.iter().all(|(stderr, _)| *stderr));
+
+        let mut app = self::app();
+        app.planned = app.project.tests.iter().map(|t| t.id.clone()).collect();
+        console(&mut app, false, &SUITE_HEADER);
+        console(&mut app, false, &[status_line]);
+        assert!(app.live.is_empty(), "inactive output reports no progress");
+        assert!(app.flashes.is_empty());
+        // The tracker saw nothing while inactive, so a later status line has no suite.
+        app.active = true;
+        console(&mut app, false, &[status_line]);
+        assert!(app.live.is_empty());
+        console(&mut app, false, &SUITE_HEADER);
+        console(&mut app, false, &[status_line]);
+        assert_eq!(app.live.get("id0"), Some(&Status::Pass));
+        // Unplanned tests are never marked.
+        app.planned.remove("id1");
+        console(
+            &mut app,
+            false,
+            &["Test 1                              | FAIL |"],
+        );
+        assert!(!app.live.contains_key("id1"));
+    }
+
+    #[test]
+    fn characterize_progress_status_selection_scope_and_running_test() {
+        let mut app = self::app();
+        app.planned = ["id0", "id1", "id2"].map(String::from).into();
+        app.active = true;
+        app.live.insert("id0".into(), Status::Pass);
+        app.live.insert("id1".into(), Status::Fail);
+        app.results = vec![result("Project.Suite.Test 2", Status::Skip)];
+        assert_eq!(app.progress(), (1, 1, 0, 3), "active counts live statuses");
+        app.active = false;
+        assert_eq!(app.progress(), (0, 0, 1, 1), "finished counts results");
+        app.results
+            .push(result("Project.Suite.Test 0", Status::Pass));
+        assert_eq!(app.progress(), (1, 0, 1, 2));
+        app.results.clear();
+        assert_eq!(app.progress(), (0, 0, 0, 3), "no results: planned count");
+
+        app.results = vec![result("Project.Suite.Test 0", Status::Fail)];
+        app.associate_results();
+        assert_eq!(app.status_of(0), Some(Status::Fail), "final result wins");
+        assert_eq!(
+            app.status_of(1),
+            Some(Status::Fail),
+            "live status otherwise"
+        );
+        assert_eq!(app.status_of(2), None);
+
+        for (scope, selected, expected) in [
+            (Scope::SelectedMatching, false, false),
+            (Scope::SelectedMatching, true, true),
+            (Scope::Selected, false, false),
+            (Scope::Selected, true, true),
+            (Scope::Matching, false, false),
+            (Scope::Matching, true, false),
+            (Scope::Project, false, false),
+            (Scope::Project, true, false),
+        ] {
+            app.scope = scope;
+            app.selected.clear();
+            if selected {
+                app.selected.insert("id0".into());
+            }
+            assert_eq!(app.selection_scoped(), expected, "{scope:?} {selected}");
+        }
+
+        let mut app = self::app();
+        app.planned = ["id0", "id1"].map(String::from).into();
+        assert_eq!(app.running_test(), None);
+        app.active = true;
+        assert_eq!(app.running_test(), None, "no suite seen yet");
+        console(&mut app, false, &SUITE_HEADER);
+        assert_eq!(app.running_test(), Some(0));
+        app.active = false;
+        assert_eq!(app.running_test(), None, "never while inactive");
+        app.active = true;
+        console(
+            &mut app,
+            false,
+            &["Test 0                              | PASS |"],
+        );
+        console(
+            &mut app,
+            false,
+            &["Test 1                              | PASS |"],
+        );
+        assert_eq!(app.running_test(), None, "every planned test reported");
+    }
+
+    #[test]
+    fn characterize_ambiguous_console_names_mark_nothing() {
+        let mut app = self::app();
+        app.project.tests[1].name = "Test 0".into();
+        app.planned = app.project.tests.iter().map(|t| t.id.clone()).collect();
+        app.active = true;
+        console(&mut app, false, &SUITE_HEADER);
+        console(
+            &mut app,
+            false,
+            &["Test 0                              | PASS |"],
+        );
+        assert!(app.live.is_empty());
+        assert!(app.flashes.is_empty());
+        assert_eq!(app.running_test(), Some(0));
+        // With only one of them planned the name is unique again.
+        let mut app = self::app();
+        app.project.tests[1].name = "Test 0".into();
+        app.planned = ["id1"].map(String::from).into();
+        app.active = true;
+        console(&mut app, false, &SUITE_HEADER);
+        console(
+            &mut app,
+            false,
+            &["Test 0                              | PASS |"],
+        );
+        assert_eq!(app.live, HashMap::from([("id1".into(), Status::Pass)]));
+    }
+
+    #[test]
+    fn characterize_start_state_resets_the_previous_run() {
+        let mut app = self::app();
+        app.selected.insert("id1".into());
+        app.scope = Scope::Matching;
+        app.results = vec![result("Project.Suite.Test 0", Status::Fail)];
+        app.associate_results();
+        app.result_error = Some("old".into());
+        app.result_cursor = 1;
+        app.result_scroll = 2;
+        app.logs.push_back((false, "old".into()));
+        app.log_scroll = 3;
+        app.follow_output = false;
+        app.live.insert("id0".into(), Status::Pass);
+        app.flashes
+            .insert("id0".into(), (Status::Pass, Instant::now()));
+        app.exit_code = Some(1);
+        app.cancelled = true;
+        app.quit_after_cancel = true;
+        app.elapsed = Duration::from_secs(9);
+        app.target = Some(RunTarget {
+            label: "old".into(),
+            ids: HashSet::new(),
+        });
+        app.finished_at = Some(Instant::now());
+        app.dialog = Some(Dialog::Confirm);
+        app.view = View::Help;
+        app.pane = Pane::Results;
+        app.inspector_focus = false;
+        app.start_state(manual_plan(&["id0", "id2"]));
+        assert!(app.results.is_empty() && app.result_by_id.is_empty());
+        assert_eq!(app.result_error, None);
+        assert_eq!((app.result_cursor, app.result_scroll), (0, 0));
+        assert!(app.logs.is_empty());
+        assert_eq!(app.log_scroll, 0);
+        assert!(app.follow_output);
+        assert!(app.live.is_empty() && app.flashes.is_empty());
+        assert_eq!(app.exit_code, None);
+        assert!(!app.cancelled && !app.quit_after_cancel);
+        assert!(app.target.is_none() && app.finished_at.is_none());
+        assert_eq!(app.elapsed, Duration::ZERO);
+        assert!(app.started.is_some());
+        assert_eq!(app.planned, ["id0", "id2"].map(String::from).into());
+        assert!(app.active);
+        assert_eq!(
+            app.last_plan.as_ref().unwrap().output_dir,
+            PathBuf::from("/out/run-1")
+        );
+        assert_eq!(app.view, View::Explorer);
+        assert_eq!(app.pane, Pane::Execution);
+        assert!(app.inspector_focus);
+        assert!(app.dialog.is_none());
+        assert_eq!(
+            app.notice,
+            "Running · live output; test counts will be reconciled from output.xml"
+        );
+        // The selection and browsing scope are not touched.
+        assert_eq!(app.selected, HashSet::from(["id1".to_owned()]));
+        assert_eq!(app.scope, Scope::Matching);
+        assert_eq!(app.progress(), (0, 0, 0, 2));
+    }
+
+    #[test]
+    fn characterize_tree_navigation_expansion_and_selection() {
+        let mut app = self::families();
+        // Rows: T01, three tests, T02, two tests.
+        app.cursor = 2;
+        key(&mut app, KeyCode::Char('h'));
+        assert_eq!(app.cursor, 0, "h on a test moves to its parent");
+        key(&mut app, KeyCode::Left);
+        assert_eq!(app.visible.len(), 4, "Left collapses an expanded group");
+        assert_eq!(app.cursor, 0);
+        key(&mut app, KeyCode::Left);
+        assert_eq!(app.cursor, 0, "a collapsed root has no parent row");
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.visible.len(), 7, "Enter expands a group");
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.visible.len(), 4, "Enter collapses it again");
+        key(&mut app, KeyCode::Char('l'));
+        assert_eq!(app.visible.len(), 7);
+        key(&mut app, KeyCode::Char('G'));
+        assert_eq!(app.cursor, 6);
+        key(&mut app, KeyCode::Char('g'));
+        assert_eq!(app.cursor, 0);
+        key(&mut app, KeyCode::End);
+        assert_eq!(app.cursor, 6);
+        key(&mut app, KeyCode::Home);
+        assert_eq!(app.cursor, 0);
+        app.cursor = 1;
+        app.show_pane(Pane::Execution);
+        key(&mut app, KeyCode::Esc);
+        assert!(!app.inspector_focus);
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.pane,
+            Pane::Inspector,
+            "Enter on a test shows its source"
+        );
+        assert!(app.inspector_focus);
+        assert_eq!(app.visible.len(), 7);
+        key(&mut app, KeyCode::Esc);
+        key(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.notice, "1 selected · 1 selected matching filters");
+
+        let mut app = self::app();
+        app.filter.search = "0".into();
+        app.refresh_filter();
+        key(&mut app, KeyCode::Char('a'));
+        assert_eq!(app.selected, HashSet::from(["id0".to_owned()]));
+        key(&mut app, KeyCode::Char('u'));
+        assert!(app.selected.is_empty());
+        // Space on a group selects its hidden, non-matching tests as well.
+        app.cursor = 0;
+        key(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.selected.len(), 3);
+        assert_eq!(app.notice, "3 selected · 1 selected matching filters");
+        key(&mut app, KeyCode::Char(' '));
+        assert!(app.selected.is_empty());
+        assert_eq!(app.notice, "0 selected · 0 selected matching filters");
+    }
+
+    #[test]
+    fn characterize_initial_filter_narrows_the_tree_and_invalid_keeps_matches() {
+        let mut app = self::app();
+        app.project.tests[1].tags = vec!["smoke".into()];
+        app.project.tests[2].tags = vec!["smoke".into()];
+        assert_eq!(app.visible.len(), 5);
+        app.filter = Filter {
+            search: "test".into(),
+            expression: "smoke".into(),
+            ..Filter::default()
+        };
+        app.refresh_filter();
+        assert_eq!(app.matching, [1, 2]);
+        assert_eq!(app.filter_error, None);
+        assert_eq!(app.visible.len(), 4);
+        app.filter.search = "2".into();
+        app.refresh_filter();
+        assert_eq!(app.matching, [2]);
+        let visible = app.visible.clone();
+        app.filter.expression = "smoke AND".into();
+        app.refresh_filter();
+        assert!(app.filter_error.is_some());
+        assert_eq!(app.matching, [2], "the last valid matches are kept");
+        assert_eq!(app.visible, visible);
+        assert_eq!(app.filter.expression, "smoke AND");
+        // The stale compiled filter still drives planning-related counts.
+        assert_eq!(app.compiled.expression_source(), "smoke");
+    }
 }

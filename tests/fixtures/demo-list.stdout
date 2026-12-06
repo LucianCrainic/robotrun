@@ -1,0 +1,11 @@
+Demo.T01 Authentication.T01-TC01 Valid Login	{ROOT}/T01_Authentication.robot:7	authentication, demo, regression, smoke
+Demo.T01 Authentication.T01-TC02 Invalid Password	{ROOT}/T01_Authentication.robot:12	authentication, demo, regression, unstable
+Demo.T01 Authentication.T01-TC03 Account Locks After Three Attempts	{ROOT}/T01_Authentication.robot:17	authentication, demo, regression
+Demo.T01 Authentication.T01-TC04 Session Expired	{ROOT}/T01_Authentication.robot:22	authentication, demo, smoke
+Demo.T02 Data Validation.T02-TC01 Required Fields Are Enforced	{ROOT}/T02_Data_Validation.robot:6	demo, smoke, validation
+Demo.T02 Data Validation.T02-TC02 Email Addresses Are Checked	{ROOT}/T02_Data_Validation.robot:10	demo, regression, validation
+Demo.T02 Data Validation.T02-TC03 Literal * Question ?	{ROOT}/T02_Data_Validation.robot:17	demo, literal, validation
+Demo.T02 Data Validation.T02-TC04 Numeric Boundaries Accept Minimum And Maximum Values	{ROOT}/T02_Data_Validation.robot:22	demo, regression, validation
+Demo.T03 System Integration.T03-TC01 System Initialization	{ROOT}/T03_System_Integration.robot:8	demo, integration, smoke
+Demo.T03 System Integration.T03-TC02 Verify System Status	{ROOT}/T03_System_Integration.robot:14	demo, integration, regression
+Demo.T03 System Integration.T03-TC03 Shared Keyword From Resource	{ROOT}/T03_System_Integration.robot:18	demo, integration, regression
