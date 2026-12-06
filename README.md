@@ -46,12 +46,12 @@ The explorer on the left shows directories, suites and tests. The detail pane on
 | `f` · `/` | filter by tags, name, suite or directory · search names |
 | `\` · `z` · `<` `>` | cycle the layout (split, stacked, explorer, detail) · zoom the focused pane · resize |
 | `Tab` · `1` `2` `3` | switch between explorer and detail · show a tab |
-| `y` | copy the test's long name (`Suite.Test`) or, in History, the run directory, via OSC 52 |
+| `y` | copy the test's full long name (`Project.Suite.Test`) or, in History, the run directory, via OSC 52 |
 | `?` · `q` | every key, grouped by screen · quit (asks first while a run is active) |
 
 Every run opens a review that shows what will run and the exact command. Nothing starts until you press `Enter`. `c` stops a run in progress, after asking you to confirm.
 
-To list tests without opening the interface, run `robotrun --list` (combine it with `--tags` or `--search`).
+To list tests without opening the interface, run `robotrun --list` (combine it with `--tags` or `--search`). On a terminal, control characters in names, paths and tags are shown as `\u{…}` escapes; piped, the output keeps them as they are.
 
 ## Environments
 
@@ -93,7 +93,7 @@ In the History tab (`H` or `3`):
 
 - `Enter` shows a run's results in the explorer tree; `l` opens its detail (`x` failures only, `o` opens the report, `O` opens the log).
 - `p` pins a run so retention never removes it.
-- `d` deletes the run under the cursor, or every marked run, after asking you to confirm.
+- `d` deletes the run under the cursor, or every marked run, after asking you to confirm: the dialog lists every directory (`j`/`k` scroll) and how many are pinned, and only `y` deletes (`Enter` does not; `n` or `Esc` keeps them).
 - `Space` marks runs; `m` merges the marked runs with `rebot --merge` into a new run (after a review, like a test run). Sources are passed oldest first, so later results replace earlier ones.
 - `X` (anywhere) resets the results: the tree goes back to neutral and **nothing is deleted**. The next run, or viewing a run, brings results back.
 
