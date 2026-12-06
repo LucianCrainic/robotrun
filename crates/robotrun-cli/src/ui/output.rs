@@ -65,7 +65,15 @@ pub fn render(frame: &mut Frame<'_>, app: &App, area: Rect) {
         } else if is_rule(trimmed) {
             in_footer = false;
         }
-        let mut wrapped = wrapped_console_lines(*stderr, source, content.width);
+        // A tab has no cell of its own: expanded, the console keeps its columns.
+        let mut wrapped = if source.contains('\t') {
+            let expanded = expand_tabs(source);
+            (wrapped_console_lines(*stderr, &expanded, content.width).into_iter())
+                .map(owned)
+                .collect()
+        } else {
+            wrapped_console_lines(*stderr, source, content.width)
+        };
         // Suite verdicts and statistics repeat what the header and the test
         // lines already say; only each test's own marker keeps its color.
         if quiet {
@@ -86,6 +94,35 @@ pub fn render(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let viewport = usize::from(content.height).min(total);
     let offset = end.saturating_sub(viewport);
     chrome::scrollbar(frame, area, offset, viewport, total, app.detail_focus);
+}
+
+/// Console tab stops, as a terminal sets them.
+const TAB_STOP: usize = 8;
+
+/// `text` with each tab replaced by the spaces up to the next tab stop.
+fn expand_tabs(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + TAB_STOP);
+    let mut column = 0;
+    let mut buffer = [0; 4];
+    for c in text.chars() {
+        if c == '\t' {
+            let spaces = TAB_STOP - column % TAB_STOP;
+            out.extend(std::iter::repeat_n(' ', spaces));
+            column += spaces;
+        } else {
+            out.push(c);
+            column += Span::raw(&*c.encode_utf8(&mut buffer)).width();
+        }
+    }
+    out
+}
+
+/// A line that no longer borrows the text it was laid out from.
+fn owned(line: Line<'_>) -> Line<'static> {
+    let spans: Vec<Span<'static>> = (line.spans.into_iter())
+        .map(|span| Span::styled(span.content.into_owned(), span.style))
+        .collect();
+    Line::from(spans).style(line.style)
 }
 
 /// These colors annotate console text only. Progress and counters always come
@@ -352,6 +389,22 @@ mod tests {
             start: None,
             elapsed: None,
         }
+    }
+
+    #[test]
+    fn tabs_in_console_output_reach_the_next_tab_stop() {
+        assert_eq!(
+            expand_tabs("col1\tcol2\t\tcol3"),
+            "col1    col2            col3"
+        );
+        assert_eq!(expand_tabs("\tx"), "        x");
+        assert_eq!(expand_tabs("界\tx"), "界      x");
+        let (_directory, mut app) = running();
+        console(&mut app, false, &["col1\tcol2\t\tcol3", "Name\t| PASS |"]);
+        app.show_pane(crate::app::Pane::Output);
+        let screen = crate::testing::screen(&mut app, 100, 12);
+        assert!(screen.contains("col1    col2            col3"), "{screen}");
+        assert!(screen.contains("Name    | PASS |"), "{screen}");
     }
 
     #[test]
