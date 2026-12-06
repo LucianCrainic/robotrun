@@ -1,6 +1,6 @@
 //! Bounded asynchronous subprocess output and process-group cancellation.
 use super::{
-    planner::ExecutionPlan,
+    planner::{ExecutionPlan, PlanKind},
     results::{self, RunResults},
 };
 use anyhow::{Context, Result, bail};
@@ -66,6 +66,19 @@ pub async fn check_environment(config: &crate::config::Config) -> Result<String>
     } else {
         (config.robot.as_str(), vec![])
     };
+    probe_version(program, prefix, "Robot Framework").await
+}
+/// A merge's program: `python -m robot.rebot` is probed as `python -m robot`
+/// (Robot Framework 7), a `rebot` command as itself (Rebot 7, ADR 0002 D6).
+async fn check_rebot(plan: &ExecutionPlan) -> Result<String> {
+    if plan.args.starts_with(&["-m".into(), "robot.rebot".into()]) {
+        probe_version(&plan.program, vec!["-m", "robot"], "Robot Framework").await
+    } else {
+        probe_version(&plan.program, vec![], "Rebot").await
+    }
+}
+/// Run `<program> <prefix> --version` and accept `<product> 7.x`.
+async fn probe_version(program: &str, prefix: Vec<&str>, product: &str) -> Result<String> {
     let mut cmd = Command::new(program);
     cmd.args(prefix)
         .arg("--version")
@@ -93,7 +106,7 @@ pub async fn check_environment(config: &crate::config::Config) -> Result<String>
                 let status = child
                     .wait()
                     .await
-                    .context("Cannot wait for Robot version probe");
+                    .with_context(|| format!("Cannot wait for {product} version probe"));
                 guard.cleanup();
                 status
             },
@@ -102,7 +115,7 @@ pub async fn check_environment(config: &crate::config::Config) -> Result<String>
         )
     })
     .await
-    .context("Robot Framework version check timed out")
+    .with_context(|| format!("{product} version check timed out"))
     .and_then(|result| result);
     guard.cleanup();
     let (status, stdout, stderr) = match probe {
@@ -121,25 +134,22 @@ pub async fn check_environment(config: &crate::config::Config) -> Result<String>
     );
     if !matches!(status.code(), Some(0 | 251)) {
         bail!(
-            "Robot Framework version check failed (exit {:?}): {}",
+            "{product} version check failed (exit {:?}): {}",
             status.code(),
             version.trim()
         );
     }
-    if !version.contains("Robot Framework") {
-        bail!(
-            "{program:?} did not report Robot Framework: {}",
-            version.trim()
-        );
+    if !version.contains(product) {
+        bail!("{program:?} did not report {product}: {}", version.trim());
     }
     let major = version
-        .split("Robot Framework ")
+        .split(&format!("{product} "))
         .nth(1)
         .and_then(|s| s.split('.').next())
         .and_then(|s| s.parse::<u32>().ok());
     if major != Some(7) {
         bail!(
-            "Supported execution engine is Robot Framework 7.x; found {}",
+            "Supported execution engine is {product} 7.x; found {}",
             version.trim()
         );
     }
@@ -155,8 +165,13 @@ pub async fn start(plan: ExecutionPlan) -> Result<RunHandle> {
         },
         ..Default::default()
     };
-    check_environment(&probe).await?;
-    super::planner::validate_plan(&plan)?;
+    // A merge's tests are the union of its inputs: no sources to revalidate.
+    if plan.kind == PlanKind::Run {
+        check_environment(&probe).await?;
+        super::planner::validate_plan(&plan)?;
+    } else {
+        check_rebot(&plan).await?;
+    }
     if let Some(parent) = plan.output_dir.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("Cannot create output parent {}", parent.display()))?;
@@ -238,7 +253,10 @@ pub async fn start(plan: ExecutionPlan) -> Result<RunHandle> {
                 Err(error) => Err(format!("Result parsing task failed: {error}")),
             }
         };
-        if !cancelled && let Ok(results) = &parsed {
+        if !cancelled
+            && plan.kind == PlanKind::Run
+            && let Ok(results) = &parsed
+        {
             let expected: std::collections::HashSet<_> = plan
                 .expected_tests
                 .iter()

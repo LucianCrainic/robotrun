@@ -1,31 +1,50 @@
 //! Run history: the entry list, the viewed run, reset, pin, delete, merge and
 //! retention (ADR 0002 D5, D6).
 //!
-//! Skeleton: Phase 1c fills in the bodies marked "Stub". Reads of the viewed
-//! run that predate ADR 0002 (`status_of`, `progress`, `ReviewFailed`,
-//! `ReviewResult`, `result_test_id`) still live in `mod.rs` and read `RunState`.
-use super::{Session, Verdict};
+//! The tree shows exactly one run. While `view_live` it is the session's own
+//! run (`RunState`, live statuses while active); otherwise it is `viewed`, a
+//! history entry with its results associated to the project's tests, or
+//! nothing (reset). `Finished` inserts the run's entry and views it, so right
+//! after a run both give the same answers.
+use super::{Association, Review, ReviewBlocked, RunTarget, Session, Verdict, associate, notify};
 use crate::{
-    execution::{ExecutionPlan, results::TestResult},
-    history::HistoryEntry,
-    protocol::{Command, CoreEvent, Effect},
+    execution::{
+        ExecutionPlan, PlanKind,
+        results::{RunResults, Status, TestResult},
+    },
+    history::{
+        self, Counts, HistoryEntry, Loaded, RunMeta, SIDECAR_FORMAT, fill_missing_sources,
+        merge_plan, new_run_dir, prune_candidates_for, utc_rfc3339,
+    },
+    model::Project,
+    protocol::{Command, CoreEvent, Effect, Notice},
 };
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Instant, UNIX_EPOCH},
+};
 
 /// The history entry whose statuses the tree shows, with its results
 /// associated to the project's tests.
 #[derive(Debug)]
-#[expect(
-    dead_code,
-    reason = "skeleton: Phase 1c builds and reads the viewed run"
-)]
 pub(super) struct ViewedRun {
     pub(super) id: String,
-    pub(super) results: Vec<TestResult>,
-    /// Test id to the index of its uniquely associated result.
-    pub(super) result_by_id: HashMap<String, usize>,
-    /// Per result: the project test it is associated with.
-    pub(super) result_tests: Vec<Option<usize>>,
+    /// Empty until the entry's results are loaded.
+    pub(super) results: Arc<RunResults>,
+    pub(super) association: Association,
+}
+
+impl ViewedRun {
+    fn new(id: String, results: Arc<RunResults>, project: &Project) -> Self {
+        let association = associate(project, &results.tests);
+        Self {
+            id,
+            results,
+            association,
+        }
+    }
 }
 
 impl Session {
@@ -36,30 +55,34 @@ impl Session {
     pub fn history_entry(&self, id: &str) -> Option<&HistoryEntry> {
         self.history.iter().find(|entry| entry.id == id)
     }
-    /// The run whose statuses the tree shows; `None` while reset or before any run.
+    /// The run whose statuses the tree shows; `None` while reset, before any
+    /// run, and while the session's own run is shown (it has no entry until
+    /// it finishes).
     pub fn viewed(&self) -> Option<&HistoryEntry> {
+        if self.view_live {
+            return None;
+        }
         self.history_entry(&self.viewed.as_ref()?.id)
     }
     /// Whether the active run is the viewed one.
-    ///
-    /// Stub: always false.
     pub fn viewing_active(&self) -> bool {
-        false
+        self.view_live && self.run.active()
     }
     pub fn results_reset(&self) -> bool {
         self.state.results_reset
     }
     /// The result of project test `test` in the viewed run.
     pub fn test_result(&self, test: usize) -> Option<&TestResult> {
-        let viewed = self.viewed.as_ref()?;
-        let index = *viewed.result_by_id.get(&self.project.tests[test].id)?;
-        viewed.results.get(index)
+        let shown = self.shown()?;
+        let index = *shown.result_by_id.get(&self.project.tests[test].id)?;
+        shown.results.get(index)
     }
-    /// The viewed run's verdict.
-    ///
-    /// Stub: the session's own run (`RunState::verdict`).
+    /// The viewed run's verdict; `Idle` when nothing is viewed.
     pub fn viewed_verdict(&self) -> Verdict {
-        self.run.verdict()
+        if self.view_live {
+            return self.run.verdict();
+        }
+        self.viewed().map_or(Verdict::Idle, entry_verdict)
     }
     /// Run ids awaiting `ConfirmDelete`.
     pub fn pending_delete(&self) -> Option<&[String]> {
@@ -68,43 +91,555 @@ impl Session {
 
     /// `RefreshHistory`, `ViewRun`, `FocusRun`, `ResetResults`, `MergeRuns`,
     /// `TogglePin`, `DeleteRuns`, `ConfirmDelete`, `DismissDelete`.
-    ///
-    /// Stub: ignored.
     pub(super) fn apply_history(&mut self, command: Command, now: Instant) -> Vec<Effect> {
-        let _ = (command, now);
-        vec![]
+        let _ = now;
+        match command {
+            Command::RefreshHistory => vec![Effect::ScanHistory {
+                dir: self.history_dir(),
+            }],
+            Command::ViewRun { id } => self.view_run(&id),
+            Command::FocusRun { id } => self.load_run(&id),
+            Command::ResetResults => self.reset_results(),
+            Command::MergeRuns { ids } => self.merge_runs(&ids),
+            Command::TogglePin { id } => self.toggle_pin(&id),
+            Command::DeleteRuns { ids } => {
+                let ids = self.deletable(ids);
+                self.pending_delete = (!ids.is_empty()).then_some(ids);
+                vec![]
+            }
+            Command::ConfirmDelete => {
+                let ids = self.pending_delete.take().unwrap_or_default();
+                let runs: Vec<_> = (self.deletable(ids).iter())
+                    .filter_map(|id| self.history_entry(id))
+                    .map(|entry| (entry.id.clone(), entry.dir.clone()))
+                    .collect();
+                if runs.is_empty() {
+                    return vec![];
+                }
+                vec![Effect::DeleteRuns { runs, prune: false }]
+            }
+            Command::DismissDelete => {
+                self.pending_delete = None;
+                vec![]
+            }
+            _ => vec![],
+        }
     }
 
     /// `HistoryScanned`, `RunLoaded`, `RunRecorded`, `RunsDeleted`, `RunMetaUpdated`.
-    ///
-    /// Stub: ignored.
     pub(super) fn handle_history(&mut self, event: CoreEvent, now: Instant) -> Vec<Effect> {
-        let _ = (event, now);
-        vec![]
+        let _ = now;
+        match event {
+            CoreEvent::HistoryScanned(Ok(entries)) => self.history_scanned(entries),
+            CoreEvent::HistoryScanned(Err(error)) => notify(Notice::HistoryFailed { error }),
+            CoreEvent::RunLoaded { id, results } => self.run_loaded(&id, results),
+            CoreEvent::RunRecorded { id, result } => self.run_recorded(&id, result),
+            CoreEvent::RunsDeleted { ids, errors, prune } => {
+                let deleted: HashSet<&String> = ids.iter().collect();
+                self.history.retain(|entry| !deleted.contains(&entry.id));
+                self.unrecorded.retain(|id| !deleted.contains(id));
+                if let Some(pending) = &mut self.pending_delete {
+                    pending.retain(|id| !deleted.contains(id));
+                }
+                if self
+                    .viewed
+                    .as_ref()
+                    .is_some_and(|viewed| deleted.contains(&viewed.id))
+                {
+                    self.viewed = None;
+                }
+                fill_missing_sources(&mut self.history);
+                notify(Notice::RunsDeleted {
+                    count: ids.len(),
+                    errors,
+                    prune,
+                })
+            }
+            CoreEvent::RunMetaUpdated { id, result } => match result {
+                Ok(meta) => {
+                    if let Some(entry) = self.entry_mut(&id) {
+                        entry.counts = entry.counts.or(meta.counts);
+                        entry.meta = Some(meta);
+                    }
+                    fill_missing_sources(&mut self.history);
+                    vec![]
+                }
+                Err(error) => notify(Notice::HistoryFailed { error }),
+            },
+            _ => vec![],
+        }
     }
 
-    /// Part of `restore`: scan the history directory.
-    ///
-    /// Stub: nothing.
+    /// Part of `restore`: record runs from now on and scan the history directory.
     pub(super) fn restore_history(&mut self, now: Instant) -> Vec<Effect> {
         let _ = now;
-        vec![]
+        self.history_enabled = true;
+        if self.state.results_reset && !self.run.active() {
+            self.view_live = false;
+            self.viewed = None;
+        }
+        vec![Effect::ScanHistory {
+            dir: self.history_dir(),
+        }]
     }
 
     /// `ConfirmRun` started `plan`: effects between `Notify(Launching)` and
-    /// `Start` (retention: `DeleteRuns { prune: true }`, only when something is pruned).
-    ///
-    /// Stub: nothing.
+    /// `Start` (retention: `DeleteRuns { prune: true }`, only when something is
+    /// pruned). A merge does not count against `history.keep`, and its sources
+    /// are kept.
     pub(super) fn history_run_started(&mut self, plan: &ExecutionPlan) -> Vec<Effect> {
-        let _ = plan;
-        vec![]
+        if !self.history_enabled {
+            return vec![];
+        }
+        let (protected, counts_new) = match &plan.kind {
+            PlanKind::Merge { sources } => (sources.as_slice(), false),
+            PlanKind::Run => (&[][..], true),
+        };
+        let ids = prune_candidates_for(
+            &self.history,
+            self.config.history_keep,
+            protected,
+            counts_new,
+        );
+        let runs: Vec<_> = (ids.iter())
+            .filter_map(|id| self.history_entry(id))
+            .map(|entry| (entry.id.clone(), entry.dir.clone()))
+            .collect();
+        if runs.is_empty() {
+            return vec![];
+        }
+        vec![Effect::DeleteRuns { runs, prune: true }]
     }
 
-    /// `Finished` was handled (`self.run` holds the outcome): effects after
-    /// `Notify(RunFinished)` and before a quit's `Exit` (`RecordRun`).
-    ///
-    /// Stub: nothing.
-    pub(super) fn history_run_finished(&mut self) -> Vec<Effect> {
-        vec![]
+    /// `Finished` was handled (`self.run` holds the outcome, `results` the
+    /// parsed output when there is one): insert the run's entry, view it, and
+    /// ask the engine to record it. Effects come after `Notify(RunFinished)`
+    /// and before a quit's `Exit`.
+    pub(super) fn history_run_finished(&mut self, results: Option<Arc<RunResults>>) -> Vec<Effect> {
+        let Some(plan) = &self.run.last_plan else {
+            return vec![];
+        };
+        let Some(id) = plan.output_dir.file_name() else {
+            return vec![];
+        };
+        let id = id.to_string_lossy().into_owned();
+        let counts = results.as_deref().map(counts_of);
+        let meta = RunMeta {
+            format: SIDECAR_FORMAT,
+            start: String::new(),
+            start_unix_ms: 0,
+            elapsed_ms: Some(u64::try_from(self.run.elapsed.as_millis()).unwrap_or(u64::MAX)),
+            exit_code: self.run.exit_code,
+            verdict: verdict_name(self.run.verdict()).to_owned(),
+            scope: self.run_label.clone(),
+            planned: plan.test_ids.clone(),
+            command: plan.command_display(),
+            merged_from: match &plan.kind {
+                PlanKind::Merge { sources } => sources.clone(),
+                PlanKind::Run => vec![],
+            },
+            pinned: false,
+            counts,
+            // Selecting is locked during a run: this is the run's environment.
+            environment: self.run_environment().map(history::env_record),
+        };
+        let dir = plan.output_dir.clone();
+        let entry = HistoryEntry {
+            id: id.clone(),
+            dir: dir.clone(),
+            meta: Some(meta.clone()),
+            started: None,
+            counts,
+            results: match &results {
+                Some(results) => Loaded::Ready(results.clone()),
+                None => Loaded::Failed(self.run.result_error.clone().unwrap_or_default()),
+            },
+            broken: None,
+            missing_sources: vec![],
+        };
+        self.history.retain(|entry| entry.id != id);
+        self.history.insert(0, entry);
+        fill_missing_sources(&mut self.history);
+        self.unrecorded.insert(id.clone());
+        self.viewed = Some(ViewedRun::new(
+            id,
+            results.unwrap_or_default(),
+            &self.project,
+        ));
+        self.view_live = false;
+        let mut effects = vec![];
+        if self.history_enabled {
+            effects.push(Effect::RecordRun {
+                dir,
+                meta: Box::new(meta),
+            });
+        }
+        if self.state.results_reset {
+            self.state.results_reset = false;
+            effects.extend(self.save_state());
+        }
+        effects
+    }
+
+    /// Re-associate the viewed entry after the project changed.
+    pub(super) fn reassociate_viewed(&mut self) {
+        if let Some(viewed) = &mut self.viewed {
+            viewed.association = associate(&self.project, &viewed.results.tests);
+        }
+    }
+
+    /// Where runs are written: `config.output_dir`, resolved like the planner
+    /// does (relative to the working directory, else the project).
+    pub(super) fn history_dir(&self) -> PathBuf {
+        let output = &self.config.output_dir;
+        if output.is_absolute() {
+            return output.clone();
+        }
+        let root = &self.project.root;
+        let base = if root.is_dir() {
+            root.clone()
+        } else {
+            root.parent().map(Path::to_path_buf).unwrap_or_default()
+        };
+        let cwd = match &self.config.working_dir {
+            Some(directory) => base.join(directory),
+            None => base,
+        };
+        cwd.join(output)
+    }
+
+    fn entry_mut(&mut self, id: &str) -> Option<&mut HistoryEntry> {
+        self.history.iter_mut().find(|entry| entry.id == id)
+    }
+
+    fn view_run(&mut self, id: &str) -> Vec<Effect> {
+        if self.run.active() {
+            return notify(Notice::WaitForActiveRun);
+        }
+        let Some(entry) = self.history_entry(id) else {
+            return notify(Notice::RunUnavailable {
+                id: id.to_owned(),
+                reason: "The run is not in the history".into(),
+            });
+        };
+        if let Some(reason) = unavailable(entry) {
+            return notify(Notice::RunUnavailable {
+                id: id.to_owned(),
+                reason,
+            });
+        }
+        let mut effects = self.view_entry(id);
+        self.state.results_reset = false;
+        effects.extend(self.save_state());
+        effects
+    }
+
+    /// View entry `id` (it exists), loading its results when needed.
+    fn view_entry(&mut self, id: &str) -> Vec<Effect> {
+        let results = match self.history_entry(id).map(|entry| &entry.results) {
+            Some(Loaded::Ready(results)) => results.clone(),
+            _ => Arc::default(),
+        };
+        self.viewed = Some(ViewedRun::new(id.to_owned(), results, &self.project));
+        self.view_live = false;
+        self.load_run(id)
+    }
+
+    /// `LoadRun` for a readable entry whose results are not loaded yet.
+    fn load_run(&mut self, id: &str) -> Vec<Effect> {
+        let Some(entry) = self.entry_mut(id) else {
+            return vec![];
+        };
+        if entry.broken.is_some() || !matches!(entry.results, Loaded::NotLoaded) {
+            return vec![];
+        }
+        entry.results = Loaded::Loading;
+        vec![Effect::LoadRun {
+            id: entry.id.clone(),
+            output: entry.output(),
+        }]
+    }
+
+    fn reset_results(&mut self) -> Vec<Effect> {
+        if self.run.active() {
+            return notify(Notice::WaitForActiveRun);
+        }
+        self.viewed = None;
+        self.view_live = false;
+        self.state.results_reset = true;
+        let mut effects = notify(Notice::ResultsReset);
+        effects.extend(self.save_state());
+        effects
+    }
+
+    fn merge_runs(&mut self, ids: &[String]) -> Vec<Effect> {
+        if self.run.active() {
+            return vec![Effect::Notify(Notice::RunAlreadyActive), Effect::ShowOutput];
+        }
+        let mut seen = HashSet::new();
+        let sources: Vec<&HistoryEntry> = (ids.iter())
+            .filter(|id| seen.insert(id.as_str()))
+            .filter_map(|id| self.history_entry(id))
+            .filter(|entry| unavailable(entry).is_none())
+            .collect();
+        if sources.len() < 2 {
+            return notify(Notice::MergeNeedsTwoRuns);
+        }
+        let target = Some(RunTarget {
+            label: format!("merge of {} runs", sources.len()),
+            ids: HashSet::new(),
+        });
+        // The program a run would use now: an environment's python, else
+        // `--python`, else the robot command (`rebot` beside it).
+        let (program, python, virtual_env) = self.run_program();
+        let mut config = self.config.clone();
+        if python {
+            config.python = Some(program);
+        } else {
+            config.python = None;
+            config.robot = program;
+        }
+        let plan = new_run_dir(&self.history_dir()).and_then(|output_dir| {
+            let mut plan = merge_plan(&config, self.run_environment(), &sources, output_dir)?;
+            plan.virtual_env = virtual_env;
+            Ok(plan)
+        });
+        let (plan, notice) = match plan {
+            Ok(plan) => (Ok(plan), Notice::Review { tests: 0 }),
+            Err(error) => {
+                let error = format!("{error:#}");
+                (
+                    Err(ReviewBlocked::Plan(error.clone())),
+                    Notice::PlanFailed { error },
+                )
+            }
+        };
+        self.review = Some(Review { target, plan });
+        notify(notice)
+    }
+
+    fn toggle_pin(&mut self, id: &str) -> Vec<Effect> {
+        let recorded = !self.unrecorded.contains(id);
+        let Some(entry) = self.entry_mut(id) else {
+            return notify(Notice::RunUnavailable {
+                id: id.to_owned(),
+                reason: "The run is not in the history".into(),
+            });
+        };
+        if entry.meta.is_none()
+            && let Some(reason) = &entry.broken
+        {
+            // An unreadable sidecar is never replaced by a pin.
+            return notify(Notice::RunUnavailable {
+                id: id.to_owned(),
+                reason: reason.clone(),
+            });
+        }
+        let mut meta = entry.meta.clone().unwrap_or_else(|| minimal_meta(entry));
+        meta.pinned = !meta.pinned;
+        let pinned = meta.pinned;
+        entry.meta = Some(meta.clone());
+        let mut effects = vec![];
+        // An unrecorded run's pin is written once it is recorded.
+        if recorded {
+            effects.push(Effect::UpdateRunMeta {
+                dir: entry.dir.clone(),
+                meta: Box::new(meta),
+            });
+        }
+        effects.push(Effect::Notify(Notice::RunPinned { pinned }));
+        effects
+    }
+
+    /// `ids` that name history entries other than the active run's, once each.
+    fn deletable(&self, ids: Vec<String>) -> Vec<String> {
+        let active = (self.run.active())
+            .then(|| self.run.last_plan.as_ref().map(|plan| &plan.output_dir))
+            .flatten();
+        let mut seen = HashSet::new();
+        ids.into_iter()
+            .filter(|id| seen.insert(id.clone()))
+            .filter(|id| {
+                self.history_entry(id)
+                    .is_some_and(|entry| Some(&entry.dir) != active)
+            })
+            .collect()
+    }
+
+    fn history_scanned(&mut self, scanned: Vec<HistoryEntry>) -> Vec<Effect> {
+        // Runs this session finished but has not recorded stay, newest first.
+        let mut entries: Vec<_> = (self.history.iter())
+            .filter(|entry| self.unrecorded.contains(&entry.id))
+            .cloned()
+            .collect();
+        for mut entry in scanned {
+            if self.unrecorded.contains(&entry.id) {
+                continue;
+            }
+            if let Some(old) = self.history_entry(&entry.id) {
+                // output.xml is never rewritten: loaded (or loading) results stay.
+                if matches!(entry.results, Loaded::NotLoaded)
+                    && matches!(old.results, Loaded::Ready(_) | Loaded::Loading)
+                {
+                    entry.results = old.results.clone();
+                }
+                entry.counts = entry.counts.or(old.counts);
+            }
+            entries.push(entry);
+        }
+        fill_missing_sources(&mut entries);
+        self.history = entries;
+        if self.run.active() || (self.view_live && self.run.last_plan.is_some()) {
+            // The session's own run stays in view.
+            return vec![];
+        }
+        if self.state.results_reset {
+            self.viewed = None;
+            self.view_live = false;
+            return vec![];
+        }
+        if let Some(viewed) = &self.viewed
+            && !self.view_live
+            && self.history_entry(&viewed.id).is_some()
+        {
+            return vec![];
+        }
+        let newest = (self.history.iter())
+            .find(|entry| unavailable(entry).is_none())
+            .map(|entry| entry.id.clone());
+        match newest {
+            Some(id) => self.view_entry(&id),
+            None => {
+                self.viewed = None;
+                self.view_live = false;
+                vec![]
+            }
+        }
+    }
+
+    fn run_loaded(&mut self, id: &str, results: Result<RunResults, String>) -> Vec<Effect> {
+        let viewed = !self.view_live && self.viewed.as_ref().is_some_and(|v| v.id == id);
+        let Some(entry) = self.entry_mut(id) else {
+            return vec![];
+        };
+        match results {
+            Ok(results) => {
+                let results = Arc::new(results);
+                entry.counts = entry.counts.or(Some(counts_of(&results)));
+                entry.results = Loaded::Ready(results.clone());
+                if viewed {
+                    self.viewed = Some(ViewedRun::new(id.to_owned(), results, &self.project));
+                }
+                vec![]
+            }
+            Err(error) => {
+                entry.results = Loaded::Failed(error.clone());
+                if viewed {
+                    return notify(Notice::RunUnavailable {
+                        id: id.to_owned(),
+                        reason: error,
+                    });
+                }
+                vec![]
+            }
+        }
+    }
+
+    fn run_recorded(&mut self, id: &str, result: Result<HistoryEntry, String>) -> Vec<Effect> {
+        self.unrecorded.remove(id);
+        let mut entry = match result {
+            Ok(entry) => entry,
+            Err(error) => return notify(Notice::HistoryFailed { error }),
+        };
+        let mut effects = vec![];
+        match self.history.iter().position(|old| old.id == id) {
+            Some(index) => {
+                let old = &self.history[index];
+                if matches!(entry.results, Loaded::NotLoaded) {
+                    entry.results = old.results.clone();
+                }
+                entry.counts = entry.counts.or(old.counts);
+                // A pin set before the run was recorded.
+                if old.pinned() != entry.pinned()
+                    && let Some(meta) = &mut entry.meta
+                {
+                    meta.pinned = old.pinned();
+                    effects.push(Effect::UpdateRunMeta {
+                        dir: entry.dir.clone(),
+                        meta: Box::new(meta.clone()),
+                    });
+                }
+                self.history[index] = entry;
+            }
+            None => {
+                self.history.push(entry);
+                history::sort_newest_first(&mut self.history);
+            }
+        }
+        fill_missing_sources(&mut self.history);
+        effects
+    }
+}
+
+/// Why `entry` cannot be viewed or merged.
+fn unavailable(entry: &HistoryEntry) -> Option<String> {
+    match (&entry.broken, &entry.results) {
+        (Some(reason), _) | (None, Loaded::Failed(reason)) => Some(reason.clone()),
+        _ => None,
+    }
+}
+
+fn counts_of(results: &RunResults) -> Counts {
+    Counts {
+        passed: results.passed(),
+        failed: results.failed(),
+        skipped: results.skipped(),
+    }
+}
+
+/// The sidecar `verdict` of a finished run.
+fn verdict_name(verdict: Verdict) -> &'static str {
+    match verdict {
+        Verdict::Passed => "passed",
+        Verdict::Failed => "failed",
+        Verdict::Cancelled => "cancelled",
+        Verdict::ExecutionError | Verdict::Running | Verdict::Idle => "error",
+    }
+}
+
+/// An entry's verdict: its sidecar's, else what its results show.
+fn entry_verdict(entry: &HistoryEntry) -> Verdict {
+    match entry.meta.as_ref().map(|meta| meta.verdict.as_str()) {
+        Some("passed") => return Verdict::Passed,
+        Some("failed") => return Verdict::Failed,
+        Some("cancelled") => return Verdict::Cancelled,
+        Some("error") => return Verdict::ExecutionError,
+        _ => {}
+    }
+    match &entry.results {
+        _ if entry.broken.is_some() => Verdict::ExecutionError,
+        Loaded::Ready(results) if results.tests.iter().any(|t| t.status == Status::Fail) => {
+            Verdict::Failed
+        }
+        Loaded::Ready(_) => Verdict::Passed,
+        Loaded::Failed(_) => Verdict::ExecutionError,
+        Loaded::NotLoaded | Loaded::Loading => Verdict::Idle,
+    }
+}
+
+/// The sidecar written when a run without one is pinned.
+fn minimal_meta(entry: &HistoryEntry) -> RunMeta {
+    let start_unix_ms = entry
+        .started
+        .and_then(|started| started.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        });
+    RunMeta {
+        format: SIDECAR_FORMAT,
+        start: entry.started.map(utc_rfc3339).unwrap_or_default(),
+        start_unix_ms,
+        counts: entry.counts,
+        ..RunMeta::default()
     }
 }

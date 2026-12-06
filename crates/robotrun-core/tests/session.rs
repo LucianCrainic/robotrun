@@ -2192,3 +2192,47 @@ fn restore_adopts_the_project_state() {
     );
     assert_eq!(s.state(), &state);
 }
+
+// ---- ADR 0002 D5: the viewed run ----
+
+#[test]
+fn right_after_finished_the_viewed_run_is_the_session_run() {
+    let (_directory, mut s) = small();
+    assert!(!s.viewing_active());
+    start_node(&mut s, "sub/");
+    assert!(s.viewing_active() && s.viewed().is_none());
+    ev(&mut s, CoreEvent::Launched);
+    console(&mut s, false, &SUITE_HEADER);
+    console(&mut s, false, &["Test 1                     | PASS |"]);
+    assert_eq!(s.status_of(1), Some(Status::Pass), "live while active");
+    finish(
+        &mut s,
+        results(vec![
+            result("Project.Suite.Test 2", Status::Fail),
+            result("Project.Suite.Test 0", Status::Pass),
+        ]),
+    );
+    let viewed = s.viewed().expect("the finished run is viewed");
+    let plan = s.run().last_plan.as_ref().unwrap();
+    assert_eq!(viewed.dir, plan.output_dir);
+    assert_eq!(s.history().len(), 1);
+    assert!(!s.viewing_active());
+    let run = s.run();
+    for test in 0..3 {
+        let id = &s.project().tests[test].id;
+        let expected = run.result_by_id.get(id).map(|&i| run.results[i].status);
+        assert_eq!(s.status_of(test), expected, "test {test}");
+        assert_eq!(s.test_result(test).map(|r| r.status), expected);
+    }
+    assert_eq!(s.status_of(1), None, "the console status was provisional");
+    for index in 0..3 {
+        let expected = run
+            .result_by_id
+            .iter()
+            .find(|(_, i)| **i == index)
+            .map(|(id, _)| id.as_str());
+        assert_eq!(s.result_test_id(index), expected);
+    }
+    assert_eq!(s.viewed_verdict(), s.run().verdict());
+    assert_eq!(s.progress(), (1, 1, 0, 2));
+}
