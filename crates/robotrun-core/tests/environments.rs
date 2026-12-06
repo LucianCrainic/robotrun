@@ -494,14 +494,6 @@ fn e(effects: Vec<Effect>) -> Vec<E> {
         })
         .collect()
 }
-/// The effects without `SaveState` (persisting is Phase 1a's; at most one is allowed).
-fn without_save(effects: Vec<E>) -> Vec<E> {
-    assert!(effects.iter().filter(|effect| **effect == E::Save).count() <= 1);
-    effects
-        .into_iter()
-        .filter(|effect| *effect != E::Save)
-        .collect()
-}
 
 fn ready(robot: Option<&str>) -> Probe {
     Probe::Ready {
@@ -861,8 +853,9 @@ fn selecting_saves_notifies_checks_and_plans_in_the_environment() {
         },
     );
     assert_eq!(
-        without_save(effects),
+        effects,
         [
+            E::Save,
             E::Notify(Notice::EnvironmentSelected {
                 name: "wrap1".into(),
                 robot: Some("7.1.1".into())
@@ -892,8 +885,9 @@ fn selecting_saves_notifies_checks_and_plans_in_the_environment() {
         },
     );
     assert_eq!(
-        without_save(effects),
+        effects,
         [
+            E::Save,
             E::Notify(Notice::EnvironmentWithoutRobot {
                 name: ".venv".into()
             }),
@@ -903,8 +897,9 @@ fn selecting_saves_notifies_checks_and_plans_in_the_environment() {
 
     let effects = cmd(&mut session, Command::SelectRobotCommand);
     assert_eq!(
-        without_save(effects),
+        effects,
         [
+            E::Save,
             E::Notify(Notice::EnvironmentSelected {
                 name: "robot".into(),
                 robot: None

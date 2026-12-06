@@ -144,7 +144,7 @@ struct RowContext {
 fn tree(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let focused = !app.inspector_focus;
     let session = &app.session;
-    let icons = theme::icons(session.config().icons);
+    let icons = theme::icons(app.tui.icons);
     let total = session.project().tests.len();
     let matching = session.matching().len();
     let rows = session.tree().visible().len();
@@ -628,7 +628,7 @@ fn rule(label: &str, width: u16) -> Line<'static> {
 fn inspector(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let session = &app.session;
     let run = session.run();
-    let icons = theme::icons(session.config().icons);
+    let icons = theme::icons(app.tui.icons);
     let Some(test) = app.current_test() else {
         group_summary(frame, app, area);
         return;
@@ -759,7 +759,7 @@ fn inspector(frame: &mut Frame<'_>, app: &App, area: Rect) {
 fn group_summary(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let session = &app.session;
     let project = session.project();
-    let icons = theme::icons(session.config().icons);
+    let icons = theme::icons(app.tui.icons);
     let mut lines = vec![Line::raw("")];
     if let Some(node) = app.current_node() {
         let (kind, icon, color) = match node.kind {

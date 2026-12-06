@@ -9,9 +9,18 @@ pub struct Cli {
     /// Project directory or suite; defaults to the current directory.
     #[arg(default_value = ".")]
     pub path: PathBuf,
-    /// TOML configuration (default: robotrun.toml in the opened project).
+    /// Configuration file (default: $XDG_CONFIG_HOME/robotrun/config.toml, else ~/.config/robotrun/config.toml).
     #[arg(long)]
     pub config: Option<PathBuf>,
+    /// Write the commented default configuration to the configuration file, then exit.
+    #[arg(long, conflicts_with_all = ["print_config", "list"])]
+    pub init_config: bool,
+    /// With --init-config: overwrite an existing configuration file.
+    #[arg(long, requires = "init_config")]
+    pub force: bool,
+    /// Print the configuration file's path and the effective configuration, then exit.
+    #[arg(long, conflicts_with = "list")]
+    pub print_config: bool,
     /// Robot Framework executable (default: robot).
     #[arg(long, conflicts_with = "python")]
     pub robot: Option<String>,
@@ -20,6 +29,7 @@ pub struct Cli {
     pub python: Option<String>,
     #[arg(long)]
     pub working_dir: Option<PathBuf>,
+    /// Where runs are kept (replaces history.dir).
     #[arg(long)]
     pub output_dir: Option<PathBuf>,
     #[arg(long = "pythonpath")]
@@ -51,7 +61,8 @@ pub struct Cli {
     pub search: String,
 }
 impl Cli {
-    /// The flags that override `robotrun.toml`.
+    /// The flags that override the core sections of the configuration file;
+    /// `--icons`/`--accent` override `[tui]` (`TuiConfig::load`).
     pub fn overrides(&self) -> ConfigOverrides {
         ConfigOverrides {
             robot: self.robot.clone(),
@@ -61,8 +72,6 @@ impl Cli {
             python_paths: self.python_paths.clone(),
             variables: self.variables.clone(),
             extra_args: self.extra_args.clone(),
-            icons: self.icons,
-            accent: self.accent,
         }
     }
 }

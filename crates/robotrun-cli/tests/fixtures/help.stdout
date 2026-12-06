@@ -6,11 +6,14 @@ Arguments:
   [PATH]  Project directory or suite; defaults to the current directory [default: .]
 
 Options:
-      --config <CONFIG>            TOML configuration (default: robotrun.toml in the opened project)
+      --config <CONFIG>            Configuration file (default: $XDG_CONFIG_HOME/robotrun/config.toml, else ~/.config/robotrun/config.toml)
+      --init-config                Write the commented default configuration to the configuration file, then exit
+      --force                      With --init-config: overwrite an existing configuration file
+      --print-config               Print the configuration file's path and the effective configuration, then exit
       --robot <ROBOT>              Robot Framework executable (default: robot)
       --python <PYTHON>            Invoke this Python executable with -m robot instead
       --working-dir <WORKING_DIR>  
-      --output-dir <OUTPUT_DIR>    
+      --output-dir <OUTPUT_DIR>    Where runs are kept (replaces history.dir)
       --pythonpath <PYTHON_PATHS>  
   -v, --variable <VARIABLES>       
       --robot-arg <EXTRA_ARGS>     Additional safe Robot option; repeat for each argument, e.g. --robot-arg=--splitlog

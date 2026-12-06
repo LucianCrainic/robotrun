@@ -1,5 +1,6 @@
 //! Front-end state and the keymap. Keys become `Command`s for the core
 //! `Session`; everything kept here is view state (ADR 0001 §4).
+use crate::config::TuiConfig;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use robotrun_core::{
     config::Config,
@@ -7,7 +8,7 @@ use robotrun_core::{
     filter::Filter,
     model::{Project, Test},
     protocol::{Command, CoreEvent, Effect, FilterField, Notice, Operator, RunOutcome},
-    session::Session,
+    session::{Restore, Session},
     tree::{Node, NodeKind},
 };
 use std::{
@@ -77,12 +78,18 @@ pub struct App {
     /// Recent status changes, rendered as a fading highlight.
     pub flashes: HashMap<String, (Status, Instant)>,
     pub finished_at: Option<Instant>,
+    /// The effective `[tui]` configuration.
+    pub tui: TuiConfig,
     filter_view: Option<ViewSnapshot>,
 }
 
 impl App {
     pub fn new(session: Session) -> Self {
+        Self::with_config(session, TuiConfig::default())
+    }
+    pub fn with_config(session: Session, tui: TuiConfig) -> Self {
         Self {
+            tui,
             session,
             view: View::Explorer,
             pane: Pane::Inspector,
@@ -160,6 +167,15 @@ impl App {
         let mut out = vec![];
         let focus = self.focus();
         let effects = self.session.handle(event, now);
+        self.react(effects, now, &mut out);
+        self.refocus(focus);
+        out
+    }
+    /// `Session::restore` once at startup, reacting like `handle`; returns engine effects.
+    pub fn restore(&mut self, restore: Restore, now: Instant) -> Vec<Effect> {
+        let mut out = vec![];
+        let focus = self.focus();
+        let effects = self.session.restore(restore, now);
         self.react(effects, now, &mut out);
         self.refocus(focus);
         out
@@ -705,19 +721,21 @@ pub fn plural(count: usize) -> &'static str {
     if count == 1 { "" } else { "s" }
 }
 
-/// Launch the terminal explorer with no initial browsing filters.
+/// Launch the terminal explorer with no initial browsing filters; `[tui]` comes
+/// from `config` without command-line overrides.
 pub async fn run(project: Project, config: Config, respect_gitignore: bool) -> anyhow::Result<()> {
     crate::ui::run(project, config, respect_gitignore).await
 }
 
-/// Launch with filters supplied on the command line.
+/// Launch with filters supplied on the command line and the effective `[tui]`.
 pub async fn run_with_filter(
     project: Project,
     config: Config,
+    tui: TuiConfig,
     respect_gitignore: bool,
     filter: Filter,
 ) -> anyhow::Result<()> {
-    crate::ui::run_with_filter(project, config, respect_gitignore, filter).await
+    crate::ui::run_with_filter(project, config, tui, respect_gitignore, filter).await
 }
 
 #[cfg(test)]

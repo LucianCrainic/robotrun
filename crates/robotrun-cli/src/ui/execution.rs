@@ -329,7 +329,7 @@ fn summary_height(app: &App, area: Rect) -> u16 {
 
 /// The run's headline state: label, glyph and color.
 pub fn execution_status(app: &App) -> (&'static str, &'static str, Color) {
-    let icons = theme::icons(app.session.config().icons);
+    let icons = theme::icons(app.tui.icons);
     match app.session.run().verdict() {
         Verdict::Running => (
             "RUNNING",
@@ -400,7 +400,7 @@ fn summary(frame: &mut Frame<'_>, app: &App, area: Rect) {
 /// Each count in its own status color; zeros recede, so "9 passed" never
 /// reads as a failure just because another test failed.
 pub fn counts(app: &App, width: u16, compact: bool) -> Vec<Span<'static>> {
-    let icons = theme::icons(app.session.config().icons);
+    let icons = theme::icons(app.tui.icons);
     let (pass, fail, skip, _) = app.session.progress();
     let long = !compact && width >= 48;
     [
@@ -513,7 +513,7 @@ pub fn results(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
 fn result_list(frame: &mut Frame<'_>, app: &App, cursor: usize, area: Rect) {
     let session = &app.session;
-    let icons = theme::icons(session.config().icons);
+    let icons = theme::icons(app.tui.icons);
     let offset = cursor.saturating_sub(usize::from(area.height).saturating_sub(1));
     let width = area.width as usize;
     let lines: Vec<_> = session
@@ -554,7 +554,7 @@ fn result_list(frame: &mut Frame<'_>, app: &App, cursor: usize, area: Rect) {
 
 fn result_details(frame: &mut Frame<'_>, app: &App, result: &TestResult, area: Rect) {
     let run = app.session.run();
-    let icons = theme::icons(app.session.config().icons);
+    let icons = theme::icons(app.tui.icons);
     let color = theme::status_color(result.status);
     let mut lines = vec![
         Line::from(vec![
@@ -634,7 +634,7 @@ fn artifacts(frame: &mut Frame<'_>, app: &App, area: Rect) {
     if area.is_empty() {
         return;
     }
-    let icons = theme::icons(app.session.config().icons);
+    let icons = theme::icons(app.tui.icons);
     let last_plan = app.session.run().last_plan.as_ref();
     let path = last_plan
         .map(|plan| plan.output_dir.display().to_string())

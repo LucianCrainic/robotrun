@@ -1,10 +1,11 @@
 //! Per-project state: remembered choices and view state, not configuration
 //! (ADR 0002 D3). `Session` holds it as plain data; the engine writes it.
 use crate::dirs::Dirs;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -40,11 +41,7 @@ impl StateStore {
     /// 32 bits of the FNV-1a 64 hash of the canonical root's bytes.
     pub fn for_project(dirs: &Dirs, root: &Path) -> Self {
         let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-        let name = root
-            .file_name()
-            .map(|name| sanitize(&name.to_string_lossy()))
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "project".into());
+        let name = project_name(&root);
         let hash = fnv1a64(root.as_os_str().as_encoded_bytes());
         Self::at(
             dirs.projects_dir()
@@ -61,20 +58,83 @@ impl StateStore {
     }
 
     /// The stored state, or the default with a warning when the file is
-    /// unreadable or corrupt. A missing file is not a warning.
-    ///
-    /// Skeleton: always the default (Phase 1a).
+    /// unreadable or corrupt. A missing file is not a warning. Unknown keys are
+    /// ignored, so a newer file is read best-effort.
     pub fn load(&self) -> (ProjectState, Option<String>) {
-        (ProjectState::default(), None)
+        let warning = |error: &dyn std::fmt::Display| {
+            let warning = format!("{}: {error}", self.path.display());
+            (ProjectState::default(), Some(warning))
+        };
+        match std::fs::read_to_string(&self.path) {
+            Ok(text) => match toml::from_str(&text) {
+                Ok(state) => (state, None),
+                Err(error) => warning(&error.message()),
+            },
+            Err(error) if error.kind() == ErrorKind::NotFound => (ProjectState::default(), None),
+            Err(error) => warning(&error),
+        }
     }
 
-    /// Write atomically: a temporary file in the same directory, then rename.
-    ///
-    /// Skeleton: writes nothing (Phase 1a).
+    /// Write atomically: a new temporary file in the same directory (parent
+    /// directories are created), synced, then renamed over `path`.
     pub fn save(path: &Path, state: &ProjectState) -> Result<()> {
-        let _ = (path, state);
-        Ok(())
+        let state = ProjectState {
+            version: state.version.max(STATE_VERSION),
+            ..state.clone()
+        };
+        let text = toml::to_string(&state).context("Cannot encode the project state")?;
+        write_atomic(path, text.as_bytes())
+            .with_context(|| format!("Cannot write {}", path.display()))
     }
+}
+
+/// The state file format `save` writes.
+const STATE_VERSION: u32 = 1;
+
+/// A temporary file next to `path` (`create_new`, so never another writer's),
+/// written, synced, then renamed over `path`; removed again when a step fails.
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    std::fs::create_dir_all(parent)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut attempt = 0u32;
+    let (temp, mut file) = loop {
+        let temp = parent.join(format!(".{name}.{}-{attempt}.tmp", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+        {
+            Ok(file) => break (temp, file),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists && attempt < 1000 => {
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    let result = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| {
+            drop(file);
+            std::fs::rename(&temp, path)
+        });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+/// The sanitized directory name of `root`, or `project` when it has none.
+pub(crate) fn project_name(root: &Path) -> String {
+    root.file_name()
+        .map(|name| sanitize(&name.to_string_lossy()))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "project".into())
 }
 
 /// ASCII alphanumerics, `-`, `_` and `.` are kept; everything else becomes `_`.

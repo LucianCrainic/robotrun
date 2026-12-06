@@ -1,12 +1,29 @@
 use anyhow::Result;
 use clap::Parser;
-use robotrun::cli::Cli;
-use robotrun_core::{config::Config, filter::Filter, startup};
+use robotrun::{
+    cli::Cli,
+    config::{self, TuiConfig},
+};
+use robotrun_core::{config::Config, dirs::Dirs, filter::Filter, startup};
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let config = Config::load(&cli.path, cli.config.as_deref(), &cli.overrides())?;
+    let dirs = Dirs::from_env();
+    let config_path = Config::resolve_path(cli.config.as_deref(), &dirs);
+    if cli.init_config {
+        config::init_config(&config_path, cli.force)?;
+        println!("{}", config_path.display());
+        return Ok(());
+    }
+    // Every configuration error ends here, before discovery and before the
+    // terminal is touched.
+    let config = Config::load_with(&cli.path, cli.config.as_deref(), &dirs, &cli.overrides())?;
+    let tui = TuiConfig::load(&config, cli.icons, cli.accent)?;
+    if cli.print_config {
+        print!("{}", config::print_config(&config, &tui, &config_path));
+        return Ok(());
+    }
     let respect_gitignore = !cli.no_gitignore;
     let mut project = startup::discover(&cli.path, respect_gitignore).await?;
     let filter = Filter {
@@ -39,5 +56,5 @@ async fn main() -> Result<()> {
     }
     startup::check_environment(&config, &mut project).await;
     // Initial CLI filters use the same validated state as the interactive builder.
-    robotrun::app::run_with_filter(project, config, respect_gitignore, filter).await
+    robotrun::app::run_with_filter(project, config, tui, respect_gitignore, filter).await
 }
