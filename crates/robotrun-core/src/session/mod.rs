@@ -1,20 +1,32 @@
 //! The synchronous, deterministic product state machine (no I/O, no clock reads).
+//!
+//! Each ADR 0002 feature keeps its commands, events and reads in its own
+//! submodule (`environments`, `history`, `state`); this file dispatches to them.
 pub use crate::protocol::{Command, CoreEvent, Effect, FilterField, Notice, Operator, RunOutcome};
 use crate::{
     config::Config,
+    environments::{ActiveEnvironment, DiscoveryInput, Environment},
     execution::{
-        ExecutionPlan, Scope, plan,
+        ExecutionPlan, PlanKind, Scope,
         progress::{ConsoleTest, ProgressTracker},
         results::{RunResults, Status, TestResult},
     },
     filter::{CompiledFilter, Filter},
+    history::HistoryEntry,
     model::Project,
+    state::ProjectState,
     tree::{Node, TestTree},
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
+
+mod environments;
+mod history;
+mod state;
 
 /// A run of something other than the selection: one test, one node, or the
 /// failures of the last run. The selection is untouched.
@@ -22,6 +34,16 @@ use std::{
 pub struct RunTarget {
     pub label: String,
     pub ids: HashSet<String>,
+    /// The run's scope in History when it says more than `label`: the
+    /// review reads "Run 2 failed tests", the recorded run "rerun of 2
+    /// failed tests" (a History row has no "Run" before it).
+    record: Option<String>,
+}
+impl RunTarget {
+    /// What History records as the run's scope (`RunMeta::scope`).
+    pub fn recorded_label(&self) -> &str {
+        self.record.as_deref().unwrap_or(&self.label)
+    }
 }
 
 /// Why an open review has no plan to start.
@@ -78,6 +100,9 @@ pub struct RunState {
     pub quit_after_cancel: bool,
     /// `(stderr, line)`, newest last.
     pub logs: VecDeque<(bool, String)>,
+    /// A stream's unfinished last line `(stderr, text)`, shown after `logs`
+    /// until the line completes: during a run, the running test's name.
+    pub pending: Option<(bool, String)>,
     pub results: Vec<TestResult>,
     /// Test id to the index of its uniquely associated result.
     pub result_by_id: HashMap<String, usize>,
@@ -119,6 +144,7 @@ impl RunState {
             cancelled: false,
             quit_after_cancel: false,
             logs: VecDeque::new(),
+            pending: None,
             results: vec![],
             result_by_id: HashMap::new(),
             result_error: None,
@@ -132,6 +158,28 @@ impl RunState {
     pub fn active(&self) -> bool {
         self.phase != RunPhase::Idle
     }
+}
+
+/// What a front-end loaded before the session starts (ADR 0002 §3), passed
+/// once to `Session::restore`.
+#[derive(Clone, Debug, Default)]
+pub struct Restore {
+    /// Where `SaveState` writes; `None` never saves.
+    pub state_path: Option<PathBuf>,
+    pub state: ProjectState,
+    /// Why the state file could not be read.
+    pub state_warning: Option<String>,
+    /// Environment discovery to start; `None` discovers nothing.
+    pub discovery: Option<DiscoveryInput>,
+    /// Startup notices to show (e.g. `ProjectConfigIgnored`).
+    pub notices: Vec<Notice>,
+    /// Why the configured `robot.command` may not run, when discovery picks
+    /// the environment (`startup::discovery_picks_environment`): the front end
+    /// checks the command at startup but does not put the outcome in
+    /// `Project::warnings`, since a discovered environment usually runs
+    /// instead. It becomes `environment_warning` only while runs use
+    /// `robot.command` (resolution fell back to `PATH`).
+    pub command_warning: Option<String>,
 }
 
 /// The applied filter state restored when a filter edit is cancelled.
@@ -161,6 +209,33 @@ pub struct Session {
     cancel_prompt: Option<CancelPrompt>,
     run: RunState,
     refreshing: bool,
+    // History (`history.rs`)
+    /// Newest first.
+    history: Vec<HistoryEntry>,
+    /// The viewed history entry; ignored while `view_live`.
+    viewed: Option<history::ViewedRun>,
+    /// The tree shows `run` (the session's own run, live while active) rather
+    /// than a history entry: from `ConfirmRun` until `Finished` or another view.
+    view_live: bool,
+    /// `restore` was called: runs are recorded and retention applies.
+    history_enabled: bool,
+    /// The scope or target label of the run started last (its sidecar `scope`).
+    run_label: String,
+    /// Entries inserted at `Finished` whose `RunRecorded` has not arrived.
+    unrecorded: HashSet<String>,
+    /// Run ids awaiting `ConfirmDelete`.
+    pending_delete: Option<Vec<String>>,
+    /// Per run id: `UpdateRunMeta` effects not answered yet, and the pin the
+    /// last one wrote (read-backs older than it are ignored).
+    meta_updates: HashMap<String, (usize, bool)>,
+    // Environments (`environments.rs`)
+    environments: Vec<Environment>,
+    environment: ActiveEnvironment,
+    environment_warning: Option<String>,
+    environment_selection: environments::Selection,
+    // State (`state.rs`)
+    state: ProjectState,
+    state_path: Option<PathBuf>,
 }
 
 impl Session {
@@ -183,6 +258,7 @@ impl Session {
         };
         let matching = compiled.matching(&project);
         let tree = TestTree::new(&project, &matching);
+        let environment = environments::initial_environment(&config);
         Self {
             project,
             config,
@@ -199,20 +275,61 @@ impl Session {
             cancel_prompt: None,
             run: RunState::idle(),
             refreshing: false,
+            history: vec![],
+            viewed: None,
+            view_live: true,
+            history_enabled: false,
+            run_label: String::new(),
+            unrecorded: HashSet::new(),
+            pending_delete: None,
+            meta_updates: HashMap::new(),
+            environments: vec![],
+            environment,
+            environment_warning: None,
+            environment_selection: Default::default(),
+            state: ProjectState::default(),
+            state_path: None,
         }
+    }
+
+    /// Adopt what the front-end loaded; call once, right after `new`. Without
+    /// it the session behaves as in ADR 0001 (no history, no environments).
+    pub fn restore(&mut self, restore: Restore, now: Instant) -> Vec<Effect> {
+        let Restore {
+            state_path,
+            state,
+            state_warning,
+            discovery,
+            notices,
+            command_warning,
+        } = restore;
+        let mut effects = self.restore_state(state_path, state, state_warning, notices, now);
+        effects.extend(self.restore_environments(discovery, command_warning, now));
+        effects.extend(self.restore_history(now));
+        effects
     }
 
     pub fn apply(&mut self, command: Command, now: Instant) -> Vec<Effect> {
         match command {
-            Command::ToggleExpanded { key } => self.tree.toggle_expanded(&key),
-            Command::SetExpanded { key, expanded } => self.tree.set_expanded(&key, expanded),
+            Command::ToggleExpanded { key } => {
+                self.tree.toggle_expanded(&key);
+                return self.expansion_changed();
+            }
+            Command::SetExpanded { key, expanded } => {
+                self.tree.set_expanded(&key, expanded);
+                return self.expansion_changed();
+            }
             Command::ExpandAll => {
                 self.tree.expand_all();
-                return notify(Notice::ExpandedAll);
+                let mut effects = notify(Notice::ExpandedAll);
+                effects.extend(self.expansion_changed());
+                return effects;
             }
             Command::CollapseAll => {
                 self.tree.collapse_all();
-                return notify(Notice::CollapsedAll);
+                let mut effects = notify(Notice::CollapsedAll);
+                effects.extend(self.expansion_changed());
+                return effects;
             }
             Command::ToggleSelection { key } => return self.toggle_selection(&key),
             Command::SelectAllMatching => {
@@ -302,7 +419,9 @@ impl Session {
             Command::DismissCancel => self.cancel_prompt = None,
             Command::Quit => {
                 if !self.run.active() {
-                    return vec![Effect::Exit];
+                    let mut effects = self.save_state();
+                    effects.push(Effect::Exit);
+                    return effects;
                 }
                 self.cancel_prompt = Some(CancelPrompt { quit: true });
             }
@@ -318,6 +437,19 @@ impl Session {
                     ];
                 }
             }
+            command @ (Command::RefreshEnvironments
+            | Command::SelectEnvironment { .. }
+            | Command::SelectRobotCommand) => return self.apply_environments(command, now),
+            command @ (Command::RefreshHistory
+            | Command::ViewRun { .. }
+            | Command::FocusRun { .. }
+            | Command::ResetResults
+            | Command::MergeRuns { .. }
+            | Command::TogglePin { .. }
+            | Command::DeleteRuns { .. }
+            | Command::ConfirmDelete
+            | Command::DismissDelete) => return self.apply_history(command, now),
+            command @ Command::SetFrontendState { .. } => return self.apply_state(command, now),
         }
         vec![]
     }
@@ -354,6 +486,10 @@ impl Session {
                 notify(Notice::StartLost)
             }
             CoreEvent::Output { stderr, line } => self.append_output(stderr, line),
+            CoreEvent::OutputPartial { stderr, line } => {
+                self.run.pending = Some((stderr, clean_line(&line)));
+                vec![]
+            }
             CoreEvent::Finished {
                 code,
                 cancelled,
@@ -380,6 +516,15 @@ impl Session {
                 self.refreshing = false;
                 notify(Notice::RefreshFailed { error })
             }
+            event @ (CoreEvent::HistoryScanned(_)
+            | CoreEvent::RunLoaded { .. }
+            | CoreEvent::RunRecorded { .. }
+            | CoreEvent::RunsDeleted { .. }
+            | CoreEvent::RunMetaUpdated { .. }) => self.handle_history(event, now),
+            event @ (CoreEvent::EnvironmentsDiscovered(_)
+            | CoreEvent::EnvironmentProbed { .. }
+            | CoreEvent::EnvironmentChecked { .. }) => self.handle_environments(event, now),
+            event @ CoreEvent::StateSaved { .. } => self.handle_state(event, now),
         }
     }
 
@@ -446,14 +591,36 @@ impl Session {
     pub fn selection_scoped(&self) -> bool {
         matches!(self.scope, Scope::Selected | Scope::SelectedMatching) && !self.selected.is_empty()
     }
-    /// Final status from output.xml, else the provisional console status.
+    /// The viewed run's status of `test`: while the session's own run is
+    /// viewed, the final status from output.xml, else the provisional console
+    /// status; otherwise the viewed history entry's (ADR 0002 D5).
     pub fn status_of(&self, test: usize) -> Option<Status> {
         let id = &self.project.tests[test].id;
-        self.run
-            .result_by_id
-            .get(id)
-            .map(|&i| self.run.results[i].status)
-            .or_else(|| self.run.live.get(id).copied())
+        let shown = self.shown()?;
+        let status = shown.result_by_id.get(id).map(|&i| shown.results[i].status);
+        if self.view_live {
+            status.or_else(|| self.run.live.get(id).copied())
+        } else {
+            status
+        }
+    }
+    /// The viewed results with their association: the session's run, the
+    /// viewed history entry, or nothing (reset, or an entry not chosen yet).
+    fn shown(&self) -> Option<Shown<'_>> {
+        if self.view_live {
+            let run = &self.run;
+            return Some(Shown {
+                results: &run.results,
+                result_by_id: &run.result_by_id,
+                result_tests: &run.result_tests,
+            });
+        }
+        let viewed = self.viewed.as_ref()?;
+        Some(Shown {
+            results: &viewed.results.tests,
+            result_by_id: &viewed.association.result_by_id,
+            result_tests: &viewed.association.result_tests,
+        })
     }
     /// The test Robot is executing now: the first planned test without a
     /// status in the innermost open suite (Robot runs suites in source order).
@@ -468,8 +635,27 @@ impl Session {
                 && !self.run.live.contains_key(&test.id)
         })
     }
-    /// Progress through the plan: (passed, failed, skipped, planned).
+    /// Progress of the viewed run: (passed, failed, skipped, planned).
     pub fn progress(&self) -> (usize, usize, usize, usize) {
+        if !self.view_live {
+            let Some(viewed) = &self.viewed else {
+                return (0, 0, 0, 0);
+            };
+            let results = &viewed.results;
+            let planned = if results.tests.is_empty() {
+                self.history_entry(&viewed.id)
+                    .and_then(|entry| entry.meta.as_ref())
+                    .map_or(0, |meta| meta.planned.len())
+            } else {
+                results.total()
+            };
+            return (
+                results.passed(),
+                results.failed(),
+                results.skipped(),
+                planned,
+            );
+        }
         let mut counts = [0; 3];
         let mut count = |status: Status| {
             counts[match status {
@@ -506,9 +692,10 @@ impl Session {
             self.run.elapsed
         }
     }
-    /// The test id associated with result `index` (the reverse of `result_by_id`).
+    /// The test id associated with result `index` of the viewed run (the
+    /// reverse of `result_by_id`).
     pub fn result_test_id(&self, index: usize) -> Option<&str> {
-        let test = (*self.run.result_tests.get(index)?)?;
+        let test = (*self.shown()?.result_tests.get(index)?)?;
         Some(&self.project.tests[test].id)
     }
 
@@ -610,7 +797,7 @@ impl Session {
                 Some(target) => (&target.ids, Scope::Selected),
                 None => (&self.selected, self.scope),
             };
-            match plan(&self.project, &self.config, selected, &self.compiled, scope) {
+            match self.plan_for(selected, scope) {
                 Ok(plan) => {
                     let tests = plan.test_ids.len();
                     (Ok(plan), Notice::Review { tests })
@@ -641,7 +828,11 @@ impl Session {
         if ids.is_empty() {
             return notify(Notice::NothingToRun { label });
         }
-        self.open_confirmation(Some(RunTarget { label, ids }))
+        self.open_confirmation(Some(RunTarget {
+            label,
+            ids,
+            record: None,
+        }))
     }
     fn review_node(&mut self, key: &str) -> Vec<Effect> {
         let Some(node) = self.tree.find(key) else {
@@ -656,7 +847,7 @@ impl Session {
         self.run_target(label, ids)
     }
     fn review_result(&mut self, index: usize) -> Vec<Effect> {
-        let Some(result) = self.run.results.get(index) else {
+        let Some(result) = self.shown().and_then(|shown| shown.results.get(index)) else {
             return notify(Notice::NoResultToRerun);
         };
         let label = result.name.clone();
@@ -672,24 +863,36 @@ impl Session {
         if self.run.active() {
             return notify(Notice::WaitForActiveRun);
         }
-        let failed_ids: HashSet<_> = self
-            .run
-            .result_by_id
+        // The viewed run's failures: a merged run reruns what is still failing.
+        let Some(Shown {
+            results,
+            result_by_id,
+            ..
+        }) = self.shown()
+        else {
+            return notify(Notice::NoFailuresToRerun);
+        };
+        let failed_ids: HashSet<_> = result_by_id
             .iter()
-            .filter(|(_, index)| self.run.results[**index].status == Status::Fail)
+            .filter(|(_, index)| results[**index].status == Status::Fail)
             .map(|(id, _)| id.clone())
             .collect();
-        let failed_count = self
-            .run
-            .results
-            .iter()
-            .filter(|r| r.status == Status::Fail)
-            .count();
+        let failed_count = results.iter().filter(|r| r.status == Status::Fail).count();
         if failed_ids.is_empty() || failed_ids.len() != failed_count {
             return notify(Notice::NoFailuresToRerun);
         }
         let s = if failed_count == 1 { "" } else { "s" };
-        self.run_target(format!("{failed_count} failed test{s}"), failed_ids)
+        let label = format!("{failed_count} failed test{s}");
+        let record = format!("rerun of {label}");
+        let effects = self.run_target(label, failed_ids);
+        if let Some(Review {
+            target: Some(target),
+            ..
+        }) = &mut self.review
+        {
+            target.record = Some(record);
+        }
+        effects
     }
     /// Review a fresh copy of the last plan; it keeps the current notice.
     fn review_last_run(&mut self) -> Vec<Effect> {
@@ -715,13 +918,22 @@ impl Session {
     }
     fn confirm_run(&mut self, now: Instant) -> Vec<Effect> {
         match self.review.take() {
-            Some(Review { plan: Ok(plan), .. }) => {
+            Some(Review {
+                plan: Ok(plan),
+                target,
+            }) => {
+                self.run_label = match (target, &plan.kind) {
+                    (Some(target), _) => target.recorded_label().to_owned(),
+                    (None, PlanKind::Merge { sources }) => {
+                        format!("merge of {} runs", sources.len())
+                    }
+                    (None, PlanKind::Run) => plan.scope.to_string(),
+                };
                 self.start_state(plan.clone(), now);
-                vec![
-                    Effect::RunStarted,
-                    Effect::Notify(Notice::Launching),
-                    Effect::Start(Box::new(plan)),
-                ]
+                let mut effects = vec![Effect::RunStarted, Effect::Notify(Notice::Launching)];
+                effects.extend(self.history_run_started(&plan));
+                effects.push(Effect::Start(Box::new(plan)));
+                effects
             }
             review => {
                 self.review = review;
@@ -745,19 +957,27 @@ impl Session {
         run.result_by_id.clear();
         run.result_tests.clear();
         run.logs.clear();
+        run.pending = None;
         run.last_plan = Some(plan);
         self.review = None;
         self.cancel_prompt = None;
+        // The active run is the viewed one (ADR 0002 D5).
+        self.viewed = None;
+        self.view_live = true;
     }
     fn append_output(&mut self, stderr: bool, line: String) -> Vec<Effect> {
         if self.run.logs.len() == Self::MAX_LOG_LINES {
             self.run.logs.pop_front();
         }
-        let line: String = line
-            .chars()
-            .filter(|c| !c.is_control() || *c == '\t')
-            .take(Self::MAX_LINE_CHARS)
-            .collect();
+        let line = clean_line(&line);
+        if self
+            .run
+            .pending
+            .as_ref()
+            .is_some_and(|(pending, _)| *pending == stderr)
+        {
+            self.run.pending = None;
+        }
         let mut effects = vec![];
         if !stderr
             && self.run.active()
@@ -792,22 +1012,28 @@ impl Session {
         elapsed: Duration,
         results: Result<RunResults, String>,
     ) -> Vec<Effect> {
+        // A line the run never finished (a cancelled test) is still its output.
+        if let Some(pending) = self.run.pending.take() {
+            self.run.logs.push_back(pending);
+        }
         // Only the cancel prompt closes; an open review stays.
         self.run.phase = RunPhase::Idle;
         self.cancel_prompt = None;
         self.run.elapsed = elapsed;
         self.run.exit_code = code;
         self.run.cancelled = cancelled;
-        match results {
+        let results = match results {
             Ok(results) => {
-                self.run.results = results.tests;
+                self.run.results = results.tests.clone();
                 self.run.result_error = None;
+                Some(Arc::new(results))
             }
             Err(error) => {
                 self.run.results.clear();
                 self.run.result_error = Some(error);
+                None
             }
-        }
+        };
         self.associate_results();
         // Final statuses the console could not report or reported differently.
         let mut effects: Vec<_> = (self.run.result_tests.iter().enumerate())
@@ -832,50 +1058,24 @@ impl Session {
         };
         effects.push(Effect::RunEnded);
         effects.push(Effect::Notify(Notice::RunFinished(outcome)));
+        effects.extend(self.history_run_finished(results));
         self.exit_after_cancel(effects)
     }
-    fn exit_after_cancel(&self, mut effects: Vec<Effect>) -> Vec<Effect> {
+    fn exit_after_cancel(&mut self, mut effects: Vec<Effect>) -> Vec<Effect> {
         if self.run.quit_after_cancel {
+            effects.extend(self.save_state());
             effects.push(Effect::Exit);
         }
         effects
     }
-    /// Associate results with tests only on a unique `(long_name, source?, line?)` identity.
+    /// Associate the session run's results with the project's tests.
     fn associate_results(&mut self) {
-        let mut identities: HashMap<String, Vec<usize>> =
-            HashMap::with_capacity(self.project.tests.len());
-        for (index, test) in self.project.tests.iter().enumerate() {
-            identities
-                .entry(format!("{}.{}", test.suite_name, test.name))
-                .or_default()
-                .push(index);
-        }
-        // Test index to result index; a later result for the same test wins.
-        let mut by_test: HashMap<usize, usize> = HashMap::new();
-        for (result_index, result) in self.run.results.iter().enumerate() {
-            let Some(indices) = identities.get(&result.long_name) else {
-                continue;
-            };
-            let mut candidates = indices.iter().copied().filter(|&index| {
-                let test = &self.project.tests[index];
-                result.source.as_ref().is_none_or(|path| path == &test.path)
-                    && result.line.is_none_or(|line| line == test.start_line)
-            });
-            if let Some(test) = candidates.next()
-                && candidates.next().is_none()
-            {
-                by_test.insert(test, result_index);
-            }
-        }
-        self.run.result_by_id.clear();
-        self.run.result_tests.clear();
-        self.run.result_tests.resize(self.run.results.len(), None);
-        for (test, result_index) in by_test {
-            self.run
-                .result_by_id
-                .insert(self.project.tests[test].id.clone(), result_index);
-            self.run.result_tests[result_index] = Some(test);
-        }
+        let Association {
+            result_by_id,
+            result_tests,
+        } = associate(&self.project, &self.run.results);
+        self.run.result_by_id = result_by_id;
+        self.run.result_tests = result_tests;
     }
     fn replace_project(&mut self, project: Project) {
         self.project = project;
@@ -896,10 +1096,77 @@ impl Session {
         }
         self.tree.replace_project(&self.project, &self.matching);
         self.associate_results();
+        self.reassociate_viewed();
         self.refreshing = false;
     }
 }
 
+/// The viewed run's results and their association (`Session::shown`).
+struct Shown<'a> {
+    results: &'a [TestResult],
+    result_by_id: &'a HashMap<String, usize>,
+    result_tests: &'a [Option<usize>],
+}
+
+/// Results associated with a project's tests.
+#[derive(Debug, Default)]
+pub(super) struct Association {
+    /// Test id to the index of its uniquely associated result.
+    pub(super) result_by_id: HashMap<String, usize>,
+    /// Per result: the project test it is associated with.
+    pub(super) result_tests: Vec<Option<usize>>,
+}
+
+/// Associate results with tests only on a unique `(long_name, source?, line?)`
+/// identity; a later result for the same test wins. Used for the session's
+/// run and for viewed history entries alike.
+pub(super) fn associate(project: &Project, results: &[TestResult]) -> Association {
+    let mut identities: HashMap<String, Vec<usize>> = HashMap::with_capacity(project.tests.len());
+    for (index, test) in project.tests.iter().enumerate() {
+        identities
+            .entry(format!("{}.{}", test.suite_name, test.name))
+            .or_default()
+            .push(index);
+    }
+    // Test index to result index; a later result for the same test wins.
+    let mut by_test: HashMap<usize, usize> = HashMap::new();
+    for (result_index, result) in results.iter().enumerate() {
+        let Some(indices) = identities.get(&result.long_name) else {
+            continue;
+        };
+        let mut candidates = indices.iter().copied().filter(|&index| {
+            let test = &project.tests[index];
+            result.source.as_ref().is_none_or(|path| path == &test.path)
+                && result.line.is_none_or(|line| line == test.start_line)
+        });
+        if let Some(test) = candidates.next()
+            && candidates.next().is_none()
+        {
+            by_test.insert(test, result_index);
+        }
+    }
+    let mut association = Association {
+        result_by_id: HashMap::with_capacity(by_test.len()),
+        result_tests: vec![None; results.len()],
+    };
+    for (test, result_index) in by_test {
+        association
+            .result_by_id
+            .insert(project.tests[test].id.clone(), result_index);
+        association.result_tests[result_index] = Some(test);
+    }
+    association
+}
+
 fn notify(notice: Notice) -> Vec<Effect> {
     vec![Effect::Notify(notice)]
+}
+
+/// A console line as the session keeps it: no control characters but tabs,
+/// at most `Session::MAX_LINE_CHARS` characters.
+fn clean_line(line: &str) -> String {
+    line.chars()
+        .filter(|c| !c.is_control() || *c == '\t')
+        .take(Session::MAX_LINE_CHARS)
+        .collect()
 }

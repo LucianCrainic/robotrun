@@ -146,7 +146,9 @@ async fn filter_select_review_run_and_rerun_failures_through_the_keymap() {
     assert_eq!(h.app.session.selected().len(), matching);
     h.press(KeyCode::Char('r'));
     let review = h.app.session.review().expect("an open review");
-    let command = review.plan.as_ref().unwrap().command_display();
+    let command = h
+        .app
+        .display_text(&review.plan.as_ref().unwrap().command_display());
     // The dialog scrolls; read it one line at a time from the top.
     let mut dialog = String::new();
     for _ in 0..80 {
@@ -170,7 +172,7 @@ async fn filter_select_review_run_and_rerun_failures_through_the_keymap() {
     assert_eq!(pass + fail + skip, matching);
     assert!(fail > 0, "the demo has failing smoke or regression tests");
     let header = rows(&h.draw(120, 35)).remove(0);
-    let counts = format!("✓ {pass}  ✗ {fail}  ↷ {skip}");
+    let counts = format!("✓{pass} ✗{fail} ↷{skip}");
     assert!(header.contains(&counts), "{header}");
     artifacts(&h.started[0]);
 

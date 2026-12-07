@@ -9,8 +9,7 @@ use std::{
     collections::{HashMap, HashSet},
     fmt,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
+    time::SystemTime,
 };
 use unicode_casefold::UnicodeCaseFold;
 
@@ -29,9 +28,18 @@ impl fmt::Display for Scope {
             Self::Selected => "Explicit selection",
             Self::Matching => "All matching tests",
             Self::SelectedMatching => "Selected matching tests",
-            Self::Project => "Complete discovered project",
+            Self::Project => "Whole project",
         })
     }
+}
+
+/// What a plan runs: tests with `robot`, or a `rebot --merge` of earlier runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PlanKind {
+    #[default]
+    Run,
+    /// History run ids, oldest first by run start.
+    Merge { sources: Vec<String> },
 }
 
 #[derive(Clone, Debug)]
@@ -48,6 +56,10 @@ pub struct ExecutionPlan {
     pub expected_tests: Vec<(String, PathBuf)>,
     pub source_stamps: Vec<(PathBuf, Option<SystemTime>, u64)>,
     pub selection_file: Option<(PathBuf, String)>,
+    pub kind: PlanKind,
+    /// The selected environment's root: the child gets `VIRTUAL_ENV` and its
+    /// scripts directory first on `PATH`.
+    pub virtual_env: Option<PathBuf>,
 }
 
 impl ExecutionPlan {
@@ -115,7 +127,7 @@ pub fn plan(
     validate_extra_args(&config.extra_args)?;
     if std::env::var_os("ROBOT_OPTIONS").is_some_and(|s| !s.is_empty()) {
         bail!(
-            "ROBOT_OPTIONS is set and can change the confirmed execution plan. Unset it and configure supported options in robotrun.toml instead"
+            "ROBOT_OPTIONS is set and can change the confirmed execution plan. Unset it and configure supported options in [robot] of the robotrun configuration instead"
         );
     }
     let mut ids = HashSet::new();
@@ -240,6 +252,10 @@ pub fn plan(
         "--report".into(),
         "report.html".into(),
     ]);
+    // Robot draws a `.` (or `F`) as each of a test's keywords ends, but only
+    // on a terminal; asked for, it does so into the pipe too, so the Output
+    // tab shows a running test advance as a terminal would.
+    args.extend(["--consolemarkers".into(), "on".into()]);
     args.extend(["--extension".into(), "robot".into()]);
     let mut paths: Vec<_> = included_paths.iter().collect();
     paths.sort();
@@ -265,7 +281,18 @@ pub fn plan(
     for selector in selectors {
         args.extend(["--test".into(), selector]);
     }
-    args.extend(["--".into(), path_argument(&project.root)?]);
+    // Robot walks every directory under its input before the first test
+    // starts, so start it where the suites are. Named with the long name it
+    // has under the root, that suite keeps every test's full name, and every
+    // run of the project keeps the same root suite, so runs still merge.
+    let input = match &project.robot_root {
+        Some((directory, name)) => {
+            args.extend(["--name".into(), name.clone()]);
+            directory
+        }
+        None => &project.root,
+    };
+    args.extend(["--".into(), path_argument(input)?]);
     if program.contains('\0') || args.iter().any(|arg| arg.contains('\0')) {
         bail!("Executable and arguments cannot contain NUL bytes");
     }
@@ -298,6 +325,8 @@ pub fn plan(
             .collect(),
         source_stamps: project.source_stamps.clone(),
         selection_file,
+        kind: PlanKind::Run,
+        virtual_env: None,
     })
 }
 
@@ -453,16 +482,9 @@ fn path_fold(path: &str) -> String {
         .collect()
 }
 
+/// A fresh, unused history run directory (`run-YYYYMMDD-HHMMSS-NNNN`); not created.
 fn unique_output_dir(parent: &Path) -> Result<PathBuf> {
-    static RUN_COUNTER: AtomicU64 = AtomicU64::new(0);
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .context("System clock is before UNIX epoch")?
-        .as_nanos();
-    Ok(parent.join(format!(
-        "run-{stamp}-{}",
-        RUN_COUNTER.fetch_add(1, Ordering::Relaxed)
-    )))
+    crate::history::new_run_dir(parent)
 }
 
 /// Check that the source snapshot used for static discovery is still current.
@@ -540,7 +562,7 @@ fn compact_selection(
         return Ok(None);
     }
     let path = output_dir.join("selection.args");
-    // Insert before the end-of-options marker and original project root.
+    // Insert before the end-of-options marker and Robot's input directory.
     let index = direct
         .iter()
         .position(|arg| arg == "--")
@@ -560,4 +582,30 @@ fn validate_extra_value(option: &str, value: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Scope;
+    #[test]
+    fn scope_labels_are_short_enough_for_a_history_row() {
+        let labels = [
+            Scope::Selected,
+            Scope::Matching,
+            Scope::SelectedMatching,
+            Scope::Project,
+        ]
+        .map(|scope| scope.to_string());
+        assert_eq!(
+            labels,
+            [
+                "Explicit selection",
+                "All matching tests",
+                "Selected matching tests",
+                "Whole project",
+            ]
+        );
+        // A History row gives the scope about 24 cells at 122 columns.
+        assert!(labels.iter().all(|label| label.len() <= 24), "{labels:?}");
+    }
 }

@@ -3,6 +3,7 @@
 use robotrun_core::{
     config::Config,
     discovery::discover,
+    environments::{ActiveEnvironment, EnvReason},
     execution::{
         ExecutionPlan, Scope,
         results::{RunResults, Status, TestResult},
@@ -10,9 +11,10 @@ use robotrun_core::{
     filter::Filter,
     model::{Project, Suite, Test},
     session::{
-        CancelPrompt, Command, CoreEvent, Effect, FilterField, Notice, Operator, ReviewBlocked,
-        RunOutcome, RunPhase, Session, Verdict,
+        CancelPrompt, Command, CoreEvent, Effect, FilterField, Notice, Operator, Restore,
+        ReviewBlocked, RunOutcome, RunPhase, Session, Verdict,
     },
+    state::ProjectState,
     tree::NodeKind,
 };
 use std::{
@@ -34,6 +36,8 @@ enum E {
     RunEnded,
     ShowOutput,
     Exit,
+    /// ADR 0002 effects, by their `Debug` text.
+    Other(String),
 }
 fn e(effects: Vec<Effect>) -> Vec<E> {
     effects
@@ -51,6 +55,7 @@ fn e(effects: Vec<Effect>) -> Vec<E> {
             Effect::RunEnded => E::RunEnded,
             Effect::ShowOutput => E::ShowOutput,
             Effect::Exit => E::Exit,
+            effect => E::Other(format!("{effect:?}")),
         })
         .collect()
 }
@@ -224,10 +229,15 @@ fn result(long_name: &str, status: Status) -> TestResult {
         line: None,
         status,
         message: String::new(),
+        start: None,
+        elapsed: None,
     }
 }
 fn results(tests: Vec<TestResult>) -> Result<RunResults, String> {
-    Ok(RunResults { tests })
+    Ok(RunResults {
+        tests,
+        ..Default::default()
+    })
 }
 fn finish(s: &mut Session, results: Result<RunResults, String>) -> Vec<E> {
     ev(
@@ -541,6 +551,7 @@ fn console_progress_marks_live_status_and_running_test_then_flashes() {
                     message: "late failure".into(),
                     ..result("Project.Suite.Test 0", Status::Fail)
                 }],
+                ..Default::default()
             }),
         },
     );
@@ -2098,4 +2109,130 @@ fn elapsed_is_computed_from_the_instants_passed_in() {
         Duration::from_secs(8),
         "the engine's duration"
     );
+}
+
+// ---- ADR 0002: a session without `restore` behaves as in ADR 0001 ----
+
+#[test]
+fn without_restore_there_is_no_history_state_or_environment() {
+    let (_directory, mut s) = small();
+    assert!(s.history().is_empty());
+    assert!(s.history_entry("run").is_none());
+    assert!(s.viewed().is_none());
+    assert!(!s.results_reset());
+    assert!(s.pending_delete().is_none());
+    assert!(s.test_result(0).is_none());
+    assert!(s.environments().is_empty());
+    assert!(s.active_environment().is_none());
+    assert!(s.environment_warning().is_none());
+    assert_eq!(s.state(), &ProjectState::default());
+    assert_eq!(
+        s.environment(),
+        &ActiveEnvironment::Command {
+            program: "robot".into(),
+            python: false,
+            reason: EnvReason::Path
+        }
+    );
+    assert_eq!(s.viewed_verdict(), Verdict::Idle);
+    // ConfirmRun, Finished and Quit answer exactly as in ADR 0001.
+    assert_eq!(
+        start_node(&mut s, "sub/"),
+        [
+            E::RunStarted,
+            E::Notify(Notice::Launching),
+            E::Start(vec!["id0".into(), "id1".into(), "id2".into()])
+        ]
+    );
+    ev(&mut s, CoreEvent::Launched);
+    assert_eq!(
+        finish(&mut s, results(vec![])),
+        [
+            E::RunEnded,
+            E::Notify(Notice::RunFinished(RunOutcome::Passed))
+        ]
+    );
+    assert_eq!(cmd(&mut s, Command::Quit), [E::Exit]);
+}
+
+#[test]
+fn the_cli_executable_is_the_initial_environment() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = Config {
+        python: Some("/venv/bin/python".into()),
+        executable_override: true,
+        ..Config::default()
+    };
+    let s = Session::new(small_project(directory.path(), &NAMES), config, true);
+    assert_eq!(
+        s.environment(),
+        &ActiveEnvironment::Command {
+            program: "/venv/bin/python".into(),
+            python: true,
+            reason: EnvReason::Cli
+        }
+    );
+}
+
+#[test]
+fn restore_adopts_the_project_state() {
+    let (_directory, mut s) = small();
+    let state = ProjectState {
+        version: 1,
+        collapsed: vec!["dir:sub".into()],
+        ..ProjectState::default()
+    };
+    s.restore(
+        Restore {
+            state_path: Some(PathBuf::from("/state/project.toml")),
+            state: state.clone(),
+            ..Restore::default()
+        },
+        Instant::now(),
+    );
+    assert_eq!(s.state(), &state);
+}
+
+// ---- ADR 0002 D5: the viewed run ----
+
+#[test]
+fn right_after_finished_the_viewed_run_is_the_session_run() {
+    let (_directory, mut s) = small();
+    assert!(!s.viewing_active());
+    start_node(&mut s, "sub/");
+    assert!(s.viewing_active() && s.viewed().is_none());
+    ev(&mut s, CoreEvent::Launched);
+    console(&mut s, false, &SUITE_HEADER);
+    console(&mut s, false, &["Test 1                     | PASS |"]);
+    assert_eq!(s.status_of(1), Some(Status::Pass), "live while active");
+    finish(
+        &mut s,
+        results(vec![
+            result("Project.Suite.Test 2", Status::Fail),
+            result("Project.Suite.Test 0", Status::Pass),
+        ]),
+    );
+    let viewed = s.viewed().expect("the finished run is viewed");
+    let plan = s.run().last_plan.as_ref().unwrap();
+    assert_eq!(viewed.dir, plan.output_dir);
+    assert_eq!(s.history().len(), 1);
+    assert!(!s.viewing_active());
+    let run = s.run();
+    for test in 0..3 {
+        let id = &s.project().tests[test].id;
+        let expected = run.result_by_id.get(id).map(|&i| run.results[i].status);
+        assert_eq!(s.status_of(test), expected, "test {test}");
+        assert_eq!(s.test_result(test).map(|r| r.status), expected);
+    }
+    assert_eq!(s.status_of(1), None, "the console status was provisional");
+    for index in 0..3 {
+        let expected = run
+            .result_by_id
+            .iter()
+            .find(|(_, i)| **i == index)
+            .map(|(id, _)| id.as_str());
+        assert_eq!(s.result_test_id(index), expected);
+    }
+    assert_eq!(s.viewed_verdict(), s.run().verdict());
+    assert_eq!(s.progress(), (1, 1, 0, 2));
 }

@@ -1,16 +1,18 @@
-//! Every documented shortcut, table-driven: in a given context, a key sends
-//! these commands and changes the view state like this.
-use super::{help, shortcuts, theme};
+//! Every key of the keymap table, table-driven: in a given context, a key
+//! sends these commands and changes the view state like this. The coverage
+//! tests check that every binding (so every key the help screen lists) and
+//! every key a footer shows has a case.
+use super::keymap::{self, BINDINGS, Binding, Key};
 use crate::{
-    app::{App, Pane, View},
-    testing::{NAMES, console, finish, result, results, root, small_project, start},
+    app::{App, HistoryFocus, Pane, PickerView, View},
+    config::Layout,
+    testing::{NAMES, app_for, console, finish, result, results, root, small_project, start},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use robotrun_core::{
-    config::Config,
     execution::results::Status,
     protocol::{Command, FilterField, Operator},
-    session::Session,
+    state::FrontendState,
 };
 use std::{collections::BTreeSet, time::Instant};
 use tempfile::TempDir;
@@ -23,7 +25,10 @@ enum At {
     Group,
     Source,
     Output,
-    Results,
+    /// History's list, three runs, the cursor on the middle one.
+    History,
+    /// History's detail of the middle run.
+    HistoryDetail,
     /// An active run, its output focused.
     Running,
     Filters,
@@ -38,13 +43,18 @@ enum At {
     Target,
     /// The stop dialog of an active run.
     Cancel,
+    /// The environment picker.
+    Picker,
+    /// The confirmation of a delete from History.
+    Delete,
 }
-const ALL: [At; 13] = [
+const ALL: [At; 16] = [
     At::Tree,
     At::Group,
     At::Source,
     At::Output,
-    At::Results,
+    At::History,
+    At::HistoryDetail,
     At::Running,
     At::Filters,
     At::FilterInput,
@@ -53,22 +63,31 @@ const ALL: [At; 13] = [
     At::Review,
     At::Target,
     At::Cancel,
+    At::Picker,
+    At::Delete,
 ];
 
 /// The view state a key may change.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Viewed {
     view: View,
     pane: Pane,
     focus: bool,
     input: Option<FilterField>,
     cursor: usize,
-    inspector_scroll: usize,
+    source_scroll: usize,
     help_scroll: usize,
     log_scroll: usize,
     follow_output: bool,
     result_cursor: usize,
     result_scroll: usize,
+    history_focus: HistoryFocus,
+    marks: Vec<String>,
+    failures_only: bool,
+    picker: Option<PickerView>,
+    layout: Option<Layout>,
+    zoomed: bool,
+    split: u16,
     dialog_scroll: usize,
     tag_cursor: usize,
 }
@@ -77,15 +96,22 @@ impl Viewed {
         Self {
             view: app.view,
             pane: app.pane,
-            focus: app.inspector_focus,
+            focus: app.detail_focus,
             input: app.input,
             cursor: app.cursor,
-            inspector_scroll: app.inspector_scroll,
+            source_scroll: app.source_scroll,
             help_scroll: app.help_scroll,
             log_scroll: app.log_scroll,
             follow_output: app.follow_output,
-            result_cursor: app.result_cursor,
-            result_scroll: app.result_scroll,
+            result_cursor: app.history.cursor,
+            result_scroll: app.history.detail_scroll,
+            history_focus: app.history.focus,
+            marks: app.history.marks.clone(),
+            failures_only: app.history.failures_only,
+            picker: app.picker.clone(),
+            layout: app.layout.chosen,
+            zoomed: app.layout.zoomed(),
+            split: app.layout.split,
             dialog_scroll: app.dialog_scroll,
             tag_cursor: app.tag_cursor,
         }
@@ -103,7 +129,7 @@ fn context(at: At) -> (TempDir, App) {
     for tag in ["regression", "smoke"] {
         project.tags.insert(tag.into(), vec![0]);
     }
-    let mut app = App::new(Session::new(project, Config::default(), true));
+    let mut app = app_for(project);
     let lines: Vec<_> = (0..30).map(|i| format!("line {i}")).collect();
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
     match at {
@@ -111,32 +137,43 @@ fn context(at: At) -> (TempDir, App) {
             start(&mut app, "sub/");
             console(&mut app, false, &lines);
         }
-        At::Results => {
-            start(&mut app, "sub/");
-            let statuses = [Status::Pass, Status::Fail, Status::Pass];
-            let tests = (NAMES.iter().zip(statuses))
-                .map(|(name, status)| result(&format!("Project.Suite.{name}"), status))
-                .collect();
-            finish(&mut app, results(tests));
+        At::History | At::HistoryDetail | At::Delete => {
+            for _ in 0..3 {
+                start(&mut app, "sub/");
+                let statuses = [Status::Pass, Status::Fail, Status::Pass];
+                let tests = (NAMES.iter().zip(statuses))
+                    .map(|(name, status)| result(&format!("Project.Suite.{name}"), status))
+                    .collect();
+                finish(&mut app, results(tests));
+            }
+            assert_eq!(app.session.history().len(), 3);
         }
         _ => {
             console(&mut app, false, &lines);
         }
     }
     app.cursor = if at == At::Group { 1 } else { 2 };
-    app.inspector_scroll = 3;
+    app.source_scroll = 3;
     app.help_scroll = 3;
     app.dialog_scroll = 4;
     app.log_scroll = 5;
     app.follow_output = false;
     match at {
         At::Tree | At::Group => {}
-        At::Source => app.show_pane(Pane::Inspector),
-        At::Output | At::Running => app.show_pane(Pane::Execution),
-        At::Results => {
-            app.show_pane(Pane::Results);
-            app.result_cursor = 1;
-            app.result_scroll = 4;
+        At::Source => app.show_pane(Pane::Source),
+        At::Output | At::Running => app.show_pane(Pane::Output),
+        At::History | At::HistoryDetail | At::Delete => {
+            app.show_pane(Pane::History);
+            app.history.cursor = 1;
+            app.history.detail_scroll = 4;
+            if at == At::HistoryDetail {
+                app.history.focus = HistoryFocus::Detail;
+            }
+            if at == At::Delete {
+                press(&mut app, KeyCode::Char('d'));
+                assert!(app.session.pending_delete().is_some());
+                crate::testing::after_pause(&mut app);
+            }
         }
         At::Filters => press(&mut app, KeyCode::Char('f')),
         At::FilterInput => {
@@ -160,27 +197,22 @@ fn context(at: At) -> (TempDir, App) {
             app.dialog_scroll = 4;
         }
         At::Cancel => press(&mut app, KeyCode::Char('c')),
+        At::Picker => {
+            press(&mut app, KeyCode::Char('e'));
+            assert!(app.picker.is_some());
+        }
     }
     (directory, app)
 }
 
 struct Case {
-    /// The help keycaps and shortcut-bar keys this case exercises.
-    docs: &'static [&'static str],
     at: At,
     key: KeyEvent,
     sends: fn(&App) -> Vec<Command>,
     view: fn(&mut Viewed),
 }
-fn case(
-    docs: &'static [&'static str],
-    at: At,
-    key: KeyEvent,
-    sends: fn(&App) -> Vec<Command>,
-    view: fn(&mut Viewed),
-) -> Case {
+fn case(at: At, key: KeyEvent, sends: fn(&App) -> Vec<Command>, view: fn(&mut Viewed)) -> Case {
     Case {
-        docs,
         at,
         key,
         sends,
@@ -203,181 +235,286 @@ fn same(_: &mut Viewed) {}
 fn node(app: &App) -> String {
     app.current_node().unwrap().key.clone()
 }
+/// The History run on `row`.
+fn run(app: &App, row: usize) -> String {
+    app.session.history()[row].id.clone()
+}
+/// The `frontends.tui` table sent when the view changes from the defaults.
+fn saved(layout: Option<&str>, split: i64, tab: &str) -> Vec<Command> {
+    let mut table = toml::Table::new();
+    if let Some(layout) = layout {
+        table.insert("layout".into(), layout.into());
+    }
+    table.insert("split".into(), split.into());
+    table.insert("detail_tab".into(), tab.into());
+    vec![Command::SetFrontendState {
+        frontend: "tui".into(),
+        state: FrontendState(table),
+    }]
+}
 
 #[rustfmt::skip]
 fn cases() -> Vec<Case> {
     use KeyCode::*;
     vec![
-        // ---- Workspace ----
-        case(&["j/k  ↑/↓"], At::Tree, c('j'), nothing, |v| (v.cursor, v.inspector_scroll) = (3, 0)),
-        case(&["j/k  ↑/↓"], At::Tree, c('k'), nothing, |v| (v.cursor, v.inspector_scroll) = (1, 0)),
-        case(&["j/k  ↑/↓"], At::Tree, k(Down), nothing, |v| (v.cursor, v.inspector_scroll) = (3, 0)),
-        case(&["j/k  ↑/↓"], At::Tree, k(Up), nothing, |v| (v.cursor, v.inspector_scroll) = (1, 0)),
-        case(&["j/k  ↑/↓", "↑/↓"], At::Source, c('j'), nothing, |v| v.inspector_scroll = 4),
-        case(&["j/k  ↑/↓", "↑/↓"], At::Source, k(Up), nothing, |v| v.inspector_scroll = 2),
-        case(&["j/k  ↑/↓", "↑/↓"], At::Output, k(Down), nothing, |v| v.log_scroll = 4),
-        case(&["j/k  ↑/↓", "↑/↓"], At::Output, c('k'), nothing, |v| v.log_scroll = 6),
-        case(&["j/k  ↑/↓", "↑/↓"], At::Running, k(Up), nothing, |v| v.log_scroll = 6),
-        case(&["j/k  ↑/↓", "↑/↓"], At::Results, k(Down), nothing, |v| (v.result_cursor, v.result_scroll) = (2, 0)),
-        case(&["j/k  ↑/↓", "↑/↓"], At::Results, c('k'), nothing, |v| (v.result_cursor, v.result_scroll) = (0, 0)),
-        case(&["Tab"], At::Tree, k(Tab), nothing, |v| v.focus = true),
-        case(&["Tab"], At::Source, k(Tab), nothing, |v| v.focus = false),
-        case(&["Tab"], At::Output, k(Tab), nothing, |v| v.focus = false),
-        case(&["Tab"], At::Running, k(Tab), nothing, |v| v.focus = false),
-        case(&["Tab"], At::Results, k(Tab), nothing, |v| v.focus = false),
-        case(&["1  2  3"], At::Tree, c('1'), nothing, |v| v.focus = true),
-        case(&["1  2  3"], At::Tree, c('2'), nothing, |v| (v.pane, v.focus) = (Pane::Execution, true)),
-        case(&["1  2  3"], At::Tree, c('3'), nothing, |v| (v.pane, v.focus) = (Pane::Results, true)),
-        case(&["1  2  3"], At::Tree, c('4'), nothing, |v| (v.pane, v.focus) = (Pane::Results, true)),
-        case(&["[  ]", "[ ]"], At::Source, c('['), nothing, |v| v.pane = Pane::Results),
-        case(&["[  ]", "[ ]"], At::Source, c(']'), nothing, |v| v.pane = Pane::Execution),
-        case(&["[  ]", "[ ]"], At::Output, c(']'), nothing, |v| v.pane = Pane::Results),
-        case(&["[  ]", "[ ]"], At::Running, c('['), nothing, |v| v.pane = Pane::Inspector),
-        case(&["[  ]", "[ ]"], At::Results, c(']'), nothing, |v| v.pane = Pane::Inspector),
-        case(&["[  ]"], At::Tree, c(']'), nothing, |v| (v.pane, v.focus) = (Pane::Execution, true)),
-        case(&["h/l  ←/→"], At::Group, c('h'), |a| vec![Command::SetExpanded { key: node(a), expanded: false }], same),
-        case(&["h/l  ←/→"], At::Group, k(Left), |a| vec![Command::SetExpanded { key: node(a), expanded: false }], same),
-        case(&["h/l  ←/→"], At::Tree, c('h'), nothing, |v| (v.cursor, v.inspector_scroll) = (1, 0)),
-        case(&["h/l  ←/→"], At::Group, c('l'), |a| vec![Command::SetExpanded { key: node(a), expanded: true }], |v| v.inspector_scroll = 0),
-        case(&["h/l  ←/→"], At::Group, k(Right), |a| vec![Command::SetExpanded { key: node(a), expanded: true }], |v| v.inspector_scroll = 0),
-        case(&["-  +"], At::Tree, c('-'), |_| vec![Command::CollapseAll], |v| (v.cursor, v.inspector_scroll) = (0, 0)),
-        case(&["-  +"], At::Tree, c('+'), |_| vec![Command::ExpandAll], |v| v.inspector_scroll = 0),
-        case(&["-  +"], At::Tree, c('='), |_| vec![Command::ExpandAll], |v| v.inspector_scroll = 0),
-        case(&["Enter"], At::Tree, k(Enter), nothing, |v| v.focus = true),
-        case(&["Enter"], At::Group, k(Enter), |a| vec![Command::ToggleExpanded { key: node(a) }], |v| v.inspector_scroll = 0),
-        case(&["Space"], At::Tree, c(' '), |a| vec![Command::ToggleSelection { key: node(a) }], same),
-        case(&["Space"], At::Group, c(' '), |a| vec![Command::ToggleSelection { key: node(a) }], same),
-        case(&["a / u", "a/u"], At::Tree, c('a'), |_| vec![Command::SelectAllMatching], same),
-        case(&["a / u", "a/u"], At::Tree, c('u'), |_| vec![Command::ClearSelection], same),
-        case(&["PgUp/PgDn"], At::Tree, k(PageDown), nothing, |v| (v.cursor, v.inspector_scroll) = (4, 0)),
-        case(&["PgUp/PgDn"], At::Tree, k(PageUp), nothing, |v| (v.cursor, v.inspector_scroll) = (0, 0)),
-        case(&["PgUp/PgDn"], At::Source, k(PageDown), nothing, |v| v.inspector_scroll = 15),
-        case(&["PgUp/PgDn"], At::Source, k(PageUp), nothing, |v| v.inspector_scroll = 0),
-        case(&["PgUp/PgDn"], At::Output, k(PageUp), nothing, |v| v.log_scroll = 17),
-        case(&["PgUp/PgDn"], At::Output, k(PageDown), nothing, |v| (v.log_scroll, v.follow_output) = (0, true)),
-        case(&["PgUp/PgDn"], At::Results, k(PageDown), nothing, |v| v.result_scroll = 16),
-        case(&["PgUp/PgDn"], At::Results, k(PageUp), nothing, |v| v.result_scroll = 0),
-        case(&["R"], At::Tree, c('R'), |_| vec![Command::Refresh], same),
-        case(&["R"], At::Source, c('R'), |_| vec![Command::Refresh], same),
-        // Unlisted siblings of documented keys.
-        case(&[], At::Tree, c('g'), nothing, |v| (v.cursor, v.inspector_scroll) = (0, 0)),
-        case(&[], At::Tree, k(Home), nothing, |v| (v.cursor, v.inspector_scroll) = (0, 0)),
-        case(&[], At::Tree, c('G'), nothing, |v| (v.cursor, v.inspector_scroll) = (4, 0)),
-        case(&[], At::Tree, k(End), nothing, |v| (v.cursor, v.inspector_scroll) = (4, 0)),
-        case(&[], At::Source, c('g'), nothing, |v| v.inspector_scroll = 0),
-        case(&[], At::Source, k(End), nothing, |v| v.inspector_scroll = 16),
-        case(&[], At::Results, k(Home), nothing, |v| (v.result_cursor, v.result_scroll) = (0, 0)),
-        case(&[], At::Results, k(End), nothing, |v| (v.result_cursor, v.result_scroll) = (2, 0)),
-        // ---- Run ----
-        case(&["t"], At::Tree, c('t'), |a| vec![Command::ReviewNode { key: node(a) }], |v| v.dialog_scroll = 0),
-        case(&["t"], At::Group, c('t'), |a| vec![Command::ReviewNode { key: node(a) }], |v| v.dialog_scroll = 0),
-        case(&["t"], At::Source, c('t'), |a| vec![Command::ReviewNode { key: node(a) }], |v| v.dialog_scroll = 0),
-        case(&["r"], At::Tree, c('r'), |_| vec![Command::ReviewSelection], |v| v.dialog_scroll = 0),
-        case(&["r"], At::Source, c('r'), |_| vec![Command::ReviewSelection], |v| v.dialog_scroll = 0),
-        case(&["r"], At::Running, c('r'), |_| vec![Command::ReviewLastRun], |v| v.dialog_scroll = 0),
-        case(&["s"], At::Tree, c('s'), |_| vec![Command::CycleScope { forward: true }], same),
-        case(&["←/→"], At::Review, k(Left), |_| vec![Command::CycleScope { forward: false }], |v| v.dialog_scroll = 0),
-        case(&["←/→"], At::Review, k(Right), |_| vec![Command::CycleScope { forward: true }], |v| v.dialog_scroll = 0),
-        case(&["←/→"], At::Review, c('h'), |_| vec![Command::CycleScope { forward: false }], |v| v.dialog_scroll = 0),
-        case(&["←/→"], At::Review, c('l'), |_| vec![Command::CycleScope { forward: true }], |v| v.dialog_scroll = 0),
-        case(&["←/→"], At::Review, k(Tab), |_| vec![Command::CycleScope { forward: true }], |v| v.dialog_scroll = 0),
-        case(&["←/→"], At::Review, c('s'), |_| vec![Command::CycleScope { forward: true }], |v| v.dialog_scroll = 0),
-        case(&["←/→"], At::Target, k(Left), nothing, same),
-        case(&["←/→"], At::Target, k(Right), nothing, same),
-        case(&["Enter / Esc", "⏎"], At::Review, k(Enter), |_| vec![Command::ConfirmRun], same),
-        case(&["Enter / Esc", "⏎"], At::Target, k(Enter), |_| vec![Command::ConfirmRun], same),
-        case(&["Enter / Esc", "Esc"], At::Review, k(Esc), |_| vec![Command::CloseReview], same),
-        case(&["Enter / Esc", "Esc"], At::Target, k(Esc), |_| vec![Command::CloseReview], same),
-        case(&[], At::Review, c('q'), |_| vec![Command::CloseReview], same),
-        case(&["↑/↓"], At::Review, k(Down), nothing, |v| v.dialog_scroll = 5),
-        case(&["↑/↓"], At::Review, c('k'), nothing, |v| v.dialog_scroll = 3),
-        case(&["↑/↓"], At::Target, k(Up), nothing, |v| v.dialog_scroll = 3),
-        case(&["↑/↓"], At::Target, c('j'), nothing, |v| v.dialog_scroll = 5),
-        case(&[], At::Review, k(PageDown), nothing, |v| v.dialog_scroll = 19),
-        case(&[], At::Review, k(PageUp), nothing, |v| v.dialog_scroll = 0),
-        case(&["G"], At::Output, c('G'), nothing, |v| (v.log_scroll, v.follow_output) = (0, true)),
-        case(&["G"], At::Running, c('G'), nothing, |v| (v.log_scroll, v.follow_output) = (0, true)),
-        case(&["G"], At::Output, k(End), nothing, |v| (v.log_scroll, v.follow_output) = (0, true)),
-        case(&[], At::Output, c('g'), nothing, |v| v.log_scroll = 29),
-        case(&[], At::Running, k(Home), nothing, |v| v.log_scroll = 29),
-        case(&["c"], At::Running, c('c'), |_| vec![Command::RequestCancel], same),
-        case(&["c"], At::Tree, c('c'), |_| vec![Command::RequestCancel], same),
-        case(&["r in Output", "r"], At::Output, c('r'), |_| vec![Command::ReviewLastRun], |v| v.dialog_scroll = 0),
-        case(&["t in Results", "t/⏎"], At::Results, c('t'), |_| vec![Command::ReviewResult { index: 1 }], |v| v.dialog_scroll = 0),
-        case(&["t in Results", "t/⏎"], At::Results, k(Enter), |_| vec![Command::ReviewResult { index: 1 }], |v| v.dialog_scroll = 0),
-        case(&["F"], At::Results, c('F'), |_| vec![Command::ReviewFailed], |v| v.dialog_scroll = 0),
-        case(&["F"], At::Tree, c('F'), |_| vec![Command::ReviewFailed], |v| v.dialog_scroll = 0),
-        // ---- Filter popup ----
-        case(&["f"], At::Tree, c('f'), |_| vec![Command::BeginFilterEdit], |v| v.view = View::Filters),
-        case(&["f"], At::Source, c('f'), |_| vec![Command::BeginFilterEdit], |v| v.view = View::Filters),
-        case(&["f"], At::Filters, c('f'), |_| vec![Command::CancelFilterEdit], |v| v.view = View::Explorer),
-        case(&["/  s  d", "/"], At::Tree, c('/'), nothing, |v| v.input = Some(FilterField::Search)),
-        case(&["/  s  d"], At::Filters, c('/'), nothing, |v| v.input = Some(FilterField::Search)),
-        case(&["/  s  d"], At::Filters, c('s'), nothing, |v| v.input = Some(FilterField::Suite)),
-        case(&["/  s  d"], At::Filters, c('d'), nothing, |v| v.input = Some(FilterField::Directory)),
-        case(&["e"], At::Filters, c('e'), nothing, |v| v.input = Some(FilterField::Expression)),
-        case(&["j/k Space"], At::Filters, c('j'), nothing, |v| v.tag_cursor = 1),
-        case(&["j/k Space"], At::Filters, c('k'), nothing, same),
-        case(&["j/k Space", "Space"], At::Filters, c(' '), |_| vec![Command::AddTag { tag: "regression".into() }], same),
-        case(&["& | ! ( )"], At::Filters, c('&'), |_| vec![Command::AppendOperator(Operator::And)], same),
-        case(&["& | ! ( )"], At::Filters, c('|'), |_| vec![Command::AppendOperator(Operator::Or)], same),
-        case(&["& | ! ( )"], At::Filters, c('!'), |_| vec![Command::AppendOperator(Operator::Not)], same),
-        case(&["& | ! ( )"], At::Filters, c('('), |_| vec![Command::AppendOperator(Operator::Open)], same),
-        case(&["& | ! ( )"], At::Filters, c(')'), |_| vec![Command::AppendOperator(Operator::Close)], same),
-        case(&[], At::Filters, k(Backspace), |_| vec![Command::RemoveLastTerm], same),
-        case(&[], At::Filters, c('u'), |_| vec![Command::ClearFilter], same),
-        case(&["Tab"], At::Filters, k(Tab), nothing, |v| v.input = Some(FilterField::Search)),
-        case(&["Tab"], At::Filters, k(BackTab), nothing, |v| v.input = Some(FilterField::Search)),
-        case(&["Tab"], At::FilterInput, k(Tab), nothing, |v| v.input = None),
-        case(&["Enter", "⏎"], At::Filters, k(Enter), |_| vec![Command::ApplyFilterEdit], |v| v.view = View::Explorer),
-        case(&["Enter", "⏎"], At::FilterInput, k(Enter), nothing, |v| v.input = None),
-        case(&["⏎"], At::SearchInput, k(Enter), nothing, |v| v.input = None),
-        case(&["Ctrl+Enter"], At::FilterInput, ctrl(Enter), |_| vec![Command::ApplyFilterEdit], |v| (v.view, v.input) = (View::Explorer, None)),
-        case(&["Ctrl+Enter"], At::SearchInput, ctrl(Enter), nothing, |v| v.input = None),
-        case(&["Esc"], At::FilterInput, k(Esc), nothing, |v| v.input = None),
-        case(&["Esc"], At::SearchInput, k(Esc), nothing, |v| v.input = None),
-        case(&["Esc"], At::Filters, k(Esc), |_| vec![Command::CancelFilterEdit], |v| v.view = View::Explorer),
-        case(&[], At::Filters, c('q'), |_| vec![Command::CancelFilterEdit], |v| v.view = View::Explorer),
-        case(&[], At::FilterInput, c('q'), |_| vec![Command::SetFilterField { field: FilterField::Expression, value: "smokeq".into() }], same),
-        case(&[], At::FilterInput, k(Backspace), |_| vec![Command::SetFilterField { field: FilterField::Expression, value: "smok".into() }], same),
-        case(&[], At::SearchInput, c('j'), |_| vec![Command::SetFilterField { field: FilterField::Search, value: "Tej".into() }], same),
-        // ---- General ----
-        case(&["? / Esc", "?"], At::Tree, c('?'), nothing, |v| (v.view, v.help_scroll) = (View::Help, 0)),
-        case(&["? / Esc", "?"], At::Source, c('?'), nothing, |v| (v.view, v.help_scroll) = (View::Help, 0)),
-        case(&["?"], At::Output, c('?'), nothing, |v| (v.view, v.help_scroll) = (View::Help, 0)),
-        case(&["?"], At::Running, c('?'), nothing, |v| (v.view, v.help_scroll) = (View::Help, 0)),
-        case(&["?"], At::Results, c('?'), nothing, |v| (v.view, v.help_scroll) = (View::Help, 0)),
-        case(&["? / Esc", "Esc / ?"], At::Help, c('?'), nothing, |v| v.view = View::Explorer),
-        case(&["? / Esc", "Esc / ?", "Esc"], At::Help, k(Esc), nothing, |v| v.view = View::Explorer),
-        case(&["? / Esc"], At::Source, k(Esc), nothing, |v| v.focus = false),
-        case(&["q / Ctrl+C", "q"], At::Tree, c('q'), |_| vec![Command::Quit], same),
-        case(&["q / Ctrl+C", "q"], At::Source, c('q'), |_| vec![Command::Quit], same),
-        case(&["q"], At::Output, c('q'), |_| vec![Command::Quit], same),
-        case(&["q / Ctrl+C", "q"], At::Running, c('q'), |_| vec![Command::Quit], same),
-        case(&["q"], At::Results, c('q'), |_| vec![Command::Quit], same),
-        case(&["q / Ctrl+C"], At::Tree, ctrl(Char('c')), |_| vec![Command::Quit], same),
-        case(&["q / Ctrl+C"], At::Running, ctrl(Char('c')), |_| vec![Command::Quit], same),
-        case(&["q / Ctrl+C"], At::Filters, ctrl(Char('c')), |_| vec![Command::Quit], same),
-        case(&["q / Ctrl+C"], At::Help, ctrl(Char('c')), |_| vec![Command::Quit], same),
-        case(&["q / Ctrl+C"], At::SearchInput, ctrl(Char('c')), nothing, same),
-        case(&["q / Ctrl+C"], At::Review, ctrl(Char('c')), nothing, same),
-        case(&[], At::Help, c('q'), nothing, |v| v.view = View::Explorer),
-        case(&["Ctrl+U"], At::FilterInput, ctrl(Char('u')), |_| vec![Command::SetFilterField { field: FilterField::Expression, value: String::new() }], same),
-        case(&["Ctrl+U"], At::SearchInput, ctrl(Char('u')), |_| vec![Command::SetFilterField { field: FilterField::Search, value: String::new() }], same),
-        // ---- Help footer ----
-        case(&["↑/↓ PgUp/PgDn", "↑/↓"], At::Help, k(Down), nothing, |v| v.help_scroll = 4),
-        case(&["↑/↓ PgUp/PgDn", "↑/↓"], At::Help, c('k'), nothing, |v| v.help_scroll = 2),
-        case(&["↑/↓ PgUp/PgDn"], At::Help, k(PageDown), nothing, |v| v.help_scroll = 15),
-        case(&["↑/↓ PgUp/PgDn"], At::Help, k(PageUp), nothing, |v| v.help_scroll = 0),
-        case(&[], At::Help, c('G'), nothing, |v| v.help_scroll = 45),
-        case(&[], At::Help, k(Home), nothing, |v| v.help_scroll = 0),
-        // ---- Stop dialog ----
-        case(&["⏎/y"], At::Cancel, k(Enter), |_| vec![Command::ConfirmCancel], same),
-        case(&["⏎/y"], At::Cancel, c('y'), |_| vec![Command::ConfirmCancel], same),
-        case(&["Esc/n"], At::Cancel, k(Esc), |_| vec![Command::DismissCancel], same),
-        case(&["Esc/n"], At::Cancel, c('n'), |_| vec![Command::DismissCancel], same),
-        case(&[], At::Cancel, c('q'), nothing, same),
-        case(&[], At::Cancel, c('c'), nothing, same),
+        // ---- anywhere ----
+        case(At::Tree, c('q'), |_| vec![Command::Quit], same),
+        case(At::Source, c('q'), |_| vec![Command::Quit], same),
+        case(At::Output, c('q'), |_| vec![Command::Quit], same),
+        case(At::Running, c('q'), |_| vec![Command::Quit], same),
+        case(At::History, c('q'), |_| vec![Command::Quit], same),
+        case(At::HistoryDetail, c('q'), |_| vec![Command::Quit], same),
+        case(At::Tree, ctrl(Char('c')), |_| vec![Command::Quit], same),
+        case(At::Running, ctrl(Char('c')), |_| vec![Command::Quit], same),
+        case(At::Tree, c('?'), nothing, |v| (v.view, v.help_scroll) = (View::Help, 0)),
+        case(At::Source, c('?'), nothing, |v| (v.view, v.help_scroll) = (View::Help, 0)),
+        case(At::Output, c('?'), nothing, |v| (v.view, v.help_scroll) = (View::Help, 0)),
+        case(At::Running, c('?'), nothing, |v| (v.view, v.help_scroll) = (View::Help, 0)),
+        case(At::History, c('?'), nothing, |v| (v.view, v.help_scroll) = (View::Help, 0)),
+        case(At::HistoryDetail, c('?'), nothing, |v| (v.view, v.help_scroll) = (View::Help, 0)),
+        case(At::Tree, c('1'), nothing, |v| v.focus = true),
+        case(At::Tree, c('2'), |_| saved(None, 42, "output"), |v| (v.pane, v.focus) = (Pane::Output, true)),
+        case(At::Tree, c('3'), |_| saved(None, 42, "history"), |v| (v.pane, v.focus) = (Pane::History, true)),
+        case(At::Tree, c('4'), |_| saved(None, 42, "history"), |v| (v.pane, v.focus) = (Pane::History, true)),
+        case(At::Source, c('['), |_| saved(None, 42, "history"), |v| v.pane = Pane::History),
+        case(At::Source, c(']'), |_| saved(None, 42, "output"), |v| v.pane = Pane::Output),
+        case(At::Output, c(']'), |_| saved(None, 42, "history"), |v| v.pane = Pane::History),
+        case(At::Running, c('['), nothing, |v| v.pane = Pane::Source),
+        case(At::History, c(']'), nothing, |v| v.pane = Pane::Source),
+        case(At::Tree, c(']'), |_| saved(None, 42, "output"), |v| (v.pane, v.focus) = (Pane::Output, true)),
+        case(At::Tree, c('H'), |_| saved(None, 42, "history"), |v| (v.pane, v.focus) = (Pane::History, true)),
+        case(At::HistoryDetail, c('H'), |_| saved(None, 42, "history"), |v| v.history_focus = HistoryFocus::List),
+        case(At::Tree, c('e'), nothing, |v| v.picker = Some(PickerView::default())),
+        case(At::Source, c('e'), nothing, |v| v.picker = Some(PickerView::default())),
+        case(At::Tree, c('X'), |_| vec![Command::ResetResults], same),
+        case(At::History, c('X'), |_| vec![Command::ResetResults], same),
+        // A zoom is not remembered, so it saves nothing.
+        case(At::Tree, c('z'), nothing, |v| (v.layout, v.zoomed) = (Some(Layout::Explorer), true)),
+        case(At::Source, c('z'), nothing, |v| (v.layout, v.zoomed) = (Some(Layout::Detail), true)),
+        case(At::Tree, c('\\'), |_| saved(Some("stacked"), 42, "source"), |v| v.layout = Some(Layout::Stacked)),
+        case(At::Tree, c('<'), |_| saved(None, 37, "source"), |v| v.split = 37),
+        case(At::Tree, c('>'), |_| saved(None, 47, "source"), |v| v.split = 47),
+        case(At::Tree, k(Tab), nothing, |v| v.focus = true),
+        case(At::Source, k(Tab), nothing, |v| v.focus = false),
+        case(At::Output, k(Tab), nothing, |v| v.focus = false),
+        case(At::Running, k(Tab), nothing, |v| v.focus = false),
+        case(At::History, k(Tab), nothing, |v| v.focus = false),
+        case(At::HistoryDetail, k(Tab), nothing, |v| v.focus = false),
+        case(At::Source, k(Esc), nothing, |v| v.focus = false),
+        case(At::History, k(Esc), nothing, |v| v.focus = false),
+        case(At::Tree, c('f'), |_| vec![Command::BeginFilterEdit], |v| v.view = View::Filters),
+        case(At::Source, c('f'), |_| vec![Command::BeginFilterEdit], |v| v.view = View::Filters),
+        case(At::Tree, c('/'), nothing, |v| v.input = Some(FilterField::Search)),
+        case(At::Tree, c('r'), |_| vec![Command::ReviewSelection], |v| v.dialog_scroll = 0),
+        case(At::Source, c('r'), |_| vec![Command::ReviewSelection], |v| v.dialog_scroll = 0),
+        case(At::Tree, c('t'), |a| vec![Command::ReviewNode { key: node(a) }], |v| v.dialog_scroll = 0),
+        case(At::Group, c('t'), |a| vec![Command::ReviewNode { key: node(a) }], |v| v.dialog_scroll = 0),
+        case(At::Source, c('t'), |a| vec![Command::ReviewNode { key: node(a) }], |v| v.dialog_scroll = 0),
+        case(At::Tree, c('F'), |_| vec![Command::ReviewFailed], |v| v.dialog_scroll = 0),
+        case(At::History, c('F'), |_| vec![Command::ReviewFailed], |v| v.dialog_scroll = 0),
+        case(At::HistoryDetail, c('F'), |_| vec![Command::ReviewFailed], |v| v.dialog_scroll = 0),
+        case(At::Tree, c('R'), |_| vec![Command::Refresh, Command::RefreshHistory], same),
+        case(At::Source, c('R'), |_| vec![Command::Refresh, Command::RefreshHistory], same),
+        // A run refreshes nothing; the session says why.
+        case(At::Running, c('R'), |_| vec![Command::Refresh], same),
+        case(At::Running, c('c'), |_| vec![Command::RequestCancel], same),
+        case(At::Tree, c('c'), |_| vec![Command::RequestCancel], same),
+        // The clipboard is an escape sequence and a toast, not view state.
+        case(At::Tree, c('y'), nothing, same),
+        case(At::Output, c('y'), nothing, same),
+        case(At::History, c('y'), nothing, same),
+        case(At::HistoryDetail, c('y'), nothing, same),
+        // ---- explorer ----
+        case(At::Tree, c('j'), nothing, |v| (v.cursor, v.source_scroll) = (3, 0)),
+        case(At::Tree, c('k'), nothing, |v| (v.cursor, v.source_scroll) = (1, 0)),
+        case(At::Tree, k(Down), nothing, |v| (v.cursor, v.source_scroll) = (3, 0)),
+        case(At::Tree, k(Up), nothing, |v| (v.cursor, v.source_scroll) = (1, 0)),
+        case(At::Tree, k(PageDown), nothing, |v| (v.cursor, v.source_scroll) = (4, 0)),
+        case(At::Tree, k(PageUp), nothing, |v| (v.cursor, v.source_scroll) = (0, 0)),
+        case(At::Tree, c('g'), nothing, |v| (v.cursor, v.source_scroll) = (0, 0)),
+        case(At::Tree, k(Home), nothing, |v| (v.cursor, v.source_scroll) = (0, 0)),
+        case(At::Tree, c('G'), nothing, |v| (v.cursor, v.source_scroll) = (4, 0)),
+        case(At::Tree, k(End), nothing, |v| (v.cursor, v.source_scroll) = (4, 0)),
+        case(At::Group, c('h'), |a| vec![Command::SetExpanded { key: node(a), expanded: false }], same),
+        case(At::Group, k(Left), |a| vec![Command::SetExpanded { key: node(a), expanded: false }], same),
+        case(At::Tree, c('h'), nothing, |v| (v.cursor, v.source_scroll) = (1, 0)),
+        case(At::Group, c('l'), |a| vec![Command::SetExpanded { key: node(a), expanded: true }], |v| v.source_scroll = 0),
+        case(At::Group, k(Right), |a| vec![Command::SetExpanded { key: node(a), expanded: true }], |v| v.source_scroll = 0),
+        case(At::Tree, k(Enter), nothing, |v| v.focus = true),
+        case(At::Group, k(Enter), |a| vec![Command::ToggleExpanded { key: node(a) }], |v| v.source_scroll = 0),
+        case(At::Tree, c('-'), |_| vec![Command::CollapseAll], |v| (v.cursor, v.source_scroll) = (0, 0)),
+        case(At::Tree, c('+'), |_| vec![Command::ExpandAll], |v| v.source_scroll = 0),
+        case(At::Tree, c('='), |_| vec![Command::ExpandAll], |v| v.source_scroll = 0),
+        case(At::Tree, c(' '), |a| vec![Command::ToggleSelection { key: node(a) }], same),
+        case(At::Group, c(' '), |a| vec![Command::ToggleSelection { key: node(a) }], same),
+        case(At::Tree, c('a'), |_| vec![Command::SelectAllMatching], same),
+        case(At::Tree, c('u'), |_| vec![Command::ClearSelection], same),
+        case(At::Tree, c('s'), |_| vec![Command::CycleScope { forward: true }], same),
+        // ---- source ----
+        case(At::Source, c('j'), nothing, |v| v.source_scroll = 4),
+        case(At::Source, k(Down), nothing, |v| v.source_scroll = 4),
+        case(At::Source, c('k'), nothing, |v| v.source_scroll = 2),
+        case(At::Source, k(Up), nothing, |v| v.source_scroll = 2),
+        case(At::Source, k(PageDown), nothing, |v| v.source_scroll = 15),
+        case(At::Source, k(PageUp), nothing, |v| v.source_scroll = 0),
+        case(At::Source, c('g'), nothing, |v| v.source_scroll = 0),
+        case(At::Source, k(Home), nothing, |v| v.source_scroll = 0),
+        case(At::Source, c('G'), nothing, |v| v.source_scroll = usize::from(u16::MAX)),
+        case(At::Source, k(End), nothing, |v| v.source_scroll = usize::from(u16::MAX)),
+        // No run is viewed: a toast says so.
+        case(At::Source, k(Enter), nothing, same),
+        case(At::Source, c('Y'), nothing, same),
+        // ---- output ----
+        case(At::Output, c('r'), |_| vec![Command::ReviewLastRun], |v| v.dialog_scroll = 0),
+        case(At::Running, c('r'), |_| vec![Command::ReviewLastRun], |v| v.dialog_scroll = 0),
+        case(At::Output, k(Down), nothing, |v| v.log_scroll = 4),
+        case(At::Output, c('j'), nothing, |v| v.log_scroll = 4),
+        case(At::Output, c('k'), nothing, |v| v.log_scroll = 6),
+        case(At::Running, k(Up), nothing, |v| v.log_scroll = 6),
+        case(At::Running, c('j'), nothing, |v| v.log_scroll = 4),
+        case(At::Output, k(PageUp), nothing, |v| v.log_scroll = 17),
+        case(At::Output, k(PageDown), nothing, |v| (v.log_scroll, v.follow_output) = (0, true)),
+        case(At::Output, c('g'), nothing, |v| v.log_scroll = 29),
+        case(At::Running, k(Home), nothing, |v| v.log_scroll = 29),
+        case(At::Output, c('G'), nothing, |v| (v.log_scroll, v.follow_output) = (0, true)),
+        case(At::Running, c('G'), nothing, |v| (v.log_scroll, v.follow_output) = (0, true)),
+        case(At::Output, k(End), nothing, |v| (v.log_scroll, v.follow_output) = (0, true)),
+        // ---- history list ----
+        case(At::History, k(Enter), |a| vec![Command::ViewRun { id: run(a, 1) }], same),
+        case(At::History, c(' '), nothing, |v| v.marks = vec![]),
+        case(At::History, c('m'), |_| vec![Command::MergeRuns { ids: vec![] }], |v| v.dialog_scroll = 0),
+        case(At::History, c('p'), |a| vec![Command::TogglePin { id: run(a, 1) }], same),
+        case(At::History, c('d'), |a| vec![Command::DeleteRuns { ids: vec![run(a, 1)] }], same),
+        case(At::History, c('l'), nothing, |v| v.history_focus = HistoryFocus::Detail),
+        case(At::History, k(Right), nothing, |v| v.history_focus = HistoryFocus::Detail),
+        case(At::History, c('j'), |a| vec![Command::FocusRun { id: run(a, 2) }], |v| (v.result_cursor, v.result_scroll) = (2, 0)),
+        case(At::History, k(Down), |a| vec![Command::FocusRun { id: run(a, 2) }], |v| (v.result_cursor, v.result_scroll) = (2, 0)),
+        case(At::History, c('k'), |a| vec![Command::FocusRun { id: run(a, 0) }], |v| (v.result_cursor, v.result_scroll) = (0, 0)),
+        case(At::History, k(Up), |a| vec![Command::FocusRun { id: run(a, 0) }], |v| (v.result_cursor, v.result_scroll) = (0, 0)),
+        case(At::History, c('g'), |a| vec![Command::FocusRun { id: run(a, 0) }], |v| (v.result_cursor, v.result_scroll) = (0, 0)),
+        case(At::History, k(Home), |a| vec![Command::FocusRun { id: run(a, 0) }], |v| (v.result_cursor, v.result_scroll) = (0, 0)),
+        case(At::History, c('G'), |a| vec![Command::FocusRun { id: run(a, 2) }], |v| (v.result_cursor, v.result_scroll) = (2, 0)),
+        case(At::History, k(End), |a| vec![Command::FocusRun { id: run(a, 2) }], |v| (v.result_cursor, v.result_scroll) = (2, 0)),
+        // ---- history detail ----
+        case(At::HistoryDetail, c('x'), nothing, |v| (v.failures_only, v.result_scroll) = (true, 0)),
+        // The demo runs never wrote a report: a toast says so, nothing opens.
+        case(At::HistoryDetail, c('o'), nothing, same),
+        case(At::HistoryDetail, c('O'), nothing, same),
+        case(At::HistoryDetail, c('h'), nothing, |v| v.history_focus = HistoryFocus::List),
+        case(At::HistoryDetail, k(Left), nothing, |v| v.history_focus = HistoryFocus::List),
+        case(At::HistoryDetail, c('j'), nothing, |v| v.result_scroll = 5),
+        case(At::HistoryDetail, k(Down), nothing, |v| v.result_scroll = 5),
+        case(At::HistoryDetail, c('k'), nothing, |v| v.result_scroll = 3),
+        case(At::HistoryDetail, k(Up), nothing, |v| v.result_scroll = 3),
+        case(At::HistoryDetail, k(PageDown), nothing, |v| v.result_scroll = 16),
+        case(At::HistoryDetail, k(PageUp), nothing, |v| v.result_scroll = 0),
+        // ---- environment picker ----
+        case(At::Picker, k(Enter), |_| vec![Command::SelectRobotCommand], |v| v.picker = None),
+        case(At::Picker, k(Down), nothing, same),
+        case(At::Picker, ctrl(Char('n')), nothing, same),
+        case(At::Picker, k(Up), nothing, same),
+        case(At::Picker, ctrl(Char('p')), nothing, same),
+        case(At::Picker, ctrl(Char('r')), |_| vec![Command::RefreshEnvironments], same),
+        case(At::Picker, k(Esc), nothing, |v| v.picker = None),
+        case(At::Picker, k(Backspace), nothing, same),
+        // Typing filters: no key quits or moves.
+        case(At::Picker, c('q'), nothing, |v| v.picker = Some(PickerView { query: "q".into(), cursor: 0 })),
+        case(At::Picker, c('j'), nothing, |v| v.picker = Some(PickerView { query: "j".into(), cursor: 0 })),
+        // ---- delete confirm ----
+        case(At::Delete, c('y'), |_| vec![Command::ConfirmDelete], same),
+        // Enter (a habit, the end of a paste) never deletes.
+        case(At::Delete, k(Enter), nothing, same),
+        case(At::Delete, c('n'), |_| vec![Command::DismissDelete], same),
+        case(At::Delete, k(Esc), |_| vec![Command::DismissDelete], same),
+        case(At::Delete, c('q'), nothing, same),
+        case(At::Delete, c('j'), nothing, |v| v.dialog_scroll = 1),
+        case(At::Delete, k(Down), nothing, |v| v.dialog_scroll = 1),
+        case(At::Delete, c('k'), nothing, same),
+        case(At::Delete, k(Up), nothing, same),
+        case(At::Delete, k(PageDown), nothing, |v| v.dialog_scroll = 12),
+        case(At::Delete, k(PageUp), nothing, same),
+        // ---- review ----
+        case(At::Review, k(Left), |_| vec![Command::CycleScope { forward: false }], |v| v.dialog_scroll = 0),
+        case(At::Review, k(Right), |_| vec![Command::CycleScope { forward: true }], |v| v.dialog_scroll = 0),
+        case(At::Review, c('h'), |_| vec![Command::CycleScope { forward: false }], |v| v.dialog_scroll = 0),
+        case(At::Review, c('l'), |_| vec![Command::CycleScope { forward: true }], |v| v.dialog_scroll = 0),
+        case(At::Review, k(Tab), |_| vec![Command::CycleScope { forward: true }], |v| v.dialog_scroll = 0),
+        case(At::Review, c('s'), |_| vec![Command::CycleScope { forward: true }], |v| v.dialog_scroll = 0),
+        case(At::Target, k(Left), nothing, same),
+        case(At::Target, k(Right), nothing, same),
+        case(At::Review, k(Enter), |_| vec![Command::ConfirmRun], same),
+        case(At::Target, k(Enter), |_| vec![Command::ConfirmRun], same),
+        case(At::Review, k(Esc), |_| vec![Command::CloseReview], same),
+        case(At::Target, k(Esc), |_| vec![Command::CloseReview], same),
+        case(At::Review, c('q'), |_| vec![Command::CloseReview], same),
+        case(At::Review, k(Down), nothing, |v| v.dialog_scroll = 5),
+        case(At::Review, c('k'), nothing, |v| v.dialog_scroll = 3),
+        case(At::Target, k(Up), nothing, |v| v.dialog_scroll = 3),
+        case(At::Target, c('j'), nothing, |v| v.dialog_scroll = 5),
+        case(At::Review, k(PageDown), nothing, |v| v.dialog_scroll = 19),
+        case(At::Review, k(PageUp), nothing, |v| v.dialog_scroll = 0),
+        case(At::Review, ctrl(Char('c')), nothing, same),
+        // ---- stop dialog ----
+        case(At::Cancel, k(Enter), |_| vec![Command::ConfirmCancel], same),
+        case(At::Cancel, c('y'), |_| vec![Command::ConfirmCancel], same),
+        case(At::Cancel, k(Esc), |_| vec![Command::DismissCancel], same),
+        case(At::Cancel, c('n'), |_| vec![Command::DismissCancel], same),
+        case(At::Cancel, c('q'), nothing, same),
+        case(At::Cancel, c('c'), nothing, same),
+        // ---- filters ----
+        case(At::Filters, c('f'), |_| vec![Command::CancelFilterEdit], |v| v.view = View::Explorer),
+        case(At::Filters, c('/'), nothing, |v| v.input = Some(FilterField::Search)),
+        case(At::Filters, c('s'), nothing, |v| v.input = Some(FilterField::Suite)),
+        case(At::Filters, c('d'), nothing, |v| v.input = Some(FilterField::Directory)),
+        case(At::Filters, c('e'), nothing, |v| v.input = Some(FilterField::Expression)),
+        case(At::Filters, c('j'), nothing, |v| v.tag_cursor = 1),
+        case(At::Filters, k(Down), nothing, |v| v.tag_cursor = 1),
+        case(At::Filters, c('k'), nothing, same),
+        case(At::Filters, k(Up), nothing, same),
+        case(At::Filters, c(' '), |_| vec![Command::AddTag { tag: "regression".into() }], same),
+        case(At::Filters, c('&'), |_| vec![Command::AppendOperator(Operator::And)], same),
+        case(At::Filters, c('|'), |_| vec![Command::AppendOperator(Operator::Or)], same),
+        case(At::Filters, c('!'), |_| vec![Command::AppendOperator(Operator::Not)], same),
+        case(At::Filters, c('('), |_| vec![Command::AppendOperator(Operator::Open)], same),
+        case(At::Filters, c(')'), |_| vec![Command::AppendOperator(Operator::Close)], same),
+        case(At::Filters, k(Backspace), |_| vec![Command::RemoveLastTerm], same),
+        case(At::Filters, c('u'), |_| vec![Command::ClearFilter], same),
+        case(At::Filters, k(Tab), nothing, |v| v.input = Some(FilterField::Search)),
+        case(At::Filters, k(BackTab), nothing, |v| v.input = Some(FilterField::Search)),
+        case(At::Filters, k(Enter), |_| vec![Command::ApplyFilterEdit], |v| v.view = View::Explorer),
+        case(At::Filters, k(Esc), |_| vec![Command::CancelFilterEdit], |v| v.view = View::Explorer),
+        case(At::Filters, c('q'), |_| vec![Command::CancelFilterEdit], |v| v.view = View::Explorer),
+        case(At::Filters, ctrl(Char('c')), |_| vec![Command::Quit], same),
+        // ---- filter text ----
+        case(At::FilterInput, k(Tab), nothing, |v| v.input = None),
+        case(At::FilterInput, k(Enter), nothing, |v| v.input = None),
+        case(At::SearchInput, k(Enter), nothing, |v| v.input = None),
+        case(At::FilterInput, ctrl(Enter), |_| vec![Command::ApplyFilterEdit], |v| (v.view, v.input) = (View::Explorer, None)),
+        case(At::SearchInput, ctrl(Enter), nothing, |v| v.input = None),
+        case(At::SearchInput, k(Tab), nothing, same),
+        case(At::FilterInput, k(Esc), nothing, |v| v.input = None),
+        case(At::SearchInput, k(Esc), nothing, |v| v.input = None),
+        case(At::FilterInput, c('q'), |_| vec![Command::SetFilterField { field: FilterField::Expression, value: "smokeq".into() }], same),
+        case(At::FilterInput, k(Backspace), |_| vec![Command::SetFilterField { field: FilterField::Expression, value: "smok".into() }], same),
+        case(At::SearchInput, c('j'), |_| vec![Command::SetFilterField { field: FilterField::Search, value: "Tej".into() }], same),
+        case(At::SearchInput, ctrl(Char('c')), nothing, same),
+        case(At::FilterInput, ctrl(Char('u')), |_| vec![Command::SetFilterField { field: FilterField::Expression, value: String::new() }], same),
+        case(At::SearchInput, ctrl(Char('u')), |_| vec![Command::SetFilterField { field: FilterField::Search, value: String::new() }], same),
+        // ---- help ----
+        case(At::Help, c('?'), nothing, |v| v.view = View::Explorer),
+        case(At::Help, k(Esc), nothing, |v| v.view = View::Explorer),
+        case(At::Help, c('q'), nothing, |v| v.view = View::Explorer),
+        case(At::Help, k(Down), nothing, |v| v.help_scroll = 4),
+        case(At::Help, c('j'), nothing, |v| v.help_scroll = 4),
+        case(At::Help, c('k'), nothing, |v| v.help_scroll = 2),
+        case(At::Help, k(Up), nothing, |v| v.help_scroll = 2),
+        case(At::Help, k(PageDown), nothing, |v| v.help_scroll = 15),
+        case(At::Help, k(PageUp), nothing, |v| v.help_scroll = 0),
+        case(At::Help, c('g'), nothing, |v| v.help_scroll = 0),
+        case(At::Help, k(Home), nothing, |v| v.help_scroll = 0),
+        case(At::Help, c('G'), nothing, |v| v.help_scroll = usize::from(u16::MAX)),
+        case(At::Help, k(End), nothing, |v| v.help_scroll = usize::from(u16::MAX)),
+        case(At::Help, ctrl(Char('c')), |_| vec![Command::Quit], same),
     ]
 }
 
@@ -387,50 +524,104 @@ fn every_shortcut_sends_its_commands_and_changes_only_its_view_state() {
         let (_directory, mut app) = context(case.at);
         let before = Viewed::of(&app);
         let expected = (case.sends)(&app);
-        let what = format!("{:?} {:?} ({:?})", case.at, case.key.code, case.docs);
+        let what = format!("{:?} {:?} {:?}", case.at, case.key.code, case.key.modifiers);
         assert_eq!(app.map_key(case.key), expected, "{what}");
         let mut view = before;
         (case.view)(&mut view);
+        // A mark toggles the cursor's run.
+        if case.at == At::History && case.key == c(' ') {
+            view.marks = vec![run(&app, 1)];
+        }
         assert_eq!(Viewed::of(&app), view, "{what}");
     }
 }
 
-/// The keys printed in `theme::key_style()` spans.
-fn keycaps(lines: Vec<ratatui::text::Line<'static>>) -> Vec<String> {
-    (lines.into_iter())
-        .flat_map(|line| line.spans)
-        .filter(|span| span.style == theme::key_style())
-        .map(|span| span.content.trim().to_owned())
-        .collect()
+/// Every (binding, key) a case reaches, and the bindings each context's cases reach.
+type Reached = BTreeSet<(usize, usize)>;
+fn coverage() -> (Reached, Reached) {
+    let index = |binding: &Binding| {
+        BINDINGS
+            .iter()
+            .position(|b| std::ptr::eq(b, binding))
+            .unwrap()
+    };
+    let mut keys = BTreeSet::new();
+    let mut contexts = BTreeSet::new();
+    for case in cases() {
+        let (_directory, app) = context(case.at);
+        let Some(binding) = keymap::resolve(&app.contexts(), &case.key) else {
+            continue;
+        };
+        let at = ALL.iter().position(|at| *at == case.at).unwrap();
+        contexts.insert((at, index(binding)));
+        for (key, k) in binding.keys.iter().enumerate() {
+            if k.matches(&case.key) {
+                keys.insert((index(binding), key));
+            }
+        }
+    }
+    (keys, contexts)
 }
 
 #[test]
 fn every_key_in_the_help_screen_has_a_case() {
-    let covered: BTreeSet<&str> = cases()
+    // The keymap table lists every binding's keys; each key needs a case.
+    let rows: usize = super::keymap::help()
         .iter()
-        .flat_map(|c| c.docs.iter().copied())
-        .collect();
-    let mut documented = keycaps(help::lines());
-    assert!(documented.len() > 30, "{documented:?}");
-    documented.extend(keycaps(help::hints(80)));
-    documented.extend(keycaps(help::hints(30)));
-    let missing: Vec<_> = (documented.iter())
-        .filter(|key| !covered.contains(key.as_str()))
-        .collect();
+        .map(|(_, rows)| rows.len())
+        .sum();
+    assert!(rows > 60, "{rows}");
+    let (covered, _) = coverage();
+    let mut missing = vec![];
+    for (at, binding) in BINDINGS.iter().enumerate() {
+        for (key, k) in binding.keys.iter().enumerate() {
+            if !covered.contains(&(at, key)) {
+                missing.push(format!("{:?} {}", binding.context, k.label()));
+            }
+        }
+    }
     assert!(missing.is_empty(), "help keys without a case: {missing:?}");
+    // The generated table lists exactly the bindings.
+    let listed: usize = (super::keymap::help().iter())
+        .flat_map(|(_, rows)| rows.iter())
+        .map(|(keys, _)| keys.split(' ').filter(|key| !key.is_empty()).count())
+        .sum();
+    let keys: usize = BINDINGS.iter().map(|binding| binding.keys.len()).sum();
+    assert!(listed >= keys, "{listed} < {keys}");
+    assert!(BINDINGS.iter().all(|b| {
+        b.keys
+            .iter()
+            .all(|k| *k == Key::AnyChar || !k.label().is_empty())
+    }));
 }
 
 #[test]
 fn every_key_in_each_shortcut_bar_has_a_case_in_that_context() {
+    let (_, reached) = coverage();
+    let mut missing = vec![];
     // `Group` shows the same bar as `Tree`.
-    for at in ALL.into_iter().filter(|at| *at != At::Group) {
-        let (_directory, app) = context(at);
-        let (mode, _, keys) = shortcuts(&app);
-        for (key, _) in keys {
-            let found = cases()
+    for (at, place) in ALL
+        .into_iter()
+        .enumerate()
+        .filter(|(_, at)| *at != At::Group)
+    {
+        let (_directory, app) = context(place);
+        for binding in keymap::footer(&app) {
+            let index = BINDINGS
                 .iter()
-                .any(|case| case.at == at && case.docs.contains(&key));
-            assert!(found, "{mode} ({at:?}) shows {key:?} without a case");
+                .position(|b| std::ptr::eq(b, binding))
+                .unwrap();
+            if !reached.contains(&(at, index)) {
+                missing.push(format!(
+                    "{} ({place:?}) shows {:?}",
+                    app.mode(),
+                    binding.hint()
+                ));
+            }
         }
     }
+    assert!(
+        missing.is_empty(),
+        "footer keys without a case: {missing:#?}"
+    );
 }

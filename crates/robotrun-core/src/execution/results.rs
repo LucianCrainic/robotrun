@@ -4,7 +4,7 @@ use quick_xml::{
     Reader,
     events::{BytesStart, Event},
 };
-use std::{io::BufRead, path::PathBuf};
+use std::{io::BufRead, path::PathBuf, time::Duration};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -20,10 +20,20 @@ pub struct TestResult {
     pub line: Option<usize>,
     pub status: Status,
     pub message: String,
+    /// The test's start time as Robot 7 wrote it (`2026-12-06T18:48:03.123456`,
+    /// local time without a zone); `None` when absent.
+    pub start: Option<String>,
+    /// The test's duration (`elapsed` seconds); `None` when absent or invalid.
+    pub elapsed: Option<Duration>,
 }
 #[derive(Clone, Debug, Default)]
 pub struct RunResults {
     pub tests: Vec<TestResult>,
+    /// The top suite's start time as Robot wrote it; `None` when absent
+    /// (rebot's merged top suite has none).
+    pub start: Option<String>,
+    /// The top suite's duration; `None` when absent or invalid.
+    pub elapsed: Option<Duration>,
 }
 impl RunResults {
     pub fn passed(&self) -> usize {
@@ -59,6 +69,19 @@ fn attr(e: &BytesStart<'_>, key: &str) -> Result<Option<String>> {
         }
     }
     Ok(None)
+}
+/// Robot 7's `start` attribute, kept as written; empty means absent.
+fn timing_start(e: &BytesStart<'_>) -> Option<String> {
+    attr(e, "start")
+        .ok()
+        .flatten()
+        .filter(|start| !start.trim().is_empty())
+}
+/// Robot 7's `elapsed` attribute (seconds); garbage, negative or overflowing
+/// values are absent, never an error.
+fn timing_elapsed(e: &BytesStart<'_>) -> Option<Duration> {
+    let seconds: f64 = attr(e, "elapsed").ok().flatten()?.trim().parse().ok()?;
+    Duration::try_from_secs_f64(seconds).ok()
 }
 pub fn parse_file(path: &std::path::Path) -> Result<RunResults> {
     parse(std::io::BufReader::new(
@@ -131,6 +154,8 @@ pub fn parse(input: impl BufRead) -> Result<RunResults> {
                             line: attr(e, "line")?.and_then(|s| s.parse().ok()),
                             status: Status::Fail,
                             message: String::new(),
+                            start: None,
+                            elapsed: None,
                         });
                         test_depth = depth;
                         got_status = false;
@@ -139,10 +164,17 @@ pub fn parse(input: impl BufRead) -> Result<RunResults> {
                         if got_status {
                             bail!("Test result has multiple final statuses");
                         }
-                        test.as_mut().unwrap().status =
-                            parse_status(attr(e, "status")?.as_deref())?;
+                        let test = test.as_mut().unwrap();
+                        test.status = parse_status(attr(e, "status")?.as_deref())?;
+                        test.start = timing_start(e);
+                        test.elapsed = timing_elapsed(e);
                         status_depth = Some(depth);
                         got_status = true;
+                    }
+                    // The top suite's own status (its message is not kept).
+                    "status" if test.is_none() && suite_depths == [2] && depth == 3 => {
+                        result.start = timing_start(e);
+                        result.elapsed = timing_elapsed(e);
                     }
                     _ => {}
                 }
@@ -159,8 +191,20 @@ pub fn parse(input: impl BufRead) -> Result<RunResults> {
                 if got_status {
                     bail!("Test result has multiple final statuses");
                 }
-                test.as_mut().unwrap().status = parse_status(attr(e, "status")?.as_deref())?;
+                let test = test.as_mut().unwrap();
+                test.status = parse_status(attr(e, "status")?.as_deref())?;
+                test.start = timing_start(e);
+                test.elapsed = timing_elapsed(e);
                 got_status = true;
+            }
+            Event::Empty(ref e)
+                if e.name().as_ref() == "status"
+                    && test.is_none()
+                    && suite_depths == [2]
+                    && depth == 2 =>
+            {
+                result.start = timing_start(e);
+                result.elapsed = timing_elapsed(e);
             }
             Event::Empty(ref e) if e.name().as_ref() == "test" => {
                 bail!("Test result has no final status");
@@ -245,6 +289,28 @@ mod tests {
             &PathBuf::from("/tmp/a b.robot")
         );
         assert_eq!(result.tests[1].message, "A < B & C");
+    }
+    #[test]
+    fn robot_7_timing_is_read_from_final_statuses_and_garbage_is_absent() {
+        let xml = r#"<robot schemaversion="5"><suite name="Root"><suite name="Suite"><test name="A"><kw><status status="PASS" start="2026-01-01T00:00:00.000001" elapsed="9"/></kw><status status="PASS" start="2026-12-06T18:48:03.123456" elapsed="0.042"/></test><test name="B"><status status="FAIL" start="" elapsed="soon">boom</status></test><test name="C"><status status="SKIP" elapsed="-1"/></test><test name="D"><status status="PASS"/></test><status status="FAIL" start="2026-12-06T18:48:03.000000" elapsed="5.5"/></suite><status status="FAIL" start="2026-12-06T18:48:02.900000" elapsed="6.25"/></suite></robot>"#;
+        let result = parse(xml.as_bytes()).unwrap();
+        let a = &result.tests[0];
+        assert_eq!(a.start.as_deref(), Some("2026-12-06T18:48:03.123456"));
+        assert_eq!(a.elapsed, Some(Duration::from_millis(42)));
+        let b = &result.tests[1];
+        assert_eq!((b.start.as_deref(), b.elapsed), (None, None));
+        assert_eq!(b.message, "boom");
+        assert_eq!(result.tests[2].elapsed, None, "negative");
+        let d = &result.tests[3];
+        assert_eq!((d.start.as_deref(), d.elapsed), (None, None));
+        assert_eq!(result.start.as_deref(), Some("2026-12-06T18:48:02.900000"));
+        assert_eq!(result.elapsed, Some(Duration::from_millis(6250)));
+        // A top suite with a message, and rebot's merged top suite without a start.
+        let xml = r#"<robot><suite name="Root"><test name="A"><status status="PASS"/></test><status status="PASS" elapsed="1.5">note</status></suite></robot>"#;
+        let result = parse(xml.as_bytes()).unwrap();
+        assert_eq!(result.start, None);
+        assert_eq!(result.elapsed, Some(Duration::from_millis(1500)));
+        assert_eq!(result.tests[0].message, "");
     }
     #[test]
     fn rejects_truncated_and_missing_status() {

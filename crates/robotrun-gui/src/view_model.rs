@@ -133,10 +133,21 @@ pub fn route_view(state: &mut GuiState, effect: &Effect) -> Option<String> {
         Effect::RunStarted | Effect::ShowOutput => state.tab = Tab::Output,
         Effect::RunEnded => state.tab = Tab::Results,
         Effect::Exit => state.close_requested = true,
+        // No environment picker in the GUI yet (ADR 0002 D10).
+        Effect::PromptEnvironment => {}
         Effect::StatusChanged { .. }
         | Effect::Start(_)
         | Effect::Cancel
-        | Effect::Refresh { .. } => {}
+        | Effect::Refresh { .. }
+        | Effect::ScanHistory { .. }
+        | Effect::LoadRun { .. }
+        | Effect::RecordRun { .. }
+        | Effect::UpdateRunMeta { .. }
+        | Effect::DeleteRuns { .. }
+        | Effect::SaveState { .. }
+        | Effect::DiscoverEnvironments(_)
+        | Effect::ProbeEnvironments(_)
+        | Effect::CheckEnvironment { .. } => {}
     }
     None
 }
@@ -430,6 +441,31 @@ pub fn notice_text(notice: &Notice) -> String {
             elapsed.as_secs_f64() * 1000.0
         ),
         Notice::RefreshFailed { error } => format!("Refresh failed: {error}"),
+        // Environments, history and project state are not in the GUI yet (ADR 0002 D10);
+        // without `Session::restore` the GUI never receives these.
+        Notice::EnvironmentSelected { name, .. } => format!("Using {name}"),
+        Notice::EnvironmentWithoutRobot { name } => format!("{name} has no Robot Framework"),
+        Notice::EnvironmentLocked => "Wait for the active run to finish".into(),
+        Notice::EnvironmentsRefreshed { found } => {
+            format!("Found {found} environment{}", plural(*found))
+        }
+        Notice::EnvironmentDefaultNotFound { default } => {
+            format!("environments.default \"{default}\" matches no environment; it is ignored")
+        }
+        Notice::ResultsReset => "Results reset".into(),
+        Notice::MergeNeedsTwoRuns => "Choose at least two runs to merge".into(),
+        Notice::RunUnavailable { id, reason } => format!("Run {id} is unavailable: {reason}"),
+        Notice::RunsDeleted { count, .. } => format!("Deleted {count} run{}", plural(*count)),
+        Notice::RunPinned { pinned } => if *pinned {
+            "Run pinned"
+        } else {
+            "Run unpinned"
+        }
+        .into(),
+        Notice::HistoryFailed { error } => format!("Cannot read the run history: {error}"),
+        Notice::StateUnreadable { error } => format!("Project state ignored: {error}"),
+        Notice::StateSaveFailed { error } => format!("Cannot save project state: {error}"),
+        Notice::ProjectConfigIgnored { path } => format!("{} is ignored", path.display()),
     }
 }
 
@@ -607,6 +643,8 @@ mod tests {
                 line: Some(test.start_line),
                 status: status[i % 3],
                 message: String::new(),
+                start: None,
+                elapsed: None,
             })
             .collect::<Vec<_>>();
         let passed = results.iter().filter(|r| r.status == Status::Pass).count();
@@ -622,7 +660,10 @@ mod tests {
                 code: Some(1),
                 cancelled: false,
                 elapsed: Duration::from_millis(12_345),
-                results: Ok(RunResults { tests: results }),
+                results: Ok(RunResults {
+                    tests: results,
+                    ..Default::default()
+                }),
             },
             start,
         );

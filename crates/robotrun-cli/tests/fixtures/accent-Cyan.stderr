@@ -1,5 +1,5 @@
 error: invalid value 'Cyan' for '--accent <ACCENT>'
-  [possible values: default, red, green, yellow, blue, magenta, cyan]
+  [possible values: default, red, green, yellow, blue, magenta, cyan, mono]
 
   tip: a similar value exists: 'cyan'
 

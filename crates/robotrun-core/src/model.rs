@@ -35,7 +35,7 @@ pub struct Suite {
 
 #[derive(Clone, Debug, Default)]
 pub struct Project {
-    /// Canonical original input; passed unchanged as Robot's single root.
+    /// Canonical original input; Robot's input unless `robot_root` is set.
     pub root: PathBuf,
     pub suites: Vec<Suite>,
     pub tests: Vec<Test>,
@@ -43,6 +43,12 @@ pub struct Project {
     pub warnings: Vec<String>,
     pub discovery_elapsed: Duration,
     pub source_stamps: Vec<(PathBuf, Option<std::time::SystemTime>, u64)>,
+    /// Where Robot starts, when not at `root`: the deepest directory holding
+    /// every suite with no initialization file above it, and the long name its
+    /// suite has under `root`. Robot walks every directory under its input
+    /// before it runs a test (it cannot skip `target/` or a `venv/`), so a
+    /// project opened above its tests would otherwise wait on that walk.
+    pub robot_root: Option<(PathBuf, String)>,
 }
 impl Project {
     /// A source path for display: relative to the root, else to the root's

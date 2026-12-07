@@ -4910,7 +4910,7 @@ dependencies = [
 
 [[package]]
 name = "robotrun"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -4919,13 +4919,15 @@ dependencies = [
  "libc",
  "ratatui",
  "robotrun-core",
+ "serde",
  "tempfile",
  "tokio",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]
 name = "robotrun-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ignore",
@@ -4940,7 +4942,7 @@ dependencies = [
 
 [[package]]
 name = "robotrun-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",

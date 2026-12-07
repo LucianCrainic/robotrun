@@ -2,6 +2,8 @@
 //! `Session` through keys; product state is read through `app.session`.
 use super::*;
 use crate::testing::*;
+use crossterm::event::{KeyCode, KeyModifiers};
+use robotrun_core::execution::results::Status;
 use robotrun_core::{
     execution::{
         Scope,
@@ -10,6 +12,7 @@ use robotrun_core::{
     session::CancelPrompt,
 };
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 fn key(app: &mut App, code: KeyCode) -> Vec<Effect> {
     press(app, code)
@@ -96,24 +99,21 @@ fn filter_popup_previews_then_applies_or_restores_the_workspace() {
     key(&mut app, KeyCode::Char('a'));
     app.cursor = 3;
     app.tree_offset = 1;
-    app.inspector_scroll = 2;
-    app.show_pane(Pane::Execution);
+    app.source_scroll = 2;
+    app.show_pane(Pane::Output);
     key(&mut app, KeyCode::Char('f'));
     assert_eq!(app.view, View::Filters);
     key(&mut app, KeyCode::Char('/'));
     key(&mut app, KeyCode::Char('0'));
     assert_eq!(app.session.matching().len(), 1);
-    assert_eq!(app.inspector_scroll, 0, "the preview rebuilt the tree");
+    assert_eq!(app.source_scroll, 0, "the preview rebuilt the tree");
     key(&mut app, KeyCode::Enter); // finish text, keep popup open
     assert_eq!(app.view, View::Filters);
     key(&mut app, KeyCode::Esc); // cancel draft
     assert_eq!(app.view, View::Explorer);
-    assert_eq!(app.pane, Pane::Execution);
-    assert!(app.inspector_focus);
-    assert_eq!(
-        (app.cursor, app.tree_offset, app.inspector_scroll),
-        (3, 1, 2)
-    );
+    assert_eq!(app.pane, Pane::Output);
+    assert!(app.detail_focus);
+    assert_eq!((app.cursor, app.tree_offset, app.source_scroll), (3, 1, 2));
     assert_eq!(app.session.matching().len(), 3);
     assert_eq!(app.session.selected().len(), 3);
     assert_eq!(app.notice, "Filter changes cancelled");
@@ -164,31 +164,31 @@ fn pane_shortcuts_keep_the_tree_and_selection_and_switch_focus() {
     key(&mut app, KeyCode::Char('a'));
     app.cursor = 2;
     for (code, pane) in [
-        ('2', Pane::Execution),
-        ('3', Pane::Results),
-        ('1', Pane::Inspector),
-        (']', Pane::Execution),
-        ('[', Pane::Inspector),
-        ('4', Pane::Results),
-        ('[', Pane::Execution),
-        (']', Pane::Results),
-        (']', Pane::Inspector),
+        ('2', Pane::Output),
+        ('3', Pane::History),
+        ('1', Pane::Source),
+        (']', Pane::Output),
+        ('[', Pane::Source),
+        ('4', Pane::History),
+        ('[', Pane::Output),
+        (']', Pane::History),
+        (']', Pane::Source),
     ] {
         key(&mut app, KeyCode::Char(code));
         assert_eq!(app.view, View::Explorer);
         assert_eq!(app.pane, pane);
-        assert!(app.inspector_focus);
+        assert!(app.detail_focus);
         assert_eq!(app.cursor, 2);
         assert_eq!(app.session.selected().len(), 3);
     }
     key(&mut app, KeyCode::Tab);
-    assert!(!app.inspector_focus);
+    assert!(!app.detail_focus);
     key(&mut app, KeyCode::Down);
     assert_eq!(app.cursor, 3);
     key(&mut app, KeyCode::Tab);
-    assert!(app.inspector_focus);
+    assert!(app.detail_focus);
     key(&mut app, KeyCode::Esc);
-    assert!(!app.inspector_focus, "Esc returns focus to the explorer");
+    assert!(!app.detail_focus, "Esc returns focus to the explorer");
 }
 #[test]
 fn starting_an_execution_opens_output_in_the_same_workspace() {
@@ -204,16 +204,16 @@ fn starting_an_execution_opens_output_in_the_same_workspace() {
     let plan = started(effects);
     assert_eq!(plan.test_ids.len(), 1);
     assert_eq!(app.view, View::Explorer);
-    assert_eq!(app.pane, Pane::Execution);
-    assert!(app.inspector_focus);
+    assert_eq!(app.pane, Pane::Output);
+    assert!(app.detail_focus);
     assert!(app.session.run().active());
     assert_eq!(app.cursor, cursor);
     assert_eq!(app.session.selected().len(), 1);
     assert_eq!(app.notice, "Checking Robot Framework environment…");
     // Tab returns to the persistent tree without changing output content.
     key(&mut app, KeyCode::Tab);
-    assert!(!app.inspector_focus);
-    assert_eq!(app.pane, Pane::Execution);
+    assert!(!app.detail_focus);
+    assert_eq!(app.pane, Pane::Output);
 }
 
 #[test]
@@ -257,9 +257,10 @@ fn results_rerun_the_highlighted_test_and_failures_keep_the_selection() {
                 .collect(),
         ),
     );
-    app.show_pane(Pane::Results);
-    key(&mut app, KeyCode::Down);
-    key(&mut app, KeyCode::Enter);
+    // The run's tests color the tree; `t` on a test reruns just it.
+    key(&mut app, KeyCode::Esc);
+    app.cursor = row(&app, "Second").unwrap();
+    key(&mut app, KeyCode::Char('t'));
     let target = app.session.review().unwrap().target.as_ref().unwrap();
     assert_eq!(target.label, "Second");
     assert_eq!(preview(&app).test_ids.len(), 1);
@@ -271,6 +272,35 @@ fn results_rerun_the_highlighted_test_and_failures_keep_the_selection() {
         app.session.selected().is_empty(),
         "rerunning failures keeps the selection"
     );
+}
+
+#[test]
+fn a_rerun_of_failures_is_recorded_as_a_rerun() {
+    let (_directory, mut app) = small();
+    statuses(
+        &mut app,
+        &[("Test 0", Status::Fail), ("Test 1", Status::Fail)],
+    );
+    key(&mut app, KeyCode::Char('F'));
+    let target = app.session.review().unwrap().target.as_ref().unwrap();
+    // The review reads "Run 2 failed tests"; History "rerun of 2 failed tests".
+    assert_eq!(target.label, "2 failed tests");
+    assert_eq!(target.recorded_label(), "rerun of 2 failed tests");
+    key(&mut app, KeyCode::Enter);
+    let tests = vec![
+        result("Project.Suite.Test 0", Status::Pass),
+        result("Project.Suite.Test 1", Status::Pass),
+    ];
+    finish(&mut app, results(tests));
+    let entry = app.session.history().first().expect("the rerun's entry");
+    let scope = entry.meta.as_ref().map(|meta| meta.scope.as_str());
+    assert_eq!(scope, Some("rerun of 2 failed tests"));
+    // Other targets record their own label.
+    let (_directory, mut app) = small();
+    app.cursor = row(&app, "Test 1").unwrap();
+    key(&mut app, KeyCode::Char('t'));
+    let target = app.session.review().unwrap().target.as_ref().unwrap();
+    assert_eq!(target.recorded_label(), "Test 1");
 }
 
 #[test]
@@ -307,6 +337,7 @@ fn console_progress_marks_live_status_and_running_test_then_flashes() {
                     message: "late failure".into(),
                     ..result("Project.Suite.Test 0", Status::Fail)
                 }],
+                ..Default::default()
             }),
         },
     );
@@ -493,7 +524,7 @@ fn characterize_refresh_key_is_blocked_while_refreshing_or_active() {
     assert_eq!(app.notice, "unchanged");
     // Inspector focus does not change the shortcut.
     finish(&mut app, results(vec![]));
-    app.show_pane(Pane::Results);
+    app.show_pane(Pane::History);
     assert!(refresh(&key(&mut app, KeyCode::Char('R'))));
 }
 
@@ -520,13 +551,9 @@ fn characterize_finish_stores_the_outcome_and_chooses_one_of_four_notices() {
         (
             false,
             results(vec![pass(), fail()]),
-            "Run finished · 3 shows each failure · F reruns the failed tests",
+            "1 failed · F reruns failures · H history",
         ),
-        (
-            false,
-            results(vec![pass()]),
-            "Run finished · 3 lists results and artifacts",
-        ),
+        (false, results(vec![pass()]), "Run passed · H history"),
     ];
     for (cancelled, outcome, notice) in cases {
         let (_directory, mut app) = small();
@@ -537,8 +564,8 @@ fn characterize_finish_stores_the_outcome_and_chooses_one_of_four_notices() {
         console(&mut app, false, &["Test 2                     | PASS |"]);
         key(&mut app, KeyCode::Char('c'));
         assert!(app.session.cancel_prompt().is_some());
-        app.result_cursor = 2;
-        app.result_scroll = 4;
+        app.history.cursor = 2;
+        app.history.detail_scroll = 4;
         event(
             &mut app,
             CoreEvent::Finished {
@@ -559,7 +586,7 @@ fn characterize_finish_stores_the_outcome_and_chooses_one_of_four_notices() {
         assert_eq!(run.elapsed, Duration::from_millis(1500));
         assert_eq!(run.exit_code, Some(3));
         assert_eq!(run.cancelled, cancelled);
-        assert_eq!((app.result_cursor, app.result_scroll), (0, 0));
+        assert_eq!((app.history.cursor, app.history.detail_scroll), (0, 0));
         assert!(app.finished_at.is_some());
         assert_eq!(run.result_error, error);
         if error.is_some() {
@@ -584,7 +611,7 @@ fn characterize_finish_stores_the_outcome_and_chooses_one_of_four_notices() {
     );
     assert!(app.session.review().is_some());
     assert_eq!(app.session.run().exit_code, None);
-    assert_eq!(app.notice, "Run finished · 3 lists results and artifacts");
+    assert_eq!(app.notice, "Run passed · H history");
 }
 
 #[test]
@@ -701,6 +728,17 @@ fn characterize_review_reports_filter_and_plan_errors_but_still_opens() {
 }
 
 #[test]
+fn a_review_is_not_toasted_the_dialog_says_it() {
+    let (_directory, mut app) = small();
+    command(&mut app, Command::SelectAllMatching);
+    key(&mut app, KeyCode::Char('r'));
+    assert_eq!(app.notice, "Review 3 tests before starting");
+    assert_eq!(app.toast, None, "the dialog counts the tests");
+    let screen = screen(&mut app, 120, 35);
+    assert!(!screen.contains("before starting"), "{screen}");
+}
+
+#[test]
 fn characterize_review_scope_cycles_and_updates_the_preview() {
     let (_directory, mut app) = disk(&[("suite.robot", THREE)]);
     for name in ["One", "Two"] {
@@ -739,12 +777,12 @@ fn characterize_review_while_active_and_start_clears_review_state() {
     let (_directory, mut app) = disk(&[("suite.robot", THREE)]);
     let suite = app.session.project().suites[0].name.clone();
     start(&mut app, &suite);
-    app.show_pane(Pane::Inspector);
+    app.show_pane(Pane::Source);
     key(&mut app, KeyCode::Tab);
     key(&mut app, KeyCode::Char('r'));
     assert_eq!(app.notice, "An execution is already active");
-    assert_eq!(app.pane, Pane::Execution);
-    assert!(app.inspector_focus);
+    assert_eq!(app.pane, Pane::Output);
+    assert!(app.detail_focus);
     assert!(app.session.review().is_none());
     finish(&mut app, results(vec![]));
     key(&mut app, KeyCode::Tab);
@@ -763,7 +801,7 @@ fn characterize_review_while_active_and_start_clears_review_state() {
 #[test]
 fn characterize_rerun_from_the_output_pane_uses_a_fresh_copy_of_the_last_plan() {
     let (_directory, mut app) = disk(&[("suite.robot", THREE)]);
-    app.show_pane(Pane::Execution);
+    app.show_pane(Pane::Output);
     app.notice = "unchanged".into();
     key(&mut app, KeyCode::Char('r'));
     assert_eq!(app.notice, "No previous execution to rerun");
@@ -772,7 +810,7 @@ fn characterize_rerun_from_the_output_pane_uses_a_fresh_copy_of_the_last_plan() 
     key(&mut app, KeyCode::Char('a'));
     key(&mut app, KeyCode::Char('r'));
     let last = started(key(&mut app, KeyCode::Enter));
-    assert!(app.inspector_focus && app.pane == Pane::Execution);
+    assert!(app.detail_focus && app.pane == Pane::Output);
     key(&mut app, KeyCode::Char('r'));
     assert_eq!(app.notice, "An execution is already active");
     assert!(app.session.review().is_none());
@@ -823,22 +861,20 @@ fn characterize_rerun_failed_and_run_this_guards() {
     assert_eq!(app.notice, "Wait for the active execution to finish");
     assert!(app.session.review().is_none());
     finish(&mut app, failures());
-    // Results pane: an unassociated or missing result cannot rerun.
-    app.show_pane(Pane::Results);
-    app.result_cursor = 1;
+    // History has no per-result rerun (ADR 0002 §6): `t` anywhere reviews
+    // the explorer's cursor, and Enter in the list views a run.
+    app.show_pane(Pane::History);
+    app.cursor = row(&app, "Test 0").unwrap();
     key(&mut app, KeyCode::Char('t'));
-    assert_eq!(
-        app.notice,
-        "Missing is not uniquely associated with a source test"
-    );
+    let target = app.session.review().unwrap().target.as_ref().unwrap();
+    assert_eq!(target.label, "Test 0");
+    key(&mut app, KeyCode::Esc);
     start(&mut app, "sub/");
     finish(&mut app, results(vec![]));
-    app.show_pane(Pane::Results);
+    app.show_pane(Pane::History);
     key(&mut app, KeyCode::Enter);
-    assert_eq!(app.notice, "No result to rerun");
-    key(&mut app, KeyCode::Char('t'));
-    assert_eq!(app.notice, "No result to rerun");
     assert!(app.session.review().is_none());
+    assert!(app.session.viewed().is_some());
 }
 
 #[test]
@@ -1170,7 +1206,7 @@ fn characterize_progress_status_selection_scope_and_running_test() {
     ] {
         set_scope(&mut app, scope);
         key(&mut app, KeyCode::Tab);
-        app.inspector_focus = false;
+        app.detail_focus = false;
         key(&mut app, KeyCode::Char('u'));
         if selected {
             app.cursor = row(&app, "Test 0").unwrap();
@@ -1265,8 +1301,8 @@ fn characterize_start_state_resets_the_previous_run() {
     );
     assert!(matches!(effects.as_slice(), [Effect::Exit]), "{effects:?}");
     assert_eq!(app.session.run().result_by_id.len(), 1);
-    app.result_cursor = 1;
-    app.result_scroll = 2;
+    app.history.cursor = 1;
+    app.history.detail_scroll = 2;
     app.log_scroll = 3;
     app.follow_output = false;
     app.flashes
@@ -1275,13 +1311,13 @@ fn characterize_start_state_resets_the_previous_run() {
     command(&mut app, Command::ReviewNode { key: "id0".into() });
     assert!(app.session.review().unwrap().target.is_some());
     app.view = View::Help;
-    app.pane = Pane::Results;
-    app.inspector_focus = false;
+    app.pane = Pane::History;
+    app.detail_focus = false;
     let plan = started(key(&mut app, KeyCode::Enter));
     let run = app.session.run();
     assert!(run.results.is_empty() && run.result_by_id.is_empty());
     assert_eq!(run.result_error, None);
-    assert_eq!((app.result_cursor, app.result_scroll), (0, 0));
+    assert_eq!((app.history.cursor, app.history.detail_scroll), (0, 0));
     assert!(run.logs.is_empty());
     assert_eq!(app.log_scroll, 0);
     assert!(app.follow_output);
@@ -1295,8 +1331,8 @@ fn characterize_start_state_resets_the_previous_run() {
     assert!(run.active());
     assert_eq!(run.last_plan.as_ref().unwrap().output_dir, plan.output_dir);
     assert_eq!(app.view, View::Explorer);
-    assert_eq!(app.pane, Pane::Execution);
-    assert!(app.inspector_focus);
+    assert_eq!(app.pane, Pane::Output);
+    assert!(app.detail_focus);
     assert!(app.session.cancel_prompt().is_none());
     // The start notice is replaced at once by the launch notice.
     assert_eq!(app.notice, "Checking Robot Framework environment…");
@@ -1334,16 +1370,12 @@ fn characterize_tree_navigation_expansion_and_selection() {
     key(&mut app, KeyCode::Home);
     assert_eq!(app.cursor, 0);
     app.cursor = 1;
-    app.show_pane(Pane::Execution);
+    app.show_pane(Pane::Output);
     key(&mut app, KeyCode::Esc);
-    assert!(!app.inspector_focus);
+    assert!(!app.detail_focus);
     key(&mut app, KeyCode::Enter);
-    assert_eq!(
-        app.pane,
-        Pane::Inspector,
-        "Enter on a test shows its source"
-    );
-    assert!(app.inspector_focus);
+    assert_eq!(app.pane, Pane::Source, "Enter on a test shows its source");
+    assert!(app.detail_focus);
     assert_eq!(visible(&app), 7);
     key(&mut app, KeyCode::Esc);
     key(&mut app, KeyCode::Char(' '));
@@ -1508,11 +1540,11 @@ fn notice_text_words_every_notice_like_the_pre_core_tui() {
         ),
         (
             Notice::RunFinished(RunOutcome::Failures),
-            "Run finished · 3 shows each failure · F reruns the failed tests",
+            "Run failed · F reruns failures · H history",
         ),
         (
             Notice::RunFinished(RunOutcome::Passed),
-            "Run finished · 3 lists results and artifacts",
+            "Run passed · H history",
         ),
         (Notice::Refreshing, "Refreshing project…"),
         (
@@ -1549,9 +1581,13 @@ fn notice_text_words_every_notice_like_the_pre_core_tui() {
 #[test]
 fn apply_returns_only_engine_work_and_exit() {
     let (_directory, mut app) = small();
+    // R refreshes the project and rescans the run history.
     let effects = key(&mut app, KeyCode::Char('R'));
     assert!(
-        matches!(effects.as_slice(), [Effect::Refresh { .. }]),
+        matches!(
+            effects.as_slice(),
+            [Effect::Refresh { .. }, Effect::ScanHistory { .. }]
+        ),
         "{effects:?}"
     );
     key(&mut app, KeyCode::Char('a'));
@@ -1589,19 +1625,19 @@ fn run_effects_reset_per_run_view_state_and_show_the_output() {
     let (_directory, mut app) = small();
     // A review while a run is active shows its output instead.
     start(&mut app, "sub/");
-    app.show_pane(Pane::Results);
-    app.inspector_focus = false;
+    app.show_pane(Pane::History);
+    app.detail_focus = false;
     app.view = View::Help;
     key(&mut app, KeyCode::Esc);
     key(&mut app, KeyCode::Char('r'));
-    assert_eq!((app.pane, app.inspector_focus), (Pane::Execution, true));
+    assert_eq!((app.pane, app.detail_focus), (Pane::Output, true));
     assert_eq!(app.notice, "An execution is already active");
     // RunEnded resets result navigation and marks the verdict as fresh.
-    app.result_cursor = 2;
-    app.result_scroll = 3;
+    app.history.cursor = 2;
+    app.history.detail_scroll = 3;
     let before = Instant::now();
     finish(&mut app, results(vec![]));
-    assert_eq!((app.result_cursor, app.result_scroll), (0, 0));
+    assert_eq!((app.history.cursor, app.history.detail_scroll), (0, 0));
     assert!(app.finished_at.is_some_and(|at| at >= before));
     // A new run clears it; a lost run ends without a verdict.
     start(&mut app, "sub/");
@@ -1627,65 +1663,65 @@ fn expansion_keys_reset_the_inspector_even_when_nothing_is_rebuilt() {
     let generation = |app: &App| app.session.tree().generation();
     // `l` on a group that is already open (ADR 0001 §11).
     app.cursor = 0;
-    app.inspector_scroll = 4;
+    app.source_scroll = 4;
     let before = generation(&app);
     key(&mut app, KeyCode::Char('l'));
     assert_eq!(generation(&app), before, "nothing was rebuilt");
-    assert_eq!(app.inspector_scroll, 0);
+    assert_eq!(app.source_scroll, 0);
     // `+` with everything expanded, `-` with everything collapsed.
-    app.inspector_scroll = 4;
+    app.source_scroll = 4;
     key(&mut app, KeyCode::Char('+'));
-    assert_eq!(app.inspector_scroll, 0);
+    assert_eq!(app.source_scroll, 0);
     key(&mut app, KeyCode::Char('-'));
     let before = generation(&app);
-    app.inspector_scroll = 4;
+    app.source_scroll = 4;
     key(&mut app, KeyCode::Char('-'));
     assert_eq!(generation(&app), before);
-    assert_eq!(app.inspector_scroll, 0);
+    assert_eq!(app.source_scroll, 0);
     assert_eq!(app.notice, "Collapsed every group · + expands them again");
     // Enter on a group rebuilds; on a test it only shows the source.
-    app.inspector_scroll = 4;
+    app.source_scroll = 4;
     key(&mut app, KeyCode::Enter);
-    assert_eq!(app.inspector_scroll, 0);
+    assert_eq!(app.source_scroll, 0);
     app.cursor = 1;
-    app.inspector_focus = false;
-    app.inspector_scroll = 4;
+    app.detail_focus = false;
+    app.source_scroll = 4;
     key(&mut app, KeyCode::Enter);
-    assert_eq!(app.pane, Pane::Inspector);
-    assert_eq!(app.inspector_scroll, 4);
+    assert_eq!(app.pane, Pane::Source);
+    assert_eq!(app.source_scroll, 4);
     // `h` on a test moves to its parent and resets the inspector.
-    app.inspector_focus = false;
+    app.detail_focus = false;
     key(&mut app, KeyCode::Char('h'));
-    assert_eq!((app.cursor, app.inspector_scroll), (0, 0));
+    assert_eq!((app.cursor, app.source_scroll), (0, 0));
 }
 
 #[test]
 fn rebuilds_keep_the_focused_row_and_reset_the_inspector() {
     let (_directory, mut app) = small();
     app.cursor = row(&app, "Test 2").unwrap();
-    app.inspector_scroll = 5;
+    app.source_scroll = 5;
     // Filtering keeps the cursor on the same test at its new row.
     set_field(&mut app, FilterField::Search, "2");
     assert_eq!(app.current_node().unwrap().label, "Test 2");
     assert_eq!(app.cursor, 2);
-    assert_eq!(app.inspector_scroll, 0);
+    assert_eq!(app.source_scroll, 0);
     // A test that disappears leaves the cursor clamped to the rows.
-    app.inspector_scroll = 5;
+    app.source_scroll = 5;
     set_field(&mut app, FilterField::Search, "nothing");
     assert_eq!(app.cursor, 0);
-    assert_eq!(app.inspector_scroll, 0);
+    assert_eq!(app.source_scroll, 0);
     // An invalid draft rebuilds nothing, so the inspector keeps its place.
     set_field(&mut app, FilterField::Search, "");
-    app.inspector_scroll = 5;
+    app.source_scroll = 5;
     set_field(&mut app, FilterField::Expression, "a AND");
-    assert_eq!(app.inspector_scroll, 5);
+    assert_eq!(app.source_scroll, 5);
     // A refresh rebuilds as well.
     app.cursor = row(&app, "Test 1").unwrap();
     let project = small_project(&app.session.project().root.clone(), &["Test 1"]);
     set_field(&mut app, FilterField::Expression, "");
     event(&mut app, CoreEvent::Refreshed(project));
     assert_eq!(app.current_node().unwrap().label, "Test 1");
-    assert_eq!(app.inspector_scroll, 0);
+    assert_eq!(app.source_scroll, 0);
 }
 
 #[test]
@@ -1722,9 +1758,9 @@ fn dialog_scroll_moves_in_a_review_and_resets_when_one_opens() {
     }
     assert_eq!(app.dialog_scroll, 3);
     for (code, pane) in [
-        ('F', Pane::Inspector),
-        ('t', Pane::Inspector),
-        ('r', Pane::Execution),
+        ('F', Pane::Source),
+        ('t', Pane::Source),
+        ('r', Pane::Output),
     ] {
         key(&mut app, KeyCode::Esc);
         app.show_pane(pane);
@@ -1739,26 +1775,27 @@ fn pane_keys_scroll_the_focused_pane() {
     let (_directory, mut app) = small();
     // Source: line scrolling, Home/End.
     app.cursor = row(&app, "Test 0").unwrap();
-    app.show_pane(Pane::Inspector);
+    app.show_pane(Pane::Source);
     for (code, scroll) in [
         (KeyCode::Char('j'), 1),
         (KeyCode::PageDown, 13),
         (KeyCode::Char('k'), 12),
         (KeyCode::PageUp, 0),
-        (KeyCode::End, 16),
+        // The bottom; drawing clamps it to the last screenful.
+        (KeyCode::End, 65535),
         (KeyCode::Char('g'), 0),
-        (KeyCode::Char('G'), 16),
+        (KeyCode::Char('G'), 65535),
         (KeyCode::Home, 0),
     ] {
         key(&mut app, code);
-        assert_eq!(app.inspector_scroll, scroll, "{code:?}");
+        assert_eq!(app.source_scroll, scroll, "{code:?}");
     }
     assert_eq!(app.cursor, row(&app, "Test 0").unwrap(), "the tree stays");
     // Output: scrolling back pauses following, End follows again.
     for i in 0..30 {
         console(&mut app, false, &[&format!("line {i}")]);
     }
-    app.show_pane(Pane::Execution);
+    app.show_pane(Pane::Output);
     for (code, scroll, follow) in [
         (KeyCode::Char('k'), 1, false),
         (KeyCode::PageUp, 13, false),
@@ -1777,33 +1814,40 @@ fn pane_keys_scroll_the_focused_pane() {
             "{code:?}"
         );
     }
-    // Results: the cursor moves, PgUp/PgDn scroll the message.
-    start(&mut app, "sub/");
-    finish(
-        &mut app,
-        results(
-            NAMES
-                .iter()
-                .map(|name| result(&format!("Project.Suite.{name}"), Status::Pass))
-                .collect(),
-        ),
-    );
-    app.show_pane(Pane::Results);
+    // History: the list moves over runs, the detail scrolls.
+    for _ in 0..3 {
+        start(&mut app, "sub/");
+        finish(
+            &mut app,
+            results(
+                NAMES
+                    .iter()
+                    .map(|name| result(&format!("Project.Suite.{name}"), Status::Pass))
+                    .collect(),
+            ),
+        );
+    }
+    app.show_pane(Pane::History);
     for (code, cursor, scroll) in [
-        (KeyCode::PageDown, 0, 12),
+        (KeyCode::PageDown, 0, 0),
         (KeyCode::Char('j'), 1, 0),
-        (KeyCode::PageDown, 1, 12),
         (KeyCode::Down, 2, 0),
         (KeyCode::Down, 2, 0),
-        (KeyCode::PageUp, 2, 0),
         (KeyCode::Home, 0, 0),
         (KeyCode::End, 2, 0),
         (KeyCode::Char('k'), 1, 0),
         (KeyCode::Up, 0, 0),
+        (KeyCode::Char('l'), 0, 0),
+        (KeyCode::PageDown, 0, 12),
+        (KeyCode::Char('j'), 0, 13),
+        (KeyCode::PageUp, 0, 1),
+        (KeyCode::Up, 0, 0),
+        (KeyCode::Char('h'), 0, 0),
+        (KeyCode::Char('j'), 1, 0),
     ] {
         key(&mut app, code);
         assert_eq!(
-            (app.result_cursor, app.result_scroll),
+            (app.history.cursor, app.history.detail_scroll),
             (cursor, scroll),
             "{code:?}"
         );
@@ -1822,9 +1866,10 @@ fn help_scrolls_and_closes_and_tree_paging_clamps() {
         (KeyCode::Char('k'), 13),
         (KeyCode::PageUp, 1),
         (KeyCode::Up, 0),
-        (KeyCode::End, 45),
+        // The bottom; drawing clamps it to the last screenful.
+        (KeyCode::End, 65535),
         (KeyCode::Home, 0),
-        (KeyCode::Char('G'), 45),
+        (KeyCode::Char('G'), 65535),
         (KeyCode::Char('g'), 0),
     ] {
         key(&mut app, code);
@@ -1838,9 +1883,9 @@ fn help_scrolls_and_closes_and_tree_paging_clamps() {
         key(&mut app, close);
         assert_eq!(app.view, View::Explorer, "{close:?}");
     }
-    app.inspector_scroll = 2;
+    app.source_scroll = 2;
     key(&mut app, KeyCode::PageDown);
-    assert_eq!((app.cursor, app.inspector_scroll), (4, 0));
+    assert_eq!((app.cursor, app.source_scroll), (4, 0));
     key(&mut app, KeyCode::PageUp);
     assert_eq!(app.cursor, 0);
     key(&mut app, KeyCode::Char('k'));
@@ -1884,4 +1929,254 @@ fn search_field_edits_the_applied_filter_without_a_draft() {
     key(&mut app, KeyCode::Enter);
     assert_eq!((app.input, app.view), (None, View::Explorer));
     assert_eq!(app.session.filter().search, "2");
+}
+
+// ---- escape sequences: notification and clipboard ----
+
+/// The bytes the event loop writes for the queued sequences.
+fn written(app: &mut App) -> Vec<u8> {
+    let mut out = vec![];
+    crate::ui::write_escapes(&mut out, &mut app.escapes).unwrap();
+    assert!(app.escapes.is_empty(), "written once");
+    out
+}
+/// Run `sub/` to the end with these statuses for Test 0, 1, 2.
+fn finish_with(app: &mut App, statuses: [Status; 3]) {
+    start(app, "sub/");
+    let tests = (NAMES.iter().zip(statuses))
+        .map(|(name, status)| result(&format!("Project.Suite.{name}"), status))
+        .collect();
+    finish(app, results(tests));
+}
+
+#[test]
+fn a_finished_run_rings_or_notifies_only_as_configured() {
+    use crate::config::Notify;
+    let (pass, fail) = (Status::Pass, Status::Fail);
+    for (notify, statuses, bytes) in [
+        (Notify::Off, [pass, fail, pass], &b""[..]),
+        (Notify::Bell, [pass, fail, pass], b"\x07"),
+        (
+            Notify::Osc,
+            [pass, fail, pass],
+            "\x1b]9;robotrun: FAILED · ✓2 ✗1\x07".as_bytes(),
+        ),
+        (
+            Notify::Osc,
+            [pass, pass, pass],
+            "\x1b]9;robotrun: PASSED · ✓3\x07".as_bytes(),
+        ),
+    ] {
+        let (_directory, mut app) = small();
+        app.tui.notify = notify;
+        start(&mut app, "sub/");
+        assert!(app.escapes.is_empty(), "a start says nothing");
+        let tests = (NAMES.iter().zip(statuses))
+            .map(|(name, status)| result(&format!("Project.Suite.{name}"), status))
+            .collect();
+        finish(&mut app, results(tests));
+        assert_eq!(written(&mut app), bytes, "{notify:?}");
+    }
+    // A cancelled run says so.
+    let (_directory, mut app) = small();
+    app.tui.notify = Notify::Osc;
+    start(&mut app, "sub/");
+    event(
+        &mut app,
+        CoreEvent::Finished {
+            code: None,
+            cancelled: true,
+            elapsed: Duration::ZERO,
+            results: results(vec![result("Project.Suite.Test 0", Status::Pass)]),
+        },
+    );
+    assert_eq!(
+        String::from_utf8(written(&mut app)).unwrap(),
+        "\x1b]9;robotrun: CANCELLED · ✓1\x07"
+    );
+}
+
+#[test]
+fn y_copies_the_long_name_or_the_run_directory_over_osc_52() {
+    let (_directory, mut app) = small();
+    let copied = |app: &mut App, text: &str| {
+        assert_eq!(app.escapes, vec![crate::ui::osc::copy(text).0]);
+        app.escapes.clear();
+    };
+    // Rows: sub/, Suite, Test 0, Test 1, Test 2.
+    app.cursor = 2;
+    key(&mut app, KeyCode::Char('y'));
+    copied(&mut app, "Project.Suite.Test 0");
+    let toast = app.toast.clone().unwrap();
+    assert_eq!(toast.text, "Copied the test name · Project.Suite.Test 0");
+    assert!(!toast.error);
+    app.cursor = 1;
+    key(&mut app, KeyCode::Char('y'));
+    copied(&mut app, "Project.Suite");
+    let toast = app.toast.clone().unwrap().text;
+    assert!(toast.starts_with("Copied the suite name"), "{toast}");
+    // A directory has no Robot name of its own here.
+    app.cursor = 0;
+    key(&mut app, KeyCode::Char('y'));
+    assert!(app.escapes.is_empty());
+    let toast = app.toast.clone().unwrap().text;
+    assert!(toast.starts_with("Move to a test"), "{toast}");
+    // From Source (and Output) it is the cursor's test too.
+    app.cursor = 3;
+    app.show_pane(Pane::Source);
+    key(&mut app, KeyCode::Char('y'));
+    copied(&mut app, "Project.Suite.Test 1");
+    // History: the run's directory.
+    finish_with(&mut app, [Status::Pass, Status::Fail, Status::Pass]);
+    app.escapes.clear();
+    app.show_pane(Pane::History);
+    key(&mut app, KeyCode::Char('y'));
+    let dir = app.session.history()[0].dir.clone();
+    copied(&mut app, &dir.to_string_lossy());
+    let toast = app.toast.clone().unwrap().text;
+    assert!(toast.starts_with("Copied the run directory · "), "{toast}");
+}
+
+#[test]
+fn shift_y_in_source_copies_the_result_message() {
+    let (_directory, mut app) = small();
+    app.cursor = 3;
+    app.show_pane(Pane::Source);
+    key(&mut app, KeyCode::Char('Y'));
+    assert!(app.escapes.is_empty());
+    assert_eq!(
+        app.toast.as_ref().unwrap().text,
+        "No result message to copy"
+    );
+    start(&mut app, "sub/");
+    let mut failed = result("Project.Suite.Test 1", Status::Fail);
+    failed.message = "Expected 1 but got 2\n\tsee log".into();
+    finish(&mut app, results(vec![failed]));
+    app.show_pane(Pane::Source);
+    app.escapes.clear();
+    key(&mut app, KeyCode::Char('Y'));
+    assert_eq!(
+        app.escapes,
+        vec![crate::ui::osc::copy("Expected 1 but got 2\n\tsee log").0]
+    );
+    assert_eq!(
+        app.toast.as_ref().unwrap().text,
+        "Copied the result message"
+    );
+    // Outside Source, `Y` is not bound.
+    app.escapes.clear();
+    app.detail_focus = false;
+    key(&mut app, KeyCode::Char('Y'));
+    assert!(app.escapes.is_empty());
+}
+
+/// Standard base64 back to bytes (the tests' side of `osc::base64`).
+fn unbase64(text: &str) -> Vec<u8> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let (mut bits, mut count, mut out) = (0u32, 0, vec![]);
+    for byte in text.bytes().filter(|&byte| byte != b'=') {
+        let value = ALPHABET.iter().position(|&a| a == byte).unwrap();
+        bits = (bits << 6) | u32::try_from(value).unwrap();
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push(u8::try_from((bits >> count) & 0xff).unwrap());
+        }
+    }
+    out
+}
+/// What the last queued OSC 52 sequence puts on the clipboard.
+fn clipboard(app: &App) -> String {
+    let sequence = app.escapes.last().expect("a clipboard sequence");
+    let payload = (sequence.strip_prefix("\x1b]52;c;"))
+        .and_then(|rest| rest.strip_suffix('\x07'))
+        .expect("OSC 52");
+    String::from_utf8(unbase64(payload)).unwrap()
+}
+
+#[test]
+fn y_never_puts_control_characters_on_the_clipboard() {
+    // A name that would end a bracketed paste in the user's shell and run a command.
+    let robot = "*** Test Cases ***\nName \x1b[201~\rtouch /tmp/pwned\r end\n    No Operation\n";
+    let (_directory, mut app) = disk(&[("suite.robot", robot)]);
+    assert!(app.session.project().tests[0].name.contains('\x1b'));
+    app.cursor = 1;
+    key(&mut app, KeyCode::Char('y'));
+    let copied = clipboard(&app);
+    assert!(!copied.chars().any(char::is_control), "{copied:?}");
+    assert!(
+        copied.ends_with("Name [201~touch /tmp/pwned end"),
+        "{copied:?}"
+    );
+    let toast = &app.toast.as_ref().unwrap().text;
+    assert!(!toast.chars().any(char::is_control), "{toast:?}");
+    // A result message keeps its lines and tabs, nothing else.
+    let test = app.session.project().tests[0].clone();
+    let long_name = format!("{}.{}", test.suite_name, test.name);
+    let mut failed = result(&long_name, Status::Fail);
+    failed.message = "first\n\tsecond\x1b]0;title\x07\r\u{9b}2J".into();
+    finish(&mut app, results(vec![failed]));
+    app.cursor = 1;
+    app.show_pane(Pane::Source);
+    key(&mut app, KeyCode::Char('Y'));
+    assert_eq!(clipboard(&app), "first\n\tsecond]0;title2J");
+}
+
+#[test]
+fn a_paste_reaches_a_text_field_only_and_never_acts_as_keys() {
+    let (_directory, mut app) = small();
+    for _ in 0..2 {
+        start(&mut app, "sub/");
+        finish(&mut app, results(vec![]));
+    }
+    // History has the keys: a paste of `dy` would have deleted a run.
+    app.show_pane(Pane::History);
+    for text in ["dy", "d\r", "q"] {
+        let effects = app.paste(text, Instant::now());
+        assert!(effects.is_empty(), "{effects:?}");
+        assert!(app.session.pending_delete().is_none());
+        assert_eq!(app.contexts()[0], crate::ui::keymap::Context::HistoryList);
+    }
+    // The explorer's search takes it as one line.
+    app.detail_focus = false;
+    key(&mut app, KeyCode::Char('/'));
+    typing(&mut app, "Te");
+    app.paste("st 1\r\nmore\tx\x1b[1m\n", Instant::now());
+    assert_eq!(app.session.filter().search, "Test 1 more x[1m");
+    assert_eq!(app.input, Some(FilterField::Search));
+    // So does a field of the filter popup.
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('f'));
+    key(&mut app, KeyCode::Char('e'));
+    app.paste("smoke", Instant::now());
+    assert_eq!(app.session.filter().expression, "smoke");
+    // The popup itself (no field in edit) ignores it.
+    key(&mut app, KeyCode::Enter);
+    app.paste("u", Instant::now());
+    assert_eq!(app.session.filter().expression, "smoke");
+}
+
+#[test]
+fn the_delete_confirmation_answers_y_only_and_not_right_after_it_opens() {
+    let (_directory, mut app) = small();
+    start(&mut app, "sub/");
+    finish(&mut app, results(vec![]));
+    app.show_pane(Pane::History);
+    let opened = Instant::now();
+    app.clock.instant = Some(opened);
+    key(&mut app, KeyCode::Char('d'));
+    assert!(app.session.pending_delete().is_some());
+    // Typed ahead (or pasted without bracketed paste): ignored, `n` too.
+    for code in [KeyCode::Char('y'), KeyCode::Char('n'), KeyCode::Esc] {
+        assert_eq!(app.map_key(KeyEvent::from(code)), []);
+    }
+    app.clock.instant = Some(opened + DELETE_PAUSE - Duration::from_millis(1));
+    assert_eq!(app.map_key(KeyEvent::from(KeyCode::Char('y'))), []);
+    app.clock.instant = Some(opened + DELETE_PAUSE);
+    // Enter never deletes.
+    assert_eq!(app.map_key(KeyEvent::from(KeyCode::Enter)), []);
+    assert_eq!(
+        app.map_key(KeyEvent::from(KeyCode::Char('y'))),
+        [Command::ConfirmDelete]
+    );
 }

@@ -1,6 +1,7 @@
-//! Every view, pane, overlay and dialog drawn at four terminal sizes.
+//! Every view, pane, overlay, dialog and layout mode drawn at six terminal sizes.
 use crate::{
     app::{App, Pane},
+    config::Layout,
     testing::{
         NAMES, SUITE_HEADER, console, finish, press, result, results, screen, set_field, small,
         start, typing,
@@ -10,14 +11,15 @@ use crossterm::event::KeyCode;
 use robotrun_core::{execution::results::Status, protocol::FilterField};
 use tempfile::TempDir;
 
-const SIZES: [(u16, u16); 4] = [(120, 35), (70, 20), (38, 12), (15, 5)];
+pub const SIZES: [(u16, u16); 6] = [(120, 35), (100, 30), (80, 24), (70, 20), (38, 12), (15, 5)];
 
-#[derive(Clone, Copy, Debug)]
-enum State {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
     Explorer,
     Source,
     Output,
     Results,
+    HistoryDetail,
     Running,
     Filters,
     FilterInput,
@@ -27,12 +29,21 @@ enum State {
     ConfirmBlocked,
     CancelQuit,
     Cancel,
+    Picker,
+    Delete,
+    Merge,
+    Reset,
+    Stacked,
+    ExplorerOnly,
+    DetailOnly,
+    Zoomed,
 }
-const STATES: [State; 13] = [
+pub const STATES: [State; 22] = [
     State::Explorer,
     State::Source,
     State::Output,
     State::Results,
+    State::HistoryDetail,
     State::Running,
     State::Filters,
     State::FilterInput,
@@ -42,12 +53,30 @@ const STATES: [State; 13] = [
     State::ConfirmBlocked,
     State::CancelQuit,
     State::Cancel,
+    State::Picker,
+    State::Delete,
+    State::Merge,
+    State::Reset,
+    State::Stacked,
+    State::ExplorerOnly,
+    State::DetailOnly,
+    State::Zoomed,
 ];
 
 fn key(app: &mut App, code: KeyCode) {
     press(app, code);
 }
-fn state(state: State) -> (TempDir, App) {
+/// A finished run: Test 0 passed, Test 1 failed, Test 2 skipped.
+fn finished(app: &mut App) {
+    start(app, "sub/");
+    console(app, false, &SUITE_HEADER);
+    let statuses = [Status::Pass, Status::Fail, Status::Skip];
+    let tests = (NAMES.iter().zip(statuses))
+        .map(|(name, status)| result(&format!("Project.Suite.{name}"), status))
+        .collect();
+    finish(app, results(tests));
+}
+pub fn state(state: State) -> (TempDir, App) {
     let (directory, mut app) = small();
     app.cursor = 2;
     match state {
@@ -55,16 +84,23 @@ fn state(state: State) -> (TempDir, App) {
         State::Source => key(&mut app, KeyCode::Enter),
         State::Output => {
             console(&mut app, false, &["Idle line | PASS |"]);
-            app.show_pane(Pane::Execution);
+            app.show_pane(Pane::Output);
         }
-        State::Results => {
-            start(&mut app, "sub/");
-            let statuses = [Status::Pass, Status::Fail, Status::Skip];
-            let tests = (NAMES.iter().zip(statuses))
-                .map(|(name, status)| result(&format!("Project.Suite.{name}"), status))
-                .collect();
-            finish(&mut app, results(tests));
-            app.show_pane(Pane::Results);
+        State::Results | State::HistoryDetail | State::Delete | State::Merge => {
+            finished(&mut app);
+            finished(&mut app);
+            key(&mut app, KeyCode::Char('3'));
+            match state {
+                State::HistoryDetail => key(&mut app, KeyCode::Char('l')),
+                State::Delete => key(&mut app, KeyCode::Char('d')),
+                State::Merge => {
+                    key(&mut app, KeyCode::Char(' '));
+                    key(&mut app, KeyCode::Char('j'));
+                    key(&mut app, KeyCode::Char(' '));
+                    key(&mut app, KeyCode::Char('m'));
+                }
+                _ => {}
+            }
         }
         State::Running | State::Cancel | State::CancelQuit => {
             start(&mut app, "sub/");
@@ -97,63 +133,81 @@ fn state(state: State) -> (TempDir, App) {
             key(&mut app, KeyCode::Char('r'));
             assert!(app.session.review().unwrap().plan.is_err());
         }
+        State::Picker => key(&mut app, KeyCode::Char('e')),
+        State::Reset => {
+            finished(&mut app);
+            key(&mut app, KeyCode::Esc);
+            key(&mut app, KeyCode::Char('X'));
+        }
+        State::Stacked => app.layout.chosen = Some(Layout::Stacked),
+        State::ExplorerOnly => app.layout.chosen = Some(Layout::Explorer),
+        State::DetailOnly => {
+            app.layout.chosen = Some(Layout::Detail);
+            app.detail_focus = true;
+        }
+        State::Zoomed => {
+            key(&mut app, KeyCode::Enter);
+            key(&mut app, KeyCode::Char('z'));
+        }
     }
     (directory, app)
 }
 
 /// Text each state shows at a size: below 38×12 only a resize hint (and an
-/// open dialog's frame), the explorer beside the pane from 78 columns, the
-/// whole review and filter popup at 120×35.
+/// open dialog's frame); from 38×12 the whole frame.
 fn expected(state: State, width: u16, height: u16) -> Vec<&'static str> {
     if width < 38 || height < 12 {
-        let mut texts = vec!["ROBOTRUN", "least 38 × 12."];
+        let mut texts = vec!["robotrun", "least 38 × 12."];
         texts.extend(match state {
             State::ConfirmOk | State::ConfirmBlocked => &["Review"][..],
             State::Cancel | State::CancelQuit => &["Stop the"],
+            State::Picker => &["Environ"],
+            State::Delete => &["Delete"],
             _ => &[],
         });
         return texts;
     }
-    let mut texts = vec!["ROBOTRUN"];
+    let mut texts = vec!["robotrun"];
     texts.extend(match state {
-        State::Explorer => &["EXPLORER", "Explorer", "sub/", "Suite", "Test 0", "quit"][..],
-        State::Source => &["SOURCE", "Test 0", "Project.Suite", "run test"],
-        State::Output => &["OUTPUT", "Idle line", "PASS", "rerun"],
-        State::Results => &["RESULTS", "Test 0"],
-        State::Running => &["OUTPUT", "cancel"],
-        State::Filters => &["Filters", "3 matches", "Apply", "Cancel", "expression"],
+        State::Explorer => &["EXPLORER", "Explorer", "sub/", "Suite", "Test 0", "help"][..],
+        State::Source => &["SOURCE", "Source", "Test 0", "Project › Suite"],
+        State::Output => &["OUTPUT", "Output", "Idle line", "PASS"],
+        State::Results => &["HISTORY", "History", "FAILED"],
+        State::HistoryDetail => &["HISTORY", "Project › Suite"],
+        State::Running => &["OUTPUT", "cancel", "1/3"],
+        State::Filters => &["Filters", "3 matches", "Apply", "Cancel"],
         State::FilterInput => &["Filters", "Apply", "Ctrl+Enter"],
-        State::Search => &["INPUT", "Test", "stop editing"],
-        State::Help => &["Keyboard guide", "Esc / ?", "Close"],
-        State::ConfirmOk => &["Review run", "3 in 1 suite"],
-        State::ConfirmBlocked => &["Review run", "Fix the filter expression"],
-        State::Cancel | State::CancelQuit => &["Stop the run?", "Terminate the active Robot"],
+        State::Search => &["SEARCH", "search: Test▏"],
+        State::Help => &["Keys", "HELP", "Run"],
+        State::ConfirmOk => &["Review run", "REVIEW"],
+        State::ConfirmBlocked => &["Review run", "REVIEW"],
+        State::Cancel | State::CancelQuit => {
+            &["Stop the run?", "Terminate the active Robot", "CANCEL"]
+        }
+        State::Picker => &["Environment", "ENVIRONMENT", "›"],
+        State::Delete => &["Delete 1 run?", "DELETE"],
+        State::Merge => &["Merge 2 runs with rebot", "REVIEW"],
+        State::Reset => &["EXPLORER"],
+        State::Stacked => &["Explorer", "1 Source", "Test 0"],
+        State::ExplorerOnly => &["Explorer", "Test 0", "EXPLORER"],
+        State::DetailOnly => &["Source", "SOURCE"],
+        State::Zoomed => &["SOURCE", "Test 0"],
     });
-    let (wide, split, whole) = (width >= 70, width >= 78, width >= 96 && height >= 21);
+    let (wide, whole) = (width >= 70, width >= 96 && height >= 21);
     if wide {
         texts.extend(match state {
-            State::Results => &["Test 1", "Test 2", "FAIL", "SKIP", "rerun test"][..],
-            State::Filters => &["FILTERS"],
-            State::FilterInput => &["INPUT"],
-            State::Help => &["HELP", "WORKSPACE", "Move in the focused pane"],
-            State::Running => &["Final counts pending output.xml"],
-            State::ConfirmOk => &[
-                "selected matching",
-                "Engine",
-                "robot",
-                "Review 3 tests before starting",
-            ],
-            State::ConfirmBlocked => &["Choose a scope"],
-            State::Cancel => &["STOP?", "stop run", "Keep running"],
-            State::CancelQuit => &["STOP?", "stop run", "quit"],
-            _ => &[],
-        });
-    }
-    if split {
-        texts.extend(match state {
-            State::Source | State::Output | State::Results | State::Running | State::Search => {
-                &["Explorer", "Test 2"][..]
-            }
+            State::Explorer => &["3 tests", "no runs yet"][..],
+            State::Results => &["2 runs", "✓ 1  ✗ 1  ↷ 1"],
+            State::HistoryDetail => &["Test 0", "Test 1", "Test 2"],
+            State::Help => &["cancel the running tests", "rerun what failed"],
+            State::ConfirmOk => &["3 in 1 suite", "selected matching", "Engine", "robot"],
+            State::ConfirmBlocked => &["Choose a scope", "Fix the filter expression"],
+            State::Cancel => &["stop", "keep running"],
+            State::Picker => &["Enter", "use", "PATH"],
+            State::Delete => &["y", "delete", "keep"],
+            State::Merge => &["rebot merges in this order", "merge"],
+            State::Stacked | State::Source => &["Explorer"],
+            State::Reset => &["results cleared · H history"],
             _ => &[],
         });
     }
@@ -161,8 +215,10 @@ fn expected(state: State, width: u16, height: u16) -> Vec<&'static str> {
         texts.extend(match state {
             State::Filters => &["Filters · preview changes"][..],
             State::FilterInput => &["Filters · preview changes", "smoke AND"],
-            State::ConfirmOk => &["REVIEW"],
             State::ConfirmBlocked => &["REVIEW", "Invalid filter"],
+            State::Running => &["Test 2", "Explorer"],
+            State::HistoryDetail => &["report"],
+            State::Help => &["Move", "first · last", "Anywhere"],
             _ => &[],
         });
     }

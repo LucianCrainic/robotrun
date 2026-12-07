@@ -408,3 +408,65 @@ fn continuation_lines_can_cross_blank_lines_and_comments() {
     let project = discover(dir.path(), true).unwrap();
     assert_eq!(project.tests[0].tags, ["all", "extra", "inherited", "own"]);
 }
+
+#[test]
+fn robot_starts_at_the_deepest_directory_holding_every_suite_above_no_initializer() {
+    const SUITE: &str = "*** Test Cases ***\nT\n    No Operation\n";
+    let dir = tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap().join("repo");
+    // Robot would list every file under these before running a test.
+    write(&root, "target/debug/build/out.rs", "");
+    write(&root, "venv/lib/site.py", "");
+    write(&root, "my_project/tests/api/a.robot", SUITE);
+    write(&root, "my_project/tests/ui/b.robot", SUITE);
+    let project = discover(&root, true).unwrap();
+    assert_eq!(
+        project.robot_root,
+        Some((
+            root.join("my_project/tests"),
+            "Repo.My Project.Tests".into()
+        ))
+    );
+    for suite in &project.suites {
+        assert!(suite.long_name.starts_with("Repo.My Project.Tests."));
+    }
+
+    // Starting below an initialization file would drop its settings.
+    write(
+        &root,
+        "my_project/__init__.robot",
+        "*** Settings ***\nTest Tags    inherited\n",
+    );
+    let project = discover(&root, true).unwrap();
+    assert_eq!(
+        project.robot_root,
+        Some((root.join("my_project"), "Repo.My Project".into()))
+    );
+    fs::remove_file(root.join("my_project/__init__.robot")).unwrap();
+
+    // The start directory's own initializer runs, and its Name is kept.
+    write(
+        &root,
+        "my_project/tests/__init__.robot",
+        "*** Settings ***\nName    Acceptance\n",
+    );
+    let project = discover(&root, true).unwrap();
+    assert_eq!(
+        project.robot_root,
+        Some((
+            root.join("my_project/tests"),
+            "Repo.My Project.Acceptance".into()
+        ))
+    );
+
+    // A suite at the root, or a root initializer, keeps Robot at the root.
+    write(&root, "c.robot", SUITE);
+    assert_eq!(discover(&root, true).unwrap().robot_root, None);
+    fs::remove_file(root.join("c.robot")).unwrap();
+    write(
+        &root,
+        "__init__.robot",
+        "*** Settings ***\nTest Tags    all\n",
+    );
+    assert_eq!(discover(&root, true).unwrap().robot_root, None);
+}

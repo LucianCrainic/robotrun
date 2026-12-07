@@ -271,6 +271,22 @@ impl DiscoveryCache {
                 tests: indices,
             });
         }
+        if root.is_dir() {
+            project.robot_root = robot_root(
+                &root,
+                project
+                    .suites
+                    .iter()
+                    .filter_map(|suite| suite.path.parent()),
+                |directory| initializer_settings.contains_key(directory),
+                |directory| {
+                    directory_names
+                        .get(directory)
+                        .cloned()
+                        .unwrap_or_else(|| display_name(directory))
+                },
+            );
+        }
         let mut identities = HashMap::new();
         for test in &project.tests {
             let identity = normalize(&format!("{}.{}", test.suite_name, test.name));
@@ -292,6 +308,41 @@ impl DiscoveryCache {
         }
         Ok(project)
     }
+}
+
+/// The deepest directory under `root` that holds every suite directory, going
+/// down only through directories without an initialization file (Robot would
+/// skip that file's settings if it started below it), with the long name its
+/// suite has under `root`. `None` when that is `root` itself.
+fn robot_root<'a>(
+    root: &Path,
+    suite_dirs: impl Iterator<Item = &'a Path>,
+    has_initializer: impl Fn(&Path) -> bool,
+    name: impl Fn(&Path) -> String,
+) -> Option<(PathBuf, String)> {
+    let mut common: Option<PathBuf> = None;
+    for directory in suite_dirs {
+        let directory = directory.strip_prefix(root).ok()?;
+        common = Some(match common {
+            None => directory.to_owned(),
+            Some(common) => common
+                .components()
+                .zip(directory.components())
+                .take_while(|(a, b)| a == b)
+                .map(|(a, _)| a)
+                .collect(),
+        });
+    }
+    let mut current = root.to_owned();
+    let mut names = vec![name(root)];
+    for component in common?.components() {
+        if has_initializer(&current) {
+            break;
+        }
+        current.push(component);
+        names.push(name(&current));
+    }
+    (current != root).then(|| (current, names.join(".")))
 }
 
 fn is_robot(path: &Path) -> bool {

@@ -33,7 +33,7 @@ async fn execute(
             .unwrap()
             .unwrap()
         {
-            RunEvent::Output { .. } => {}
+            RunEvent::Output { .. } | RunEvent::Partial { .. } => {}
             RunEvent::Finished {
                 code,
                 cancelled,
@@ -245,4 +245,47 @@ async fn cancellation_terminates_process_group_and_reports_user_cancellation() {
         return;
     }
     panic!("descendant {pid} survived cancellation");
+}
+
+#[tokio::test]
+async fn robot_7_results_carry_test_and_suite_timing() {
+    let Some(python) = python() else {
+        eprintln!("Set ROBOTRUN_TEST_PYTHON to run engine integration tests");
+        return;
+    };
+    let demo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo");
+    let project = discovery::discover(&demo, true).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let config = Config {
+        python: Some(python),
+        output_dir: temp.path().join("results"),
+        ..Default::default()
+    };
+    let (plan, _, results) = execute(
+        &project,
+        &config,
+        &HashSet::new(),
+        &Filter::default(),
+        Scope::Project,
+    )
+    .await;
+    assert_eq!(results.total(), project.tests.len());
+    for test in &results.tests {
+        assert!(test.elapsed.is_some(), "{} has no elapsed", test.long_name);
+        let start = test.start.as_deref().unwrap_or_default();
+        assert!(
+            start.len() >= 19 && start.as_bytes()[10] == b'T',
+            "{}: {start:?}",
+            test.long_name
+        );
+    }
+    assert!(results.start.is_some() && results.elapsed.is_some());
+    let longest = results.tests.iter().filter_map(|t| t.elapsed).max();
+    assert!(results.elapsed >= longest);
+    // History run directories are named by their local start time.
+    let name = plan.output_dir.file_name().unwrap().to_str().unwrap();
+    assert!(
+        name.starts_with("run-") && name.ends_with("-0001"),
+        "{name}"
+    );
 }

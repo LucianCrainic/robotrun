@@ -1,6 +1,6 @@
 //! Unit-test fixtures. Product state is reached only through commands and
 //! engine events, the way the event loop reaches it.
-use crate::app::App;
+use crate::app::{App, Opener};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 use robotrun_core::{
@@ -50,8 +50,12 @@ pub fn root() -> (TempDir, PathBuf) {
     let root = directory.path().canonicalize().unwrap();
     (directory, root)
 }
+/// An app that records instead of opening files and shows paths without `~`.
 pub fn app_for(project: Project) -> App {
-    App::new(Session::new(project, Config::default(), true))
+    let mut app = App::new(Session::new(project, Config::default(), true));
+    app.opener = Opener::Record(vec![]);
+    app.home = None;
+    app
 }
 /// Rows: sub/, Suite, Test 0, Test 1, Test 2.
 pub fn small() -> (TempDir, App) {
@@ -130,6 +134,11 @@ pub fn typing(app: &mut App, text: &str) {
         press(app, KeyCode::Char(c));
     }
 }
+/// Freeze the app's clock past the delete confirmation's pause, so the next
+/// key answers it.
+pub fn after_pause(app: &mut App) {
+    app.clock.instant = Some(app.clock.now() + crate::app::DELETE_PAUSE);
+}
 pub fn command(app: &mut App, command: Command) -> Vec<Effect> {
     app.apply(vec![command], Instant::now())
 }
@@ -198,10 +207,15 @@ pub fn result(long_name: &str, status: Status) -> TestResult {
         line: None,
         status,
         message: String::new(),
+        start: None,
+        elapsed: None,
     }
 }
 pub fn results(tests: Vec<TestResult>) -> Result<RunResults, String> {
-    Ok(RunResults { tests })
+    Ok(RunResults {
+        tests,
+        ..Default::default()
+    })
 }
 pub fn finish(app: &mut App, results: Result<RunResults, String>) -> Vec<Effect> {
     event(
@@ -248,6 +262,11 @@ pub fn rows(buffer: &Buffer) -> Vec<String> {
 }
 pub fn screen(app: &mut App, width: u16, height: u16) -> String {
     rows(&draw(app, width, height)).join("\n")
+}
+/// The footer row at `width` columns, trimmed.
+pub fn footer_row(app: &mut App, width: u16) -> String {
+    let row = rows(&draw(app, width, 24)).pop().unwrap_or_default();
+    row.trim().to_owned()
 }
 
 // ---- session state ----
