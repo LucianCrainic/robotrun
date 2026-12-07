@@ -5,7 +5,8 @@
 // Explicit imports: `use gpui::*` would shadow `#[test]` (ADR 0001 §9).
 use gpui::{Entity, Focusable, Modifiers, TestAppContext, VisualTestContext};
 use robotrun_core::{
-    config::Config,
+    config::{Config, ConfigOverrides},
+    dirs::Dirs,
     discovery,
     engine::ShutdownReport,
     execution::results::{RunResults, Status, TestResult},
@@ -14,9 +15,11 @@ use robotrun_core::{
     tree::{Node, NodeKind},
 };
 use robotrun_gui::{
-    app::{self, KEEP_RUNNING, RobotRunApp, STOP_AND_CLOSE},
+    app::{self, KEEP_RUNNING, ProfileSetup, RobotRunApp, STOP_AND_CLOSE},
     bridge::EngineLink,
     input,
+    profiles::{Profile, Profiles},
+    project::Launch,
     theme::{Palette, ThemePreference},
     view_model::{self as vm, GuiState, Tab},
 };
@@ -458,4 +461,96 @@ fn a_failure_card_reveals_its_test(cx: &mut TestAppContext) {
             .iter()
             .all(|c| !matches!(c, Command::ReviewNode { .. }))
     );
+
+    // The test map: by family (one row per suite file) or as one grid.
+    // (gpui keeps debug bounds of earlier frames, so only presence is checked.)
+    assert!(h.rendered("suite group 0"));
+    h.click("map-whole");
+    assert_eq!(h.read(|app| app.state().map_view), vm::MapView::Whole);
+    assert!(h.rendered("tile 0"));
+    h.click("map-families");
+    assert_eq!(h.read(|app| app.state().map_view), vm::MapView::Families);
+
+    // The pane folds the dashboard away, then the side columns, and back.
+    h.click("pane-tall");
+    assert_eq!(h.read(|app| app.state().pane), vm::PaneSize::Tall);
+    h.click("pane-full");
+    assert_eq!(h.read(|app| app.state().pane), vm::PaneSize::Full);
+    h.click("pane-full");
+    assert_eq!(h.read(|app| app.state().pane), vm::PaneSize::Split);
+    assert!(h.rendered("dashboard") && h.rendered("failure 0"));
+}
+
+/// A second project on disk: one suite file with one test.
+fn other_project() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("login.robot"),
+        "*** Test Cases ***\nUser Can Log In\n    No Operation\n",
+    )
+    .unwrap();
+    dir
+}
+
+#[gpui::test]
+fn switching_profiles_opens_another_suite_on_a_fresh_engine(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let home = tempfile::tempdir().unwrap();
+    let other = other_project();
+    let profiles_path = home.path().join("config/robotrun/gui-profiles.toml");
+    let profiles = Profiles {
+        last: None,
+        profiles: vec![Profile {
+            name: "Login".into(),
+            root: other.path().to_path_buf(),
+            python: None,
+        }],
+    };
+    let launch = Launch {
+        dirs: Dirs {
+            home: home.path().to_path_buf(),
+            config_home: home.path().join("config"),
+            state_home: home.path().join("state"),
+        },
+        config: None,
+        respect_gitignore: true,
+        overrides: ConfigOverrides {
+            output_dir: Some(home.path().join("results")),
+            ..Default::default()
+        },
+    };
+    let path = profiles_path.clone();
+    h.view.update_in(h.cx, |app, window, cx| {
+        app.set_profiles(
+            ProfileSetup {
+                launch,
+                path: Some(path),
+                profiles,
+                active: None,
+                warning: None,
+            },
+            window,
+            cx,
+        );
+    });
+    h.click("profile-switch");
+    assert!(h.read(|app| app.profiles_open()));
+    assert!(h.rendered("profiles-sheet") && h.rendered("profile 0"));
+    h.click("profile-open 0");
+    h.cx.run_until_parked();
+    assert!(!h.read(|app| app.profiles_open()));
+    let opened = h.read(|app| {
+        let tests = &app.session().project().tests;
+        (
+            tests.len(),
+            tests[0].name.clone(),
+            app.active_profile().map(str::to_owned),
+        )
+    });
+    assert_eq!(opened, (1, "User Can Log In".into(), Some("Login".into())));
+    // The demo's engine was shut down; the new project is remembered.
+    assert_eq!(h.engine.shutdowns.get(), 1);
+    let (saved, _) = Profiles::load(&profiles_path);
+    assert_eq!(saved.last.as_deref(), Some("Login"));
+    assert!(h.rendered("profile-switch"));
 }

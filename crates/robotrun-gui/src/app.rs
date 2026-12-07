@@ -14,17 +14,19 @@ use crate::{
     console::{Console, Row as ConsoleRow},
     input::{InputEvent, TextInput},
     log_view::{self, LogView, Page},
+    profiles::{self, Profile, Profiles},
+    project::{Launch, Opened},
     theme::{self, Palette, ThemePreference},
-    view_model::{self as vm, Check, GuiState, Role, Tab, TreeRow, UiAction},
+    view_model::{self as vm, Check, GuiState, PaneSize, Role, Tab, TreeRow, UiAction},
 };
 use gpui::{
     Animation, AnimationExt, AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity,
-    FocusHandle, Focusable, FontWeight, Hsla, KeyBinding, PromptLevel, ScrollStrategy,
-    SharedString, Stateful, Subscription, Task, UniformListScrollHandle, Window, actions, div,
-    prelude::*, pulsating_between, px, relative, uniform_list,
+    FocusHandle, Focusable, FontWeight, Hsla, KeyBinding, PathPromptOptions, PromptLevel,
+    ScrollStrategy, SharedString, Stateful, Subscription, Task, UniformListScrollHandle, Window,
+    actions, div, prelude::*, pulsating_between, px, relative, uniform_list,
 };
 use gpui_component::{
-    ActiveTheme, Disableable, Icon, IconName, Sizable, TitleBar,
+    ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, TitleBar,
     button::{Button, ButtonVariants},
     h_flex,
     resizable::{h_resizable, resizable_panel, v_resizable},
@@ -34,20 +36,21 @@ use gpui_component::{
 };
 use robotrun_core::{
     config::Accent,
+    environments::{self, ActiveEnvironment, DiscoveryInput, Environment},
     protocol::{Command, CoreEvent, Effect},
     session::{Restore, RunPhase, Session, Verdict},
     tree::{Node, NodeKind},
 };
 use std::{
     ops::Range,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc::Receiver;
 
 actions!(
     robotrun,
-    [CloseWindow, RunSelected, StopRun, RefreshProject]
+    [CloseWindow, RunSelected, StopRun, RefreshProject, CyclePane]
 );
 
 /// Answers of the "close while running" prompt.
@@ -77,7 +80,42 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-.", StopRun, None),
         KeyBinding::new("cmd-r", RefreshProject, None),
         KeyBinding::new("ctrl-r", RefreshProject, None),
+        KeyBinding::new("cmd-shift-enter", CyclePane, None),
+        KeyBinding::new("ctrl-shift-enter", CyclePane, None),
     ]);
+}
+
+/// The test suite profiles `main` hands to the window.
+pub struct ProfileSetup {
+    pub launch: Launch,
+    /// Where they are saved; `None` without a known home (not saved then).
+    pub path: Option<PathBuf>,
+    pub profiles: Profiles,
+    /// The profile the window opened with.
+    pub active: Option<String>,
+    /// Why the saved profiles could not be read.
+    pub warning: Option<String>,
+}
+
+/// A profile being created or edited (the name lives in its text input).
+#[derive(Debug, Default)]
+struct ProfileDraft {
+    /// The saved name of the profile being edited; `None` for a new one.
+    editing: Option<String>,
+    root: Option<PathBuf>,
+    /// `None`: auto-detect.
+    python: Option<PathBuf>,
+    /// Environments found for `root`, to pick from.
+    environments: Vec<Environment>,
+    scanning: bool,
+    error: Option<String>,
+}
+
+/// The "Test suites" sheet.
+#[derive(Debug)]
+enum ProfileSheet {
+    List,
+    Edit(ProfileDraft),
 }
 
 pub struct RobotRunApp {
@@ -98,6 +136,17 @@ pub struct RobotRunApp {
     shut_down: bool,
     asking_to_close: bool,
     ticking: bool,
+    // Test suite profiles; switching needs `launch` (set by `main`).
+    launch: Option<Launch>,
+    profiles: Profiles,
+    profiles_path: Option<PathBuf>,
+    active_profile: Option<String>,
+    profile_sheet: Option<ProfileSheet>,
+    profile_name: Entity<TextInput>,
+    /// The profile being opened.
+    switching: Option<String>,
+    _switch: Option<Task<()>>,
+    _scan: Option<Task<()>>,
     _events: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -161,17 +210,8 @@ impl RobotRunApp {
             weak.update(cx, |this, cx| this.request_close(window, cx))
                 .unwrap_or(true)
         });
-        let events = events.map(|mut events| {
-            cx.spawn_in(window, async move |this, cx| {
-                while let Some(event) = events.recv().await {
-                    let handled =
-                        this.update_in(cx, |this, window, cx| this.handle_event(event, window, cx));
-                    if handled.is_err() {
-                        break;
-                    }
-                }
-            })
-        });
+        let events = events.map(|events| Self::pump(events, window, cx));
+        let profile_name = cx.new(|cx| TextInput::new("Name, e.g. API tests", "", cx));
         // `main` reports a bad [gui] table before the window opens; here the
         // defaults stand in for it (tests build sessions without a file).
         let gui = GuiConfig::from_config(session.config()).unwrap_or_default();
@@ -196,9 +236,36 @@ impl RobotRunApp {
             shut_down: false,
             asking_to_close: false,
             ticking: false,
+            launch: None,
+            profiles: Profiles::default(),
+            profiles_path: None,
+            active_profile: None,
+            profile_sheet: None,
+            profile_name,
+            switching: None,
+            _switch: None,
+            _scan: None,
             _events: events,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Drain the engine's events into `handle_event` until the window or
+    /// the engine goes away.
+    fn pump(
+        mut events: Receiver<CoreEvent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = events.recv().await {
+                let handled =
+                    this.update_in(cx, |this, window, cx| this.handle_event(event, window, cx));
+                if handled.is_err() {
+                    break;
+                }
+            }
+        })
     }
 
     pub fn session(&self) -> &Session {
@@ -247,6 +314,366 @@ impl RobotRunApp {
             .update(cx, |input, cx| input.set_text(&search, cx));
         self.tags.update(cx, |input, cx| input.set_text(&tags, cx));
         cx.notify();
+    }
+
+    // ── Test suite profiles ──────────────────────────────────────────────────
+
+    /// Install the saved profiles and how to open another project.
+    pub fn set_profiles(&mut self, setup: ProfileSetup, _: &mut Window, cx: &mut Context<Self>) {
+        self.launch = Some(setup.launch);
+        self.profiles_path = setup.path;
+        self.profiles = setup.profiles;
+        self.active_profile = setup.active;
+        if let Some(warning) = setup.warning {
+            self.notice = warning;
+        }
+        cx.notify();
+    }
+
+    pub fn profiles(&self) -> &Profiles {
+        &self.profiles
+    }
+    pub fn active_profile(&self) -> Option<&str> {
+        self.active_profile.as_deref()
+    }
+    /// Whether the "Test suites" sheet is up.
+    pub fn profiles_open(&self) -> bool {
+        self.profile_sheet.is_some()
+    }
+
+    fn open_profiles(&mut self, cx: &mut Context<Self>) {
+        self.profile_sheet = Some(ProfileSheet::List);
+        cx.notify();
+    }
+
+    fn close_profiles(&mut self, cx: &mut Context<Self>) {
+        self.profile_sheet = None;
+        self._scan = None;
+        cx.notify();
+    }
+
+    /// The interpreter the current project runs with, when it is a Python.
+    fn current_python(&self) -> Option<PathBuf> {
+        match self.session.environment() {
+            ActiveEnvironment::Environment { interpreter, .. } => Some(interpreter.clone()),
+            ActiveEnvironment::Command {
+                program,
+                python: true,
+                ..
+            } => Some(PathBuf::from(program)),
+            _ => None,
+        }
+    }
+
+    /// Start a new profile, empty or from the project that is open.
+    fn new_profile(&mut self, from_current: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (root, python) = if from_current {
+            (
+                Some(self.session.project().root.clone()),
+                self.current_python(),
+            )
+        } else {
+            (None, None)
+        };
+        let name = root
+            .as_deref()
+            .map(profiles::default_name)
+            .unwrap_or_default();
+        self.edit_draft(
+            ProfileDraft {
+                root,
+                python,
+                ..Default::default()
+            },
+            &name,
+            window,
+            cx,
+        );
+    }
+
+    fn edit_profile(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(profile) = self.profiles.get(name).cloned() else {
+            return;
+        };
+        self.edit_draft(
+            ProfileDraft {
+                editing: Some(profile.name.clone()),
+                root: Some(profile.root),
+                python: profile.python,
+                ..Default::default()
+            },
+            &profile.name,
+            window,
+            cx,
+        );
+    }
+
+    fn edit_draft(
+        &mut self,
+        draft: ProfileDraft,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = draft.root.clone();
+        self.profile_name
+            .update(cx, |input, cx| input.set_text(name, cx));
+        self.profile_sheet = Some(ProfileSheet::Edit(draft));
+        if let Some(root) = root {
+            self.scan_environments(root, cx);
+        }
+        window.focus(&self.profile_name.focus_handle(cx));
+        cx.notify();
+    }
+
+    fn draft_mut(&mut self) -> Option<&mut ProfileDraft> {
+        match &mut self.profile_sheet {
+            Some(ProfileSheet::Edit(draft)) => Some(draft),
+            _ => None,
+        }
+    }
+
+    /// Look for the Python environments of `root` (project `.venv`s, the
+    /// active one, pyenv, conda, …) without probing them.
+    fn scan_environments(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        let Some(launch) = &self.launch else {
+            return;
+        };
+        let mut config = self.session.config().environments.clone();
+        config.auto_detect = true;
+        let project = if root.is_file() {
+            root.parent().map(Path::to_path_buf).unwrap_or_default()
+        } else {
+            root.clone()
+        };
+        let input = DiscoveryInput::from_env(&project, &config, &launch.dirs);
+        if let Some(draft) = self.draft_mut() {
+            draft.scanning = true;
+            draft.environments.clear();
+        }
+        self._scan = Some(cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move { environments::discover(&input) })
+                .await;
+            this.update(cx, |this, cx| {
+                if let Some(draft) = this.draft_mut()
+                    && draft.root.as_ref() == Some(&root)
+                {
+                    draft.environments = found;
+                    draft.scanning = false;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Ask for the suite folder (or a single suite file).
+    fn choose_root(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: false,
+            prompt: Some("Use as test suite".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let Some(root) = paths.into_iter().next() else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                if this.profile_name.read(cx).text().trim().is_empty() {
+                    let name = profiles::default_name(&root);
+                    this.profile_name
+                        .update(cx, |input, cx| input.set_text(&name, cx));
+                }
+                if let Some(draft) = this.draft_mut() {
+                    draft.root = Some(root.clone());
+                    draft.error = None;
+                }
+                this.scan_environments(root, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Ask for a virtual environment folder or a Python executable.
+    fn choose_python(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: false,
+            prompt: Some("Use this Python".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let Some(picked) = paths.into_iter().next() else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                if let Some(draft) = this.draft_mut() {
+                    let python = profiles::interpreter_for(&picked);
+                    draft.error = (!python.is_file())
+                        .then(|| format!("No Python interpreter at {}", python.display()));
+                    draft.python = Some(python);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn pick_python(&mut self, python: Option<PathBuf>, cx: &mut Context<Self>) {
+        if let Some(draft) = self.draft_mut() {
+            draft.python = python;
+            draft.error = None;
+            cx.notify();
+        }
+    }
+
+    /// Save the draft; `open` also switches the window to it.
+    fn save_profile(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.profile_name.read(cx).text().trim().to_string();
+        let Some(ProfileSheet::Edit(draft)) = &mut self.profile_sheet else {
+            return;
+        };
+        let Some(root) = draft.root.clone() else {
+            draft.error = Some("Choose the folder of the test suite".into());
+            cx.notify();
+            return;
+        };
+        let profile = Profile {
+            name: name.clone(),
+            root,
+            python: draft.python.clone(),
+        };
+        if let Some(problem) = profile.problem() {
+            draft.error = Some(problem);
+            cx.notify();
+            return;
+        }
+        let editing = draft.editing.clone();
+        if let Err(error) = self.profiles.upsert(editing.as_deref(), profile.clone()) {
+            draft.error = Some(error);
+            cx.notify();
+            return;
+        }
+        if editing.is_some() && self.active_profile == editing {
+            self.active_profile = Some(name);
+        }
+        self.save_profiles();
+        if open {
+            self.switch_to(profile, window, cx);
+        } else {
+            self.profile_sheet = Some(ProfileSheet::List);
+            cx.notify();
+        }
+    }
+
+    /// Forget a profile (its folder and environment are left alone).
+    fn delete_profile(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.profiles.remove(name);
+        if self.active_profile.as_deref() == Some(name) {
+            self.active_profile = None;
+        }
+        self.save_profiles();
+        cx.notify();
+    }
+
+    fn save_profiles(&mut self) {
+        if let Some(path) = &self.profiles_path
+            && let Err(error) = self.profiles.save(path)
+        {
+            self.notice = format!("{error:#}");
+        }
+    }
+
+    /// Why the window cannot open another project now, if it cannot.
+    fn switch_blocked(&self) -> Option<&'static str> {
+        if self.launch.is_none() {
+            Some("Switching test suites is not available here")
+        } else if self.session.run().active() {
+            Some("Stop the run before opening another test suite")
+        } else if self.switching.is_some() {
+            Some("Another test suite is opening")
+        } else {
+            None
+        }
+    }
+
+    /// Open `profile` in this window: discovery and the environment check run
+    /// in the background; the current project stays until the new one is ready.
+    fn switch_to(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(why) = self.switch_blocked() {
+            self.notice = why.into();
+            cx.notify();
+            return;
+        }
+        let Some(launch) = self.launch.clone() else {
+            return;
+        };
+        self.profile_sheet = None;
+        self.switching = Some(profile.name.clone());
+        self.notice = format!("Opening {}…", profile.name);
+        self._switch = Some(cx.spawn_in(window, async move |this, cx| {
+            let (root, python) = (profile.root.clone(), profile.python.clone());
+            let opened = cx
+                .background_executor()
+                .spawn(async move { launch.open(&root, python.as_deref()) })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.switching = None;
+                match opened {
+                    Ok(opened) => {
+                        this.replace_project(opened, window, cx);
+                        this.active_profile = Some(profile.name.clone());
+                        this.profiles.last = Some(profile.name.clone());
+                        this.save_profiles();
+                    }
+                    Err(error) => {
+                        this.notice = format!("Cannot open {}: {error:#}", profile.name);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Swap in a newly opened project and its engine; the old engine stops
+    /// in the background. The layout (pane size, map view) stays.
+    fn replace_project(&mut self, opened: Opened, window: &mut Window, cx: &mut Context<Self>) {
+        let Opened {
+            session,
+            restore,
+            mut bridge,
+        } = opened;
+        // Stop listening to the old engine before it shuts down.
+        self._events = bridge
+            .take_events()
+            .map(|events| Self::pump(events, window, cx));
+        let old = std::mem::replace(&mut self.link, Box::new(bridge));
+        old.retire();
+        self.session = session;
+        let (pane, map_view) = (self.state.pane, self.state.map_view);
+        self.state = GuiState::new(&self.session);
+        self.state.pane = pane;
+        self.state.map_view = map_view;
+        self.sent.clear();
+        self.notice.clear();
+        self.tree_scroll = UniformListScrollHandle::new();
+        self.log_scroll = UniformListScrollHandle::new();
+        self.log_view.hide(cx);
+        self.restore(restore, cx);
     }
 
     /// The one entry point of every click, key and input change.
@@ -489,14 +916,7 @@ impl RobotRunApp {
                             .child("RobotRun"),
                     )
                     .child(div().text_color(p.subtle).child("/"))
-                    .child(
-                        div()
-                            .id("project-name")
-                            .text_color(p.muted)
-                            .font_weight(FontWeight::MEDIUM)
-                            .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
-                            .child(name),
-                    ),
+                    .child(self.render_profile_switch(p, name, path, cx)),
             )
             .child(
                 h_flex()
@@ -505,6 +925,82 @@ impl RobotRunApp {
                     .items_center()
                     .child(self.render_status_pill(p))
                     .child(self.render_theme_switch(p, cx)),
+            )
+    }
+
+    /// The open test suite (its profile name, else its folder) and Python;
+    /// a click opens the "Test suites" sheet.
+    fn render_profile_switch(
+        &self,
+        p: &Palette,
+        folder: String,
+        path: String,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let python = self
+            .current_python()
+            .map(|python| profiles::interpreter_label(&python));
+        let label = match (&self.switching, &self.active_profile) {
+            (Some(opening), _) => format!("Opening {opening}…"),
+            (None, Some(profile)) => profile.clone(),
+            (None, None) => folder,
+        };
+        let tooltip = match &python {
+            Some(python) => format!("{path}\nPython: {python}\nClick to switch test suites"),
+            None => format!("{path}\nClick to switch test suites"),
+        };
+        h_flex()
+            .id("project-name")
+            .debug_selector(|| "profile-switch".into())
+            .gap_1p5()
+            .items_center()
+            .h(px(24.))
+            .px_2()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(|s| s.bg(p.hover))
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.open_profiles(cx);
+            }))
+            .when(self.switching.is_some(), |row| {
+                row.child(
+                    Icon::new(IconName::LoaderCircle)
+                        .size_3p5()
+                        .text_color(p.accent)
+                        .with_animation(
+                            "profile-spin",
+                            Animation::new(Duration::from_millis(900)).repeat(),
+                            |icon, delta| {
+                                icon.transform(gpui::Transformation::rotate(gpui::percentage(
+                                    delta,
+                                )))
+                            },
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .text_color(p.text)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(label),
+            )
+            .children(python.map(|python| {
+                div()
+                    .px_1p5()
+                    .rounded(px(4.))
+                    .bg(p.sunken)
+                    .border_1()
+                    .border_color(p.border)
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(python)
+            }))
+            .child(
+                Icon::new(IconName::ChevronsUpDown)
+                    .size_3()
+                    .text_color(p.subtle),
             )
     }
 
@@ -1261,6 +1757,7 @@ impl RobotRunApp {
                     .child(Glyph::Grid.icon().size_3p5().text_color(p.subtle))
                     .child("Test map"),
             )
+            .child(self.render_map_switch(cx))
             .child(div().flex_1())
             .child(legend("passed", p.pass))
             .child(legend("failed", p.fail))
@@ -1281,7 +1778,33 @@ impl RobotRunApp {
                 .justify_center()
                 .text_sm()
                 .text_color(p.subtle)
-                .child("Each test of the run appears here, grouped by suite file, and lights up as it finishes.")
+                .child(match self.state.map_view {
+                    vm::MapView::Families => "Each test of the run appears here, grouped by suite file, and lights up as it finishes.",
+                    vm::MapView::Whole => "Each test of the run appears here, in execution order, and lights up as it finishes.",
+                })
+                .into_any_element()
+        } else if self.state.map_view == vm::MapView::Whole {
+            // The whole run as one grid; tile ids match the grouped view.
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(tile_gap))
+                .children(
+                    groups
+                        .into_iter()
+                        .flat_map(|group| group.tiles)
+                        .take(MAX_TILES)
+                        .enumerate()
+                        .map(|(ix, tile)| self.render_tile(p, ix, tile, tile_size, cx)),
+                )
+                .when(total > MAX_TILES, |grid| {
+                    grid.child(
+                        div()
+                            .text_xs()
+                            .text_color(p.subtle)
+                            .child(format!("+{} more", total - MAX_TILES)),
+                    )
+                })
                 .into_any_element()
         } else {
             // One row per suite file: its name, progress and verdict on the
@@ -1393,6 +1916,31 @@ impl RobotRunApp {
             .child(grid)
     }
 
+    /// "By family | Whole suite": how the test map lays out its tiles.
+    fn render_map_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let option =
+            |id: &'static str, label: &'static str, view: vm::MapView, cx: &mut Context<Self>| {
+                let selected = self.state.map_view == view;
+                Button::new(id)
+                    .debug_selector(move || id.to_string())
+                    .label(label)
+                    .xsmall()
+                    .when(selected, |b| b.primary())
+                    .when(!selected, |b| b.ghost())
+                    .on_click(self.listener(UiAction::SetMapView(view), cx))
+            };
+        h_flex()
+            .ml_2()
+            .gap_0p5()
+            .child(option(
+                "map-families",
+                "By family",
+                vm::MapView::Families,
+                cx,
+            ))
+            .child(option("map-whole", "Whole suite", vm::MapView::Whole, cx))
+    }
+
     fn render_tile(
         &self,
         p: &Palette,
@@ -1500,7 +2048,8 @@ impl RobotRunApp {
                         .label("Log")
                         .prefix(Icon::new(IconName::Globe).size_3p5().ml_2()),
                 )
-            });
+            })
+            .suffix(self.render_pane_size(cx));
         let body = match tab {
             Tab::Source => self.render_details(p, cx).into_any_element(),
             Tab::Output => self.render_console(p, cx).into_any_element(),
@@ -1511,6 +2060,54 @@ impl RobotRunApp {
         panel(p)
             .child(tabs)
             .child(div().flex_1().min_h_0().child(body))
+    }
+
+    /// The pane's size buttons, at the right of its tab bar.
+    fn render_pane_size(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let pane = self.state.pane;
+        let tall = pane == PaneSize::Tall;
+        let full = pane == PaneSize::Full;
+        h_flex()
+            .gap_0p5()
+            .pr_2()
+            .child(
+                self.icon_button(
+                    "pane-tall",
+                    if tall {
+                        IconName::PanelBottom
+                    } else {
+                        IconName::PanelBottomOpen
+                    },
+                    if tall {
+                        "Show the dashboard again"
+                    } else {
+                        "Fold the dashboard away (⌘⇧↩ cycles sizes)"
+                    },
+                    true,
+                    UiAction::TogglePane(PaneSize::Tall),
+                    cx,
+                )
+                .when(tall, |b| b.selected(true)),
+            )
+            .child(
+                self.icon_button(
+                    "pane-full",
+                    if full {
+                        IconName::Minimize
+                    } else {
+                        IconName::Maximize
+                    },
+                    if full {
+                        "Restore the layout"
+                    } else {
+                        "Fill the window (⌘⇧↩ cycles sizes)"
+                    },
+                    true,
+                    UiAction::TogglePane(PaneSize::Full),
+                    cx,
+                )
+                .when(full, |b| b.selected(true)),
+            )
     }
 
     fn render_history(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2718,12 +3315,538 @@ impl RobotRunApp {
     }
 }
 
+// ── Test suites sheet ─────────────────────────────────────────────────────────
+
+impl RobotRunApp {
+    fn render_profiles(
+        &self,
+        p: &Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let body = match self.profile_sheet.as_ref()? {
+            ProfileSheet::List => self.render_profile_list(p, cx).into_any_element(),
+            ProfileSheet::Edit(draft) => self
+                .render_profile_editor(p, draft, window, cx)
+                .into_any_element(),
+        };
+        Some(overlay(cx.theme().overlay, body).into_any_element())
+    }
+
+    fn sheet_title(p: &Palette, icon: impl Into<Icon>, title: String, hint: &'static str) -> Div {
+        h_flex()
+            .gap_2p5()
+            .items_center()
+            .child(
+                div()
+                    .size(px(30.))
+                    .flex_none()
+                    .rounded(px(8.))
+                    .bg(p.accent_soft)
+                    .text_color(p.accent)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon.into().size_4()),
+            )
+            .child(
+                v_flex()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(div().text_xs().text_color(p.muted).child(hint)),
+            )
+    }
+
+    fn render_profile_list(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let blocked = self.switch_blocked();
+        let root = &self.session.project().root;
+        let saved_here = self.profiles.for_root(root).is_some();
+        let mut rows = Vec::with_capacity(self.profiles.profiles.len());
+        for (ix, profile) in self.profiles.profiles.iter().enumerate() {
+            let active = self.active_profile.as_deref() == Some(profile.name.as_str());
+            let problem = profile.problem();
+            let python = match &profile.python {
+                Some(python) => format!(
+                    "{} · {}",
+                    profiles::interpreter_label(python),
+                    python.display()
+                ),
+                None => "Auto-detect ([environments])".into(),
+            };
+            let open = {
+                let profile = profile.clone();
+                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.switch_to(profile.clone(), window, cx);
+                })
+            };
+            let edit = {
+                let name = profile.name.clone();
+                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.edit_profile(&name, window, cx);
+                })
+            };
+            let delete = {
+                let name = profile.name.clone();
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.delete_profile(&name, cx);
+                })
+            };
+            rows.push(
+                h_flex()
+                    .id(("profile", ix))
+                    .debug_selector(move || format!("profile {ix}"))
+                    .gap_3()
+                    .items_center()
+                    .px_3()
+                    .py_2p5()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(if active { p.accent } else { p.border })
+                    .when(active, |row| row.bg(p.accent_soft))
+                    .child(status_dot(
+                        if active { p.accent } else { p.idle },
+                        8.,
+                        false,
+                        ("profile-dot", ix),
+                    ))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .truncate()
+                                            .child(profile.name.clone()),
+                                    )
+                                    .when(active, |row| {
+                                        row.child(count_badge(p, "OPEN", Some(Role::Running)))
+                                    }),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .text_xs()
+                                    .text_color(p.muted)
+                                    .child(Glyph::Folder.icon().size_3().text_color(p.subtle))
+                                    .child(
+                                        div().truncate().child(profile.root.display().to_string()),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .text_xs()
+                                    .text_color(p.muted)
+                                    .child(
+                                        Icon::new(IconName::SquareTerminal)
+                                            .size_3()
+                                            .text_color(p.subtle),
+                                    )
+                                    .child(div().truncate().child(python)),
+                            )
+                            .children(
+                                problem.clone().map(|problem| {
+                                    div().text_xs().text_color(p.fail).child(problem)
+                                }),
+                            ),
+                    )
+                    .child(
+                        Button::new(("profile-open", ix))
+                            .debug_selector(move || format!("profile-open {ix}"))
+                            .label(if active { "Reopen" } else { "Open" })
+                            .small()
+                            .when(!active, |b| b.primary())
+                            .when(active, |b| b.ghost())
+                            .disabled(blocked.is_some() || problem.is_some())
+                            .when_some(blocked, |b, why| b.tooltip(why))
+                            .on_click(open),
+                    )
+                    .child(
+                        Button::new(("profile-edit", ix))
+                            .debug_selector(move || format!("profile-edit {ix}"))
+                            .icon(IconName::Settings2)
+                            .ghost()
+                            .xsmall()
+                            .tooltip("Edit the folder, Python or name")
+                            .on_click(edit),
+                    )
+                    .child(
+                        Button::new(("profile-delete", ix))
+                            .icon(IconName::Delete)
+                            .ghost()
+                            .xsmall()
+                            .tooltip("Forget this test suite (its files stay)")
+                            .on_click(delete),
+                    ),
+            );
+        }
+        let list: AnyElement = if rows.is_empty() {
+            empty_state(
+                p,
+                Glyph::Folder,
+                "No saved test suites",
+                "Save the open project, or add another suite folder with its Python environment.",
+            )
+            .into_any_element()
+        } else {
+            div()
+                .id("profile-list")
+                .max_h(px(420.))
+                .overflow_y_scroll()
+                .child(v_flex().gap_2().children(rows))
+                .into_any_element()
+        };
+        sheet(p, "profiles-sheet")
+            .w(px(680.))
+            .child(Self::sheet_title(
+                p,
+                Glyph::Folder,
+                "Test suites".into(),
+                "Each suite opens with its own Python environment; switching keeps this window.",
+            ))
+            .child(list)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .pt_1()
+                    .when(!saved_here && self.launch.is_some(), |row| {
+                        row.child(
+                            Button::new("profile-save-current")
+                                .debug_selector(|| "profile-save-current".into())
+                                .label("Save the open project")
+                                .icon(Icon::new(IconName::Star))
+                                .small()
+                                .ghost()
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.new_profile(true, window, cx);
+                                })),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("profiles-close")
+                            .debug_selector(|| "profiles-close".into())
+                            .label("Close")
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.close_profiles(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("profile-new")
+                            .debug_selector(|| "profile-new".into())
+                            .label("New test suite")
+                            .icon(IconName::Plus)
+                            .small()
+                            .primary()
+                            .disabled(self.launch.is_none())
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.new_profile(false, window, cx);
+                            })),
+                    ),
+            )
+    }
+
+    fn render_profile_editor(
+        &self,
+        p: &Palette,
+        draft: &ProfileDraft,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let field = |label: &'static str, hint: &'static str| {
+            v_flex().gap_1p5().child(
+                h_flex()
+                    .gap_2()
+                    .items_baseline()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(label),
+                    )
+                    .child(div().text_xs().text_color(p.subtle).child(hint)),
+            )
+        };
+        let well = || {
+            h_flex()
+                .gap_2()
+                .items_center()
+                .px_3()
+                .py_2()
+                .rounded(px(8.))
+                .bg(p.sunken)
+                .border_1()
+                .border_color(p.border)
+        };
+        // Python choices: auto-detect, the environments found for the folder,
+        // and a custom pick that is not among them.
+        let choice = |id: (&'static str, usize),
+                      selected: bool,
+                      title: String,
+                      detail: String,
+                      python: Option<PathBuf>,
+                      cx: &mut Context<Self>| {
+            h_flex()
+                .id(id)
+                .gap_2p5()
+                .items_center()
+                .px_3()
+                .py_1p5()
+                .rounded(px(7.))
+                .cursor_pointer()
+                .border_1()
+                .border_color(if selected { p.accent } else { p.border })
+                .when(selected, |row| row.bg(p.accent_soft))
+                .hover(|s| s.bg(p.hover))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.pick_python(python.clone(), cx);
+                }))
+                .child(
+                    div()
+                        .size(px(14.))
+                        .flex_none()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(if selected { p.accent } else { p.border_strong })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(selected, |dot| {
+                            dot.child(div().size(px(6.)).rounded_full().bg(p.accent))
+                        }),
+                )
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                        .child(div().text_xs().text_color(p.muted).truncate().child(detail)),
+                )
+        };
+        let mut choices = vec![
+            choice(
+                ("python-choice", 0),
+                draft.python.is_none(),
+                "Auto-detect".into(),
+                "The project's .venv or the [environments] default, as from the command line"
+                    .into(),
+                None,
+                cx,
+            )
+            .into_any_element(),
+        ];
+        // A hand-picked interpreter discovery did not find comes right after
+        // auto-detect, so the current choice is always in view.
+        let found = |python: &PathBuf| draft.environments.iter().any(|e| &e.interpreter == python);
+        if let Some(python) = draft.python.as_ref().filter(|python| !found(python)) {
+            choices.push(
+                choice(
+                    ("python-choice", usize::MAX),
+                    true,
+                    format!("{} · chosen", profiles::interpreter_label(python)),
+                    python.display().to_string(),
+                    Some(python.clone()),
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        for (ix, env) in draft.environments.iter().enumerate() {
+            choices.push(
+                choice(
+                    ("python-choice", ix + 1),
+                    draft.python.as_ref() == Some(&env.interpreter),
+                    format!("{} · {}", env.name, source_label(env.source)),
+                    env.interpreter.display().to_string(),
+                    Some(env.interpreter.clone()),
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        let title = match &draft.editing {
+            Some(name) => format!("Edit {name}"),
+            None => "New test suite".into(),
+        };
+        let can_open = self.switch_blocked().is_none();
+        sheet(p, "profile-editor")
+            .w(px(680.))
+            .child(Self::sheet_title(
+                p,
+                Glyph::Folder,
+                title,
+                "A suite folder and the Python environment that runs it.",
+            ))
+            .child(field("Name", "shown in the title bar").child(self.profile_name.clone()))
+            .child(
+                field(
+                    "Suite folder",
+                    "a folder of .robot files, or one suite file",
+                )
+                .child(
+                    well()
+                        .child(Glyph::Folder.icon().size_4().text_color(p.subtle))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(if draft.root.is_some() {
+                                    p.text
+                                } else {
+                                    p.subtle
+                                })
+                                .child(
+                                    draft
+                                        .root
+                                        .as_ref()
+                                        .map(|root| root.display().to_string())
+                                        .unwrap_or_else(|| "No folder chosen".into()),
+                                ),
+                        )
+                        .child(
+                            Button::new("profile-choose-root")
+                                .debug_selector(|| "profile-choose-root".into())
+                                .label("Choose…")
+                                .icon(IconName::FolderOpen)
+                                .small()
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.choose_root(cx);
+                                })),
+                        ),
+                ),
+            )
+            .child(
+                field("Python environment", "runs `python -m robot`").child(
+                    v_flex()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .id("python-choices")
+                                .max_h(px(230.))
+                                .overflow_y_scroll()
+                                .child(v_flex().gap_1p5().children(choices)),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .text_xs()
+                                .text_color(p.subtle)
+                                .child(
+                                    Button::new("profile-choose-python")
+                                        .debug_selector(|| "profile-choose-python".into())
+                                        .label("Other venv or Python…")
+                                        .icon(IconName::FolderOpen)
+                                        .xsmall()
+                                        .ghost()
+                                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                            this.choose_python(cx);
+                                        })),
+                                )
+                                .child(match (draft.scanning, draft.root.is_some()) {
+                                    (true, _) => "Looking for environments…",
+                                    (false, false) => "Choose the folder to list its environments",
+                                    (false, true) if draft.environments.is_empty() => {
+                                        "No environments found for this folder"
+                                    }
+                                    _ => "",
+                                }),
+                        ),
+                ),
+            )
+            .children(draft.error.clone().map(|error| {
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(8.))
+                    .bg(p.role_soft(Role::Fail))
+                    .text_color(p.fail)
+                    .child(Icon::new(IconName::TriangleAlert).size_4())
+                    .child(error)
+            }))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .pt_1()
+                    .child(
+                        Button::new("profile-back")
+                            .debug_selector(|| "profile-back".into())
+                            .label("Back")
+                            .icon(IconName::ArrowLeft)
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this._scan = None;
+                                this.profile_sheet = Some(ProfileSheet::List);
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("profile-save")
+                            .debug_selector(|| "profile-save".into())
+                            .label("Save")
+                            .small()
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.save_profile(false, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("profile-save-open")
+                            .debug_selector(|| "profile-save-open".into())
+                            .label("Save and open")
+                            .icon(Glyph::Play)
+                            .small()
+                            .primary()
+                            .disabled(!can_open)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.save_profile(true, window, cx);
+                            })),
+                    ),
+            )
+    }
+}
+
+/// How an environment was found, for the Python choices.
+fn source_label(source: environments::EnvSource) -> &'static str {
+    use environments::EnvSource as S;
+    match source {
+        S::Project => "in the project",
+        S::Active => "active shell",
+        S::Virtualenvwrapper => "virtualenvwrapper",
+        S::Pyenv => "pyenv",
+        S::Poetry => "Poetry",
+        S::Pipenv => "Pipenv",
+        S::Conda => "conda",
+        S::Hatch => "Hatch",
+        S::Configured => "search path",
+    }
+}
+
 impl Render for RobotRunApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::get(cx);
         // The webview floats above gpui's drawing: only with its tab in front
         // and no sheet over the window.
-        let sheet_open = self.session.review().is_some()
+        let sheet_open = self.profile_sheet.is_some()
+            || self.session.review().is_some()
             || GuiState::cancel_visible(&self.session)
             || self.session.pending_delete().is_some();
         if self.state.tab == Tab::Log && !self.log_view_available() {
@@ -2740,35 +3863,46 @@ impl Render for RobotRunApp {
             _ => self.log_view.hide(cx),
         }
         let gutter = |child: AnyElement| div().size_full().p(px(3.)).child(child);
-        let columns = h_resizable("columns")
-            .child(
-                resizable_panel()
-                    .size(px(380.))
-                    .size_range(px(260.)..px(720.))
-                    .child(gutter(self.render_explorer(&p, cx).into_any_element())),
-            )
-            .child(
-                resizable_panel().child(
+        let tabs = gutter(self.render_tabs(&p, cx).into_any_element());
+        // Tall folds the dashboard away, Full also the side columns, so a
+        // log.html can take the room it needs; Split keeps the divider.
+        let columns: AnyElement = match self.state.pane {
+            PaneSize::Full => tabs.into_any_element(),
+            pane => {
+                let center: AnyElement = if pane == PaneSize::Tall {
+                    tabs.into_any_element()
+                } else {
                     v_resizable("center")
                         .child(
                             resizable_panel()
                                 .size(px(470.))
-                                .size_range(px(180.)..px(900.))
+                                .size_range(px(120.)..px(1400.))
                                 .child(gutter(self.render_dashboard(&p, cx).into_any_element())),
                         )
                         .child(
                             resizable_panel()
-                                .size_range(px(160.)..px(2000.))
-                                .child(gutter(self.render_tabs(&p, cx).into_any_element())),
-                        ),
-                ),
-            )
-            .child(
-                resizable_panel()
-                    .size(px(320.))
-                    .size_range(px(220.)..px(640.))
-                    .child(gutter(self.render_failures(&p, cx).into_any_element())),
-            );
+                                .size_range(px(120.)..px(4000.))
+                                .child(tabs),
+                        )
+                        .into_any_element()
+                };
+                h_resizable("columns")
+                    .child(
+                        resizable_panel()
+                            .size(px(380.))
+                            .size_range(px(260.)..px(720.))
+                            .child(gutter(self.render_explorer(&p, cx).into_any_element())),
+                    )
+                    .child(resizable_panel().child(center))
+                    .child(
+                        resizable_panel()
+                            .size(px(320.))
+                            .size_range(px(220.)..px(640.))
+                            .child(gutter(self.render_failures(&p, cx).into_any_element())),
+                    )
+                    .into_any_element()
+            }
+        };
         div()
             .key_context("RobotRun")
             .track_focus(&self.focus)
@@ -2786,6 +3920,15 @@ impl Render for RobotRunApp {
                 if this.session.run().active() {
                     this.act(UiAction::Cancel, window, cx);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &CyclePane, window, cx| {
+                // Split → Tall → Full → Split.
+                let next = match this.state.pane {
+                    PaneSize::Split => PaneSize::Tall,
+                    PaneSize::Tall => PaneSize::Full,
+                    PaneSize::Full => PaneSize::Full,
+                };
+                this.act(UiAction::TogglePane(next), window, cx);
             }))
             .on_action(cx.listener(|this, _: &RefreshProject, window, cx| {
                 if !this.session.run().active() && !this.session.refreshing() {
@@ -2814,6 +3957,7 @@ impl Render for RobotRunApp {
             .children(self.render_review(&p, cx))
             .children(self.render_cancel(&p, cx))
             .children(self.render_delete(&p, cx))
+            .children(self.render_profiles(&p, window, cx))
     }
 }
 

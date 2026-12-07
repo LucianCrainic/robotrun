@@ -31,6 +31,9 @@ pub struct LogView {
     view: Option<gpui::Entity<gpui_component::webview::WebView>>,
     url: Option<String>,
     error: Option<String>,
+    /// The folder pages are served from; the webview outlives a project
+    /// switch, so its request handler reads the current one.
+    root: std::sync::Arc<std::sync::Mutex<PathBuf>>,
 }
 
 /// The URL under which the webview loads `path`.
@@ -126,14 +129,18 @@ impl LogView {
     pub fn show(&mut self, path: &Path, root: &Path, window: &mut Window, cx: &mut App) {
         let url = page_url(path);
         let url = url.as_str();
+        if let Ok(mut served) = self.root.lock() {
+            served.clone_from(&root.to_path_buf());
+        }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             use gpui::AppContext as _;
             use gpui_component::webview::WebView;
             use wry::http::{Response, StatusCode, header::CONTENT_TYPE};
             if self.view.is_none() && self.error.is_none() {
-                let root = root.to_path_buf();
+                let root = self.root.clone();
                 let serve = move |_: wry::WebViewId<'_>, request: wry::http::Request<Vec<u8>>| {
+                    let root = root.lock().map(|root| root.clone()).unwrap_or_default();
                     let file = resolve(request.uri().path(), &root);
                     match file.and_then(|file| Some((std::fs::read(&file).ok()?, file))) {
                         Some((body, file)) => Response::builder()
@@ -172,7 +179,7 @@ impl LogView {
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
-            let _ = (root, window, cx);
+            let _ = (window, cx);
             self.url = Some(url.to_owned());
         }
     }

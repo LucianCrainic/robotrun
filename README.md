@@ -115,7 +115,7 @@ All settings live in one file shared by every project: `~/.config/robotrun/confi
 |---|---|
 | `crates/robotrun-core` | Discovery, filters, planning, execution and results, configuration, environments and run history, plus the UI-agnostic `Session` and `Engine` that every front-end drives. |
 | `crates/robotrun-cli` | The `robotrun` terminal UI and CLI (package name `robotrun`). |
-| `crates/robotrun-gui` | An **experimental** GPUI desktop window built with [GPUI Kit](https://github.com/longbridge/gpui-kit) components: light/dark themes, a resizable explorer · run dashboard · failures layout meant to stay open as a live test monitor, a structured live console, a test map grouped by suite file, run history with `rebot --merge`, and log.html inside the window (macOS and Windows). Not published; CI builds and tests it on macOS and Linux only. |
+| `crates/robotrun-gui` | An **experimental** GPUI desktop window built with [GPUI Kit](https://github.com/longbridge/gpui-kit) components: light/dark themes, a resizable explorer · run dashboard · failures layout meant to stay open as a live test monitor, switchable test suite profiles (a folder plus its venv), a structured live console, a test map by suite file or for the whole run, a bottom pane that grows to the full window, run history with `rebot --merge`, and log.html inside the window (macOS and Windows). Not published; CI builds and tests it on macOS and Linux only. |
 
 ```sh
 cargo run -p robotrun -- examples/demo        # terminal UI

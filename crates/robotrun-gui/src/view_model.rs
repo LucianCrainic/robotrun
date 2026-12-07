@@ -28,6 +28,28 @@ pub enum Tab {
     Log,
 }
 
+/// How the dashboard's test map lays out its tiles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MapView {
+    /// One labelled row per suite file (test family).
+    #[default]
+    Families,
+    /// Every test of the run in one grid, in execution order.
+    Whole,
+}
+
+/// How much of the window the Details/Console/Results/History/Log pane takes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaneSize {
+    /// Below the dashboard, with a draggable divider.
+    #[default]
+    Split,
+    /// The whole centre column: the dashboard folds away.
+    Tall,
+    /// The whole window: the explorer and failures columns fold away too.
+    Full,
+}
+
 /// Front-end view state (ADR 0001 §4: cursor, pane, input fields).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiState {
@@ -42,6 +64,8 @@ pub struct GuiState {
     pub close_requested: bool,
     /// History runs checked for a merge or a delete, in the order checked.
     pub marked_runs: Vec<String>,
+    pub map_view: MapView,
+    pub pane: PaneSize,
 }
 
 impl GuiState {
@@ -117,6 +141,10 @@ pub enum UiAction {
     DismissDelete,
     ResetResults,
     RefreshHistory,
+    // Layout (view state only).
+    SetMapView(MapView),
+    /// Set the pane's size; asking for the current size returns it to `Split`.
+    TogglePane(PaneSize),
 }
 
 /// Map a UI action to core commands, updating view-only state on the way.
@@ -204,6 +232,18 @@ pub fn map_action(state: &mut GuiState, action: UiAction, session: &Session) -> 
         UiAction::DismissDelete => vec![Command::DismissDelete],
         UiAction::ResetResults => vec![Command::ResetResults],
         UiAction::RefreshHistory => vec![Command::RefreshHistory],
+        UiAction::SetMapView(view) => {
+            state.map_view = view;
+            vec![]
+        }
+        UiAction::TogglePane(size) => {
+            state.pane = if state.pane == size {
+                PaneSize::Split
+            } else {
+                size
+            };
+            vec![]
+        }
     }
 }
 

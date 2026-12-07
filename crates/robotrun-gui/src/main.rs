@@ -1,16 +1,18 @@
 //! `robotrun-gui [PATH]`: open a Robot Framework project in a desktop window.
+//! Without PATH it opens the test suite profile used last (else the current
+//! directory); the window switches between saved profiles.
 use anyhow::Result;
 use clap::Parser;
 use gpui::{App, Application, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_component::{Root, TitleBar};
-use robotrun_core::{
-    config::{Config, ConfigOverrides},
-    dirs::Dirs,
-    session::Session,
-    startup,
-};
+use robotrun_core::{config::ConfigOverrides, dirs::Dirs};
 use robotrun_gui::{
-    app::RobotRunApp, assets::Assets, bridge::Bridge, config::GuiConfig, input,
+    app::{ProfileSetup, RobotRunApp},
+    assets::Assets,
+    config::GuiConfig,
+    input,
+    profiles::{Profile, Profiles},
+    project::Launch,
     theme::ThemePreference,
 };
 use std::path::PathBuf;
@@ -19,9 +21,9 @@ use std::path::PathBuf;
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Args {
-    /// Project directory or suite; defaults to the current directory.
-    #[arg(default_value = ".")]
-    path: PathBuf,
+    /// Project directory or suite; defaults to the test suite opened last,
+    /// else the current directory.
+    path: Option<PathBuf>,
     /// TOML configuration (default: ~/.config/robotrun/config.toml).
     #[arg(long)]
     config: Option<PathBuf>,
@@ -62,29 +64,75 @@ impl Args {
     }
 }
 
+/// What to open first: PATH (with the venv of a profile for it), else the
+/// profile opened last, else the current directory. `--python`/`--robot`
+/// win over a profile's interpreter.
+fn first_project(args: &Args, profiles: &Profiles) -> (PathBuf, Option<Profile>) {
+    let cli_executable = args.python.is_some() || args.robot.is_some();
+    let profile = match &args.path {
+        Some(path) => profiles.for_root(path),
+        None => profiles
+            .last
+            .as_deref()
+            .and_then(|name| profiles.get(name))
+            .filter(|profile| profile.problem().is_none()),
+    };
+    let path = match (&args.path, profile) {
+        (Some(path), _) => path.clone(),
+        (None, Some(profile)) => profile.root.clone(),
+        (None, None) => PathBuf::from("."),
+    };
+    let profile = profile.cloned().map(|mut profile| {
+        if cli_executable {
+            profile.python = None;
+        }
+        profile
+    });
+    (path, profile)
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
-    let dirs = Dirs::from_env();
-    let config = Config::load_with(&args.path, args.config.as_deref(), &dirs, &args.overrides())?;
-    let gui = GuiConfig::from_config(&config)?;
-    let respect_gitignore = !args.no_gitignore;
-    let mut bridge = Bridge::start()?;
-    let project = bridge.block_on(async {
-        let mut project = startup::discover(&args.path, respect_gitignore).await?;
-        // With discovery, `robot.command` is a fallback checked by the session.
-        if !startup::discovery_picks_environment(&config) {
-            startup::check_environment(&config, &mut project).await;
+    let launch = Launch {
+        dirs: Dirs::from_env(),
+        config: args.config.clone(),
+        respect_gitignore: !args.no_gitignore,
+        overrides: args.overrides(),
+    };
+    let profiles_path = Profiles::path(&launch.dirs);
+    let (profiles, profiles_warning) = profiles_path
+        .as_deref()
+        .map(Profiles::load)
+        .unwrap_or_default();
+    let (path, profile) = first_project(&args, &profiles);
+    let python = profile.as_ref().and_then(|profile| profile.python.clone());
+    let opened = match launch.open(&path, python.as_deref()) {
+        Ok(opened) => opened,
+        // The suite opened last moved or broke: fall back to the current directory.
+        Err(error) if args.path.is_none() && profile.is_some() => {
+            eprintln!("Cannot open {}: {error:#}", path.display());
+            launch.open(std::path::Path::new("."), None)?
         }
-        anyhow::Ok(project)
-    })?;
-    // Project state and the run history (ADR 0002): read before the window opens.
-    let mut restore = startup::restore(&project, &config, &dirs);
-    if startup::discovery_picks_environment(&config) {
-        restore.command_warning = bridge.block_on(startup::command_warning(&config));
-    }
-    let session = Session::new(project, config, respect_gitignore);
-    let events = bridge.take_events();
+        Err(error) => return Err(error),
+    };
+    let gui = GuiConfig::from_config(opened.session.config())?;
     let theme = args.theme.unwrap_or(gui.theme);
+    let active = profile
+        .filter(|profile| profile.opens(&opened.session.project().root))
+        .map(|profile| profile.name);
+    let setup = ProfileSetup {
+        launch,
+        path: profiles_path,
+        profiles,
+        active,
+        warning: profiles_warning,
+    };
+    let robotrun_gui::project::Opened {
+        session,
+        restore,
+        mut bridge,
+    } = opened;
+    let events = bridge.take_events();
     Application::new()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
@@ -111,6 +159,7 @@ fn main() -> Result<()> {
                         .new(|cx| RobotRunApp::new(session, Box::new(bridge), events, window, cx));
                     view.update(cx, |view, cx| {
                         view.set_theme(theme, window, cx);
+                        view.set_profiles(setup, window, cx);
                         view.restore(restore, cx);
                     });
                     cx.new(|cx| Root::new(view, window, cx))
@@ -147,7 +196,7 @@ mod tests {
             "dark",
         ]);
         assert_eq!(args.theme, Some(ThemePreference::Dark));
-        assert_eq!(args.path, PathBuf::from("suite"));
+        assert_eq!(args.path, Some(PathBuf::from("suite")));
         assert_eq!(args.config, Some(PathBuf::from("rr.toml")));
         assert!(args.no_gitignore);
         let overrides = args.overrides();
@@ -156,9 +205,44 @@ mod tests {
         assert_eq!(overrides.output_dir, Some(PathBuf::from("out")));
         assert!(Args::try_parse_from(["robotrun-gui", "--robot", "r", "--python", "p"]).is_err());
         let defaults = Args::parse_from(["robotrun-gui"]);
-        assert_eq!(defaults.path, PathBuf::from("."));
+        assert_eq!(defaults.path, None);
         assert!(!defaults.no_gitignore);
         assert_eq!(defaults.theme, None);
         assert!(Args::try_parse_from(["robotrun-gui", "--theme", "sepia"]).is_err());
+    }
+
+    #[test]
+    fn the_first_project_is_the_path_else_the_last_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let python = dir.path().join("python");
+        std::fs::write(&python, "").unwrap();
+        let profiles = Profiles {
+            last: Some("Suite".into()),
+            profiles: vec![Profile {
+                name: "Suite".into(),
+                root: dir.path().to_path_buf(),
+                python: Some(python.clone()),
+            }],
+        };
+        let none = Profiles::default();
+        let bare = Args::parse_from(["robotrun-gui"]);
+        assert_eq!(first_project(&bare, &none), (PathBuf::from("."), None));
+        let (path, profile) = first_project(&bare, &profiles);
+        assert_eq!(path, dir.path());
+        assert_eq!(profile.unwrap().python, Some(python.clone()));
+        // A PATH with a profile uses its venv, unless --python says otherwise.
+        let root = dir.path().display().to_string();
+        let named = Args::parse_from(["robotrun-gui", root.as_str()]);
+        assert_eq!(
+            first_project(&named, &profiles).1.unwrap().python,
+            Some(python)
+        );
+        let cli = Args::parse_from(["robotrun-gui", root.as_str(), "--python", "py"]);
+        assert_eq!(first_project(&cli, &profiles).1.unwrap().python, None);
+        let other = Args::parse_from(["robotrun-gui", "elsewhere"]);
+        assert_eq!(
+            first_project(&other, &profiles),
+            (PathBuf::from("elsewhere"), None)
+        );
     }
 }

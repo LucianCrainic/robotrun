@@ -9,5 +9,7 @@ pub mod config;
 pub mod console;
 pub mod input;
 pub mod log_view;
+pub mod profiles;
+pub mod project;
 pub mod theme;
 pub mod view_model;

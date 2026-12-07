@@ -188,6 +188,21 @@ accent = "default" # default | red | green | yellow | blue | magenta | cyan | mo
 
 Unknown keys are errors when the GUI starts, reported with the file and line like the other sections.
 
+### Test suite profiles
+
+The GUI keeps named **test suites** (a suite folder and the Python that runs it) in their own file, `<config_home>/robotrun/gui-profiles.toml`. The window writes it: click the project name in the title bar to add, edit, forget or open a suite. You do not need to edit it by hand.
+
+```toml
+last = "Users API"   # opened when robotrun-gui starts without a PATH
+
+[[profile]]
+name = "Users API"
+root = "/work/api-tests"                        # folder of .robot files, or one suite file
+python = "/work/api-tests/.venv/bin/python"     # omitted: [environments] discovery picks one
+```
+
+A profile's `python` runs `python -m robot`, as `--python` would, so it replaces `--python` and `--robot` for that suite. A `PATH` given on the command line opens that folder, and uses the venv of a profile for the same folder unless `--python` or `--robot` is given. Every suite opened in the window shares the command line's `--config`, `--no-gitignore` and `--output-dir`. Without `--output-dir`, each suite keeps its own run history.
+
 ## Command-line flags
 
 | Flag | Overrides | Notes |

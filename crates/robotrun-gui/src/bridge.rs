@@ -17,6 +17,11 @@ pub trait EngineLink {
     fn execute(&self, effect: Effect);
     /// Reap any run and stop the engine. Later calls return a default report.
     fn shutdown(&mut self) -> ShutdownReport;
+    /// Shut down a link the window no longer uses (it switched projects).
+    /// The bridge does it on a thread of its own, so the window never waits.
+    fn retire(mut self: Box<Self>) {
+        self.shutdown();
+    }
 }
 
 /// The engine on its own runtime thread.
@@ -81,6 +86,15 @@ impl EngineLink for Bridge {
     fn execute(&self, effect: Effect) {
         if let Some(engine) = &self.engine {
             engine.execute(effect);
+        }
+    }
+
+    fn retire(self: Box<Self>) {
+        let spawned = std::thread::Builder::new()
+            .name("robotrun-retire".into())
+            .spawn(move || drop(self));
+        if let Err(error) = spawned {
+            eprintln!("Cannot stop the previous engine in the background: {error}");
         }
     }
 
