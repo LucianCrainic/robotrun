@@ -562,3 +562,36 @@ fn generated_output_directories_do_not_invalidate_source_snapshot() {
     robotrun_core::execution::planner::validate_plan(&plan).unwrap();
     robotrun_core::execution::planner::validate_plan(&plan.fresh_run().unwrap()).unwrap();
 }
+
+#[test]
+fn robot_starts_where_the_suites_are_under_the_long_name_it_has_at_the_root() {
+    let (_dir, mut project) = fixture(&[("Root.Tests.Suite0", "One", &[])]);
+    let filter = Filter::default().compile().unwrap();
+    let run = |project: &Project| {
+        plan(
+            project,
+            &Config::default(),
+            &HashSet::new(),
+            &filter,
+            Scope::Project,
+        )
+        .unwrap()
+        .args
+    };
+    let args = run(&project);
+    assert_eq!(
+        args[args.len() - 2..],
+        ["--", project.root.to_str().unwrap()]
+    );
+    assert!(!args.contains(&"--name".to_owned()));
+
+    let tests = project.root.join("tests");
+    project.robot_root = Some((tests.clone(), "Root.Tests".into()));
+    let args = run(&project);
+    assert_eq!(
+        args[args.len() - 4..],
+        ["--name", "Root.Tests", "--", tests.to_str().unwrap()]
+    );
+    // Selection still uses the full names discovery gave the tests.
+    assert!(args.contains(&"Root.Tests.Suite0.One".to_owned()));
+}

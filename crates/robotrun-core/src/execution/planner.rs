@@ -281,7 +281,18 @@ pub fn plan(
     for selector in selectors {
         args.extend(["--test".into(), selector]);
     }
-    args.extend(["--".into(), path_argument(&project.root)?]);
+    // Robot walks every directory under its input before the first test
+    // starts, so start it where the suites are. Named with the long name it
+    // has under the root, that suite keeps every test's full name, and every
+    // run of the project keeps the same root suite, so runs still merge.
+    let input = match &project.robot_root {
+        Some((directory, name)) => {
+            args.extend(["--name".into(), name.clone()]);
+            directory
+        }
+        None => &project.root,
+    };
+    args.extend(["--".into(), path_argument(input)?]);
     if program.contains('\0') || args.iter().any(|arg| arg.contains('\0')) {
         bail!("Executable and arguments cannot contain NUL bytes");
     }
@@ -551,7 +562,7 @@ fn compact_selection(
         return Ok(None);
     }
     let path = output_dir.join("selection.args");
-    // Insert before the end-of-options marker and original project root.
+    // Insert before the end-of-options marker and Robot's input directory.
     let index = direct
         .iter()
         .position(|arg| arg == "--")
