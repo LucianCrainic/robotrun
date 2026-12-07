@@ -110,7 +110,9 @@ async fn real_robot_run_finishes_with_its_results() {
     assert!(matches!(next(&mut events).await, CoreEvent::Launched));
     let (code, cancelled, results) = loop {
         match next(&mut events).await {
-            CoreEvent::Output { .. } => {}
+            // A line Robot has not finished yet (the test name before its
+            // status) arrives as a partial first, depending on timing.
+            CoreEvent::Output { .. } | CoreEvent::OutputPartial { .. } => {}
             CoreEvent::Finished {
                 code,
                 cancelled,
@@ -273,7 +275,7 @@ mod fake {
         core.execute(Effect::Cancel);
         let finished = loop {
             match next(&mut events).await {
-                CoreEvent::Output { .. } => {}
+                CoreEvent::Output { .. } | CoreEvent::OutputPartial { .. } => {}
                 event => break event,
             }
         };
