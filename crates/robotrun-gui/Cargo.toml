@@ -16,6 +16,9 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
+# GPUI Kit components built against the same gpui 0.2.2 (0.6+ moved to gpui-pre).
+gpui-component = "=0.5.1"
+gpui-component-assets = "=0.5.1"
 robotrun-core = { path = "../robotrun-core" }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }
 

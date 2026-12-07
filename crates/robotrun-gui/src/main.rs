@@ -2,12 +2,15 @@
 use anyhow::Result;
 use clap::Parser;
 use gpui::{App, Application, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui_component::{Root, TitleBar};
 use robotrun_core::{
     config::{Config, ConfigOverrides},
     session::Session,
     startup,
 };
-use robotrun_gui::{app::RobotRunApp, bridge::Bridge, input};
+use robotrun_gui::{
+    app::RobotRunApp, assets::Assets, bridge::Bridge, input, theme::ThemePreference,
+};
 use std::path::PathBuf;
 
 /// Robot Framework test explorer and runner (experimental desktop UI).
@@ -32,6 +35,18 @@ struct Args {
     /// Where Robot writes its artifacts.
     #[arg(long)]
     output_dir: Option<PathBuf>,
+    /// Appearance: system (follow the OS), light or dark.
+    #[arg(long, default_value = "system", value_parser = parse_theme)]
+    theme: ThemePreference,
+}
+
+fn parse_theme(value: &str) -> Result<ThemePreference, String> {
+    ThemePreference::parse(value).ok_or_else(|| {
+        format!(
+            "unknown theme {value:?}; expected one of: {}",
+            ThemePreference::NAMES.join(", ")
+        )
+    })
 }
 
 impl Args {
@@ -57,33 +72,43 @@ fn main() -> Result<()> {
     })?;
     let session = Session::new(project, config, respect_gitignore);
     let events = bridge.take_events();
-    Application::new().run(move |cx: &mut App| {
-        input::bind_keys(cx);
-        robotrun_gui::app::bind_keys(cx);
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
+    let theme = args.theme;
+    Application::new()
+        .with_assets(Assets)
+        .run(move |cx: &mut App| {
+            robotrun_gui::app::init(cx);
+            input::bind_keys(cx);
+            robotrun_gui::app::bind_keys(cx);
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let bounds = Bounds::centered(None, size(px(1480.), px(920.)), cx);
+            let opened = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitleBar::title_bar_options()),
+                    window_min_size: Some(size(px(1040.), px(640.))),
+                    app_id: Some("robotrun".into()),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    let view = cx
+                        .new(|cx| RobotRunApp::new(session, Box::new(bridge), events, window, cx));
+                    view.update(cx, |view, cx| view.set_theme(theme, window, cx));
+                    cx.new(|cx| Root::new(view, window, cx))
+                },
+            );
+            match opened {
+                Ok(_) => cx.activate(true),
+                Err(error) => {
+                    eprintln!("Cannot open a window: {error:#}");
+                    cx.quit();
+                }
             }
-        })
-        .detach();
-        let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
-        let opened = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            |window, cx| {
-                cx.new(|cx| RobotRunApp::new(session, Box::new(bridge), events, window, cx))
-            },
-        );
-        match opened {
-            Ok(_) => cx.activate(true),
-            Err(error) => {
-                eprintln!("Cannot open a window: {error:#}");
-                cx.quit();
-            }
-        }
-    });
+        });
     Ok(())
 }
 
@@ -103,7 +128,10 @@ mod tests {
             "python3",
             "--output-dir",
             "out",
+            "--theme",
+            "dark",
         ]);
+        assert_eq!(args.theme, ThemePreference::Dark);
         assert_eq!(args.path, PathBuf::from("suite"));
         assert_eq!(args.config, Some(PathBuf::from("rr.toml")));
         assert!(args.no_gitignore);
@@ -115,5 +143,7 @@ mod tests {
         let defaults = Args::parse_from(["robotrun-gui"]);
         assert_eq!(defaults.path, PathBuf::from("."));
         assert!(!defaults.no_gitignore);
+        assert_eq!(defaults.theme, ThemePreference::System);
+        assert!(Args::try_parse_from(["robotrun-gui", "--theme", "sepia"]).is_err());
     }
 }

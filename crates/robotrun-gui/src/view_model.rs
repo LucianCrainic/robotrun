@@ -6,7 +6,11 @@ use robotrun_core::{
     session::{Review, ReviewBlocked, RunPhase, Session, Verdict},
     tree::{Node, NodeKind},
 };
-use std::time::Instant;
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 /// The right-hand pane.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,6 +62,11 @@ pub enum UiAction {
     ClickNode { key: String },
     ToggleCheckbox { key: String },
     ToggleExpand { key: String },
+    ExpandAll,
+    CollapseAll,
+    SelectAllMatching,
+    ClearSelection,
+    CycleScope,
     EditSearch(String),
     FocusTags,
     EditTags(String),
@@ -85,6 +94,11 @@ pub fn map_action(state: &mut GuiState, action: UiAction, session: &Session) -> 
         }
         UiAction::ToggleCheckbox { key } => vec![Command::ToggleSelection { key }],
         UiAction::ToggleExpand { key } => vec![Command::ToggleExpanded { key }],
+        UiAction::ExpandAll => vec![Command::ExpandAll],
+        UiAction::CollapseAll => vec![Command::CollapseAll],
+        UiAction::SelectAllMatching => vec![Command::SelectAllMatching],
+        UiAction::ClearSelection => vec![Command::ClearSelection],
+        UiAction::CycleScope => vec![Command::CycleScope { forward: true }],
         UiAction::EditSearch(value) => {
             state.search.clone_from(&value);
             vec![Command::SetFilterField {
@@ -469,8 +483,213 @@ pub fn notice_text(notice: &Notice) -> String {
     }
 }
 
-fn plural(count: usize) -> &'static str {
+pub fn plural(count: usize) -> &'static str {
     if count == 1 { "" } else { "s" }
+}
+
+/// The status pill: the phase word with its colour role.
+pub fn phase_role(session: &Session) -> Role {
+    match session.run().phase {
+        RunPhase::Launching | RunPhase::Running => Role::Running,
+        RunPhase::Idle if session.refreshing() => Role::Running,
+        RunPhase::Idle => match session.run().verdict() {
+            Verdict::Passed => Role::Pass,
+            Verdict::Failed | Verdict::ExecutionError => Role::Fail,
+            Verdict::Cancelled => Role::Skip,
+            Verdict::Idle | Verdict::Running => Role::Idle,
+        },
+    }
+}
+
+/// The run dashboard's numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RunStats {
+    pub passed: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    /// Planned tests (or, once finished, reported results).
+    pub total: usize,
+    pub done: usize,
+    pub remaining: usize,
+    pub elapsed: Duration,
+    /// Linear estimate of the time left, while running and once a test finished.
+    pub eta: Option<Duration>,
+    /// Passed share of the finished tests, 0–1.
+    pub pass_rate: Option<f32>,
+}
+
+impl RunStats {
+    /// Finished share of the plan, 0–1.
+    pub fn fraction(&self) -> f32 {
+        if self.total == 0 {
+            0.
+        } else {
+            (self.done as f32 / self.total as f32).min(1.)
+        }
+    }
+}
+
+pub fn run_stats(session: &Session, now: Instant) -> RunStats {
+    let (passed, failed, skipped, planned) = session.progress();
+    let done = passed + failed + skipped;
+    let total = planned.max(done);
+    let remaining = total - done;
+    let elapsed = session.elapsed(now);
+    let eta = (session.run().active() && done > 0 && remaining > 0)
+        .then(|| elapsed.mul_f64(remaining as f64 / done as f64));
+    let pass_rate = (done > 0).then(|| passed as f32 / done as f32);
+    RunStats {
+        passed,
+        failed,
+        skipped,
+        total,
+        done,
+        remaining,
+        elapsed,
+        eta,
+        pass_rate,
+    }
+}
+
+/// "850 ms", "4.2 s", "1 m 05 s", "1 h 02 m".
+pub fn duration_text(duration: Duration) -> String {
+    let secs = duration.as_secs_f64();
+    if secs < 1. {
+        format!("{:.0} ms", secs * 1000.)
+    } else if secs < 60. {
+        format!("{secs:.1} s")
+    } else if secs < 3600. {
+        let secs = secs as u64;
+        format!("{} m {:02} s", secs / 60, secs % 60)
+    } else {
+        let mins = secs as u64 / 60;
+        format!("{} h {:02} m", mins / 60, mins % 60)
+    }
+}
+
+/// Test project index to its tree key, for tests the tree shows.
+pub fn test_keys(session: &Session) -> HashMap<usize, String> {
+    session
+        .tree()
+        .nodes()
+        .iter()
+        .filter(|node| node.kind == NodeKind::Test)
+        .filter_map(|node| Some((*node.tests.first()?, node.key.clone())))
+        .collect()
+}
+
+/// One planned test on the dashboard grid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tile {
+    pub test: usize,
+    /// Tree key, when the tree shows the test (clicking focuses it).
+    pub key: Option<String>,
+    pub name: String,
+    pub role: Role,
+}
+
+/// The active or last plan's tests in source (execution) order.
+pub fn test_tiles(session: &Session, keys: &HashMap<usize, String>) -> Vec<Tile> {
+    let planned = &session.run().planned;
+    if planned.is_empty() {
+        return vec![];
+    }
+    let running = session.running_test();
+    session
+        .project()
+        .tests
+        .iter()
+        .enumerate()
+        .filter(|(_, test)| planned.contains(&test.id))
+        .map(|(index, test)| Tile {
+            test: index,
+            key: keys.get(&index).cloned(),
+            name: format!("{} · {}", test.suite_name, test.name),
+            role: status_role(session.status_of(index), running == Some(index)),
+        })
+        .collect()
+}
+
+/// The test Robot is executing now, as `(name, suite)`.
+pub fn now_running(session: &Session) -> Option<(String, String)> {
+    let test = &session.project().tests[session.running_test()?];
+    Some((test.name.clone(), test.suite_name.clone()))
+}
+
+/// One failed test in the live failures feed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub key: Option<String>,
+    pub name: String,
+    pub suite: String,
+    /// Robot's failure message once output.xml is read.
+    pub message: String,
+}
+
+/// Failed tests of the active or last run: provisional while running, final
+/// after; failed results core could not associate with a source test last.
+pub fn failures(session: &Session, keys: &HashMap<usize, String>) -> Vec<Failure> {
+    let run = session.run();
+    let mut list: Vec<Failure> = session
+        .project()
+        .tests
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| session.status_of(*index) == Some(Status::Fail))
+        .map(|(index, test)| Failure {
+            key: keys.get(&index).cloned(),
+            name: test.name.clone(),
+            suite: test.suite_name.clone(),
+            message: run
+                .result_by_id
+                .get(&test.id)
+                .map(|&i| run.results[i].message.clone())
+                .unwrap_or_default(),
+        })
+        .collect();
+    list.extend(
+        run.results
+            .iter()
+            .enumerate()
+            .filter(|(i, result)| {
+                result.status == Status::Fail && session.result_test_id(*i).is_none()
+            })
+            .map(|(_, result)| Failure {
+                key: None,
+                name: result.name.clone(),
+                suite: result
+                    .long_name
+                    .strip_suffix(&result.name)
+                    .unwrap_or_default()
+                    .trim_end_matches('.')
+                    .to_string(),
+                message: result.message.clone(),
+            }),
+    );
+    list
+}
+
+/// Robot's artifacts of the last finished run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Artifacts {
+    pub dir: PathBuf,
+    pub log: PathBuf,
+    pub report: PathBuf,
+    pub output: PathBuf,
+}
+
+pub fn artifacts(session: &Session) -> Option<Artifacts> {
+    let run = session.run();
+    if run.active() {
+        return None;
+    }
+    let dir = run.last_plan.as_ref()?.output_dir.clone();
+    Some(Artifacts {
+        log: dir.join("log.html"),
+        report: dir.join("report.html"),
+        output: dir.join("output.xml"),
+        dir,
+    })
 }
 
 #[cfg(test)]
@@ -520,6 +739,17 @@ mod tests {
             (
                 UiAction::ToggleExpand { key: key() },
                 vec![Command::ToggleExpanded { key: key() }],
+            ),
+            (UiAction::ExpandAll, vec![Command::ExpandAll]),
+            (UiAction::CollapseAll, vec![Command::CollapseAll]),
+            (
+                UiAction::SelectAllMatching,
+                vec![Command::SelectAllMatching],
+            ),
+            (UiAction::ClearSelection, vec![Command::ClearSelection]),
+            (
+                UiAction::CycleScope,
+                vec![Command::CycleScope { forward: true }],
             ),
             (
                 UiAction::EditSearch("login".into()),
@@ -863,5 +1093,167 @@ mod tests {
         let view = review_view(session.review().unwrap());
         assert!(view.command.is_none());
         assert!(view.blocked.unwrap().starts_with("Fix the tag expression"));
+    }
+
+    /// Run suite T01's tests to the end with statuses pass, fail, skip, pass…
+    fn finished_run() -> (Session, Node, Instant) {
+        let mut session = session();
+        let suite = node(&session, NodeKind::Suite);
+        session.apply(
+            Command::ToggleSelection {
+                key: suite.key.clone(),
+            },
+            Instant::now(),
+        );
+        session.apply(Command::ReviewSelection, Instant::now());
+        let start = Instant::now();
+        session.apply(Command::ConfirmRun, start);
+        session.handle(CoreEvent::Launched, start);
+        let status = [Status::Pass, Status::Fail, Status::Skip];
+        let results = suite
+            .tests
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| {
+                let test = &session.project().tests[t];
+                TestResult {
+                    name: test.name.clone(),
+                    long_name: format!("{}.{}", test.suite_name, test.name),
+                    source: Some(test.path.clone()),
+                    line: Some(test.start_line),
+                    status: status[i % 3],
+                    message: if i % 3 == 1 {
+                        "boom".into()
+                    } else {
+                        String::new()
+                    },
+                }
+            })
+            .collect();
+        session.handle(
+            CoreEvent::Finished {
+                code: Some(1),
+                cancelled: false,
+                elapsed: Duration::from_secs(8),
+                results: Ok(RunResults { tests: results }),
+            },
+            start,
+        );
+        (session, suite, start)
+    }
+
+    #[test]
+    fn run_stats_count_and_estimate() {
+        let session = session();
+        let idle = run_stats(&session, Instant::now());
+        assert_eq!(
+            (idle.total, idle.done, idle.eta, idle.pass_rate),
+            (0, 0, None, None)
+        );
+        assert_eq!(idle.fraction(), 0.);
+        assert_eq!(phase_role(&session), Role::Idle);
+
+        let (session, suite, _) = finished_run();
+        let stats = run_stats(&session, Instant::now());
+        let n = suite.tests.len();
+        assert_eq!(stats.total, n);
+        assert_eq!(stats.done, n);
+        assert_eq!(stats.remaining, 0);
+        assert_eq!(stats.passed + stats.failed + stats.skipped, n);
+        assert_eq!(stats.elapsed, Duration::from_secs(8));
+        assert_eq!(stats.eta, None, "no estimate once finished");
+        assert_eq!(stats.fraction(), 1.);
+        let rate = stats.pass_rate.unwrap();
+        assert!((rate - stats.passed as f32 / n as f32).abs() < 1e-6);
+        assert_eq!(phase_role(&session), Role::Fail);
+    }
+
+    #[test]
+    fn the_eta_scales_elapsed_time_by_the_remaining_share() {
+        let mut session = session();
+        let suite = node(&session, NodeKind::Suite);
+        session.apply(
+            Command::ToggleSelection {
+                key: suite.key.clone(),
+            },
+            Instant::now(),
+        );
+        session.apply(Command::ReviewSelection, Instant::now());
+        let start = Instant::now();
+        session.apply(Command::ConfirmRun, start);
+        session.handle(CoreEvent::Launched, start);
+        let first = &session.project().tests[suite.tests[0]];
+        let (suite_name, test_name) = (first.suite_name.clone(), first.name.clone());
+        for line in ["=".repeat(78), suite_name, "=".repeat(78)] {
+            session.handle(
+                CoreEvent::Output {
+                    stderr: false,
+                    line,
+                },
+                start,
+            );
+        }
+        session.handle(
+            CoreEvent::Output {
+                stderr: false,
+                line: format!("{test_name:<46}| PASS |"),
+            },
+            start,
+        );
+        let stats = run_stats(&session, start + Duration::from_secs(2));
+        assert_eq!(stats.done, 1);
+        assert_eq!(phase_role(&session), Role::Running);
+        let remaining = suite.tests.len() - 1;
+        assert_eq!(stats.eta, Some(Duration::from_secs(2 * remaining as u64)));
+        let keys = test_keys(&session);
+        let tiles = test_tiles(&session, &keys);
+        assert_eq!(tiles.len(), suite.tests.len());
+        assert_eq!(tiles[0].role, Role::Pass);
+        assert_eq!(tiles[1].role, Role::Running, "the next test is running");
+        assert!(now_running(&session).is_some());
+    }
+
+    #[test]
+    fn tiles_and_failures_follow_the_plan_in_source_order() {
+        let (session, suite, _) = finished_run();
+        let keys = test_keys(&session);
+        assert_eq!(keys.len(), session.project().tests.len());
+        let tiles = test_tiles(&session, &keys);
+        assert_eq!(
+            tiles.iter().map(|t| t.test).collect::<Vec<_>>(),
+            suite.tests,
+            "planned tests in source order"
+        );
+        assert_eq!(
+            tiles.iter().map(|t| t.role).take(3).collect::<Vec<_>>(),
+            [Role::Pass, Role::Fail, Role::Skip]
+        );
+        assert!(tiles.iter().all(|t| t.key.is_some()));
+        let failures = failures(&session, &keys);
+        let failed = tiles.iter().filter(|t| t.role == Role::Fail).count();
+        assert_eq!(failures.len(), failed);
+        assert!(
+            failures
+                .iter()
+                .all(|f| f.message == "boom" && f.key.is_some())
+        );
+        assert!(now_running(&session).is_none());
+        let artifacts = artifacts(&session).expect("a finished run has artifacts");
+        assert_eq!(artifacts.log, artifacts.dir.join("log.html"));
+        assert_eq!(artifacts.report, artifacts.dir.join("report.html"));
+        assert_eq!(artifacts.output, artifacts.dir.join("output.xml"));
+        assert!(super::artifacts(&self::session()).is_none());
+    }
+
+    #[test]
+    fn durations_read_at_a_glance() {
+        for (duration, text) in [
+            (Duration::from_millis(850), "850 ms"),
+            (Duration::from_millis(4_250), "4.2 s"),
+            (Duration::from_secs(65), "1 m 05 s"),
+            (Duration::from_secs(3_720), "1 h 02 m"),
+        ] {
+            assert_eq!(duration_text(duration), text);
+        }
     }
 }

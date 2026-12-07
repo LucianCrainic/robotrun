@@ -115,11 +115,11 @@ All settings live in one file shared by every project: `~/.config/robotrun/confi
 |---|---|
 | `crates/robotrun-core` | Discovery, filters, planning, execution and results, configuration, environments and run history, plus the UI-agnostic `Session` and `Engine` that every front-end drives. |
 | `crates/robotrun-cli` | The `robotrun` terminal UI and CLI (package name `robotrun`). |
-| `crates/robotrun-gui` | An **experimental** GPUI desktop window. Not published; CI builds and tests it on macOS and Linux only. |
+| `crates/robotrun-gui` | An **experimental** GPUI desktop window built with [GPUI Kit](https://github.com/longbridge/gpui-kit) components: light/dark themes, a resizable explorer · run dashboard · failures layout meant to stay open as a live test monitor. Not published; CI builds and tests it on macOS and Linux only. |
 
 ```sh
 cargo run -p robotrun -- examples/demo        # terminal UI
-cargo run -p robotrun-gui -- examples/demo    # experimental desktop GUI
+cargo run -p robotrun-gui -- examples/demo    # experimental desktop GUI (--theme system|light|dark)
 ```
 
 `cargo build` and `cargo test` cover the core and the TUI; pass `-p robotrun-gui` for the GUI. On Linux the GUI needs the system libraries listed in `.github/workflows/ci.yml`. See [docs/architecture.md](docs/architecture.md) for how the crates fit together.

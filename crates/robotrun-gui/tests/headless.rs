@@ -8,7 +8,7 @@ use robotrun_core::{
     config::Config,
     discovery,
     engine::ShutdownReport,
-    execution::results::RunResults,
+    execution::results::{RunResults, Status, TestResult},
     protocol::{Command, CoreEvent, Effect, FilterField},
     session::Session,
     tree::{Node, NodeKind},
@@ -17,6 +17,7 @@ use robotrun_gui::{
     app::{self, KEEP_RUNNING, RobotRunApp, STOP_AND_CLOSE},
     bridge::EngineLink,
     input,
+    theme::{Palette, ThemePreference},
     view_model::{self as vm, GuiState, Tab},
 };
 use std::{
@@ -83,6 +84,7 @@ fn open(cx: &mut TestAppContext) -> Harness {
     let link = Box::new(RecordingLink(engine.clone()));
     let (events, receiver) = channel(256);
     cx.update(|cx| {
+        app::init(cx);
         input::bind_keys(cx);
         app::bind_keys(cx);
     });
@@ -371,4 +373,84 @@ fn closing_during_a_run_asks_first(cx: &mut TestAppContext) {
     assert_eq!(h.engine.cancels(), 1, "the run is cancelled");
     assert_eq!(h.engine.shutdowns.get(), 1, "then the engine is reaped");
     assert!(h.cx.windows().is_empty(), "and the window closes");
+}
+
+#[gpui::test]
+fn the_theme_switch_recolours_the_window(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    assert_eq!(
+        h.read(|app| app.theme_preference()),
+        ThemePreference::System
+    );
+    h.click("theme-dark");
+    assert_eq!(h.read(|app| app.theme_preference()), ThemePreference::Dark);
+    let (palette, kit_dark) = h.cx.update(|_, cx| {
+        (
+            Palette::get(cx),
+            gpui_component::Theme::global(cx).is_dark(),
+        )
+    });
+    assert!(palette.dark && kit_dark, "our palette and the kit agree");
+    h.click("theme-light");
+    let palette = h.cx.update(|_, cx| Palette::get(cx));
+    assert!(!palette.dark);
+    assert_eq!(h.read(|app| app.theme_preference()), ThemePreference::Light);
+    // The theme is view state: no command reaches the session.
+    assert!(h.sent().is_empty());
+}
+
+#[gpui::test]
+fn a_failure_card_reveals_its_test(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let suite = h.start_run();
+    h.send(CoreEvent::Launched);
+    let results = h.read(|app| {
+        let project = app.session().project();
+        suite
+            .tests
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| {
+                let test = &project.tests[t];
+                TestResult {
+                    name: test.name.clone(),
+                    long_name: format!("{}.{}", test.suite_name, test.name),
+                    source: Some(test.path.clone()),
+                    line: Some(test.start_line),
+                    status: if i == 1 { Status::Fail } else { Status::Pass },
+                    message: if i == 1 { "boom".into() } else { String::new() },
+                }
+            })
+            .collect()
+    });
+    h.send(CoreEvent::Finished {
+        code: Some(1),
+        cancelled: false,
+        elapsed: Duration::from_millis(900),
+        results: Ok(RunResults { tests: results }),
+    });
+    assert!(h.rendered("dashboard") && h.rendered("progress-bar"));
+    assert!(h.rendered("tile 0"), "the test map shows the plan");
+    assert_eq!(h.read(|app| app.state().tab), Tab::Results);
+    assert!(h.rendered("failure 0"));
+    h.click("failure 0");
+    let failed = h.read(|app| {
+        let session = app.session();
+        let test = suite.tests[1];
+        session
+            .tree()
+            .nodes()
+            .iter()
+            .find(|n| n.kind == NodeKind::Test && n.tests == [test])
+            .unwrap()
+            .key
+            .clone()
+    });
+    assert_eq!(h.read(|app| app.state().focused.clone()), Some(failed));
+    assert_eq!(h.read(|app| app.state().tab), Tab::Source);
+    assert!(
+        h.sent()
+            .iter()
+            .all(|c| !matches!(c, Command::ReviewNode { .. }))
+    );
 }

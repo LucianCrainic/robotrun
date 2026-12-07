@@ -1,13 +1,14 @@
 //! A minimal single-line text input, adapted from gpui 0.2.2 `examples/input.rs`:
 //! typing (through the platform input handler, so IME works), backspace,
 //! delete, cursor movement, select-all and paste. Enter/Escape are reported.
+use crate::theme::Palette;
 use gpui::{
     App, Bounds, Context, CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler,
     EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style, TextRun,
-    UTF16Selection, Window, actions, div, fill, hsla, point, prelude::*, px, relative, rgb, rgba,
-    size,
+    UTF16Selection, Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
+use gpui_component::Icon;
 use std::ops::Range;
 
 actions!(
@@ -55,6 +56,7 @@ pub struct TextInput {
     marked_range: Option<Range<usize>>,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
+    icon: Option<Icon>,
 }
 
 impl EventEmitter<InputEvent> for TextInput {}
@@ -69,7 +71,14 @@ impl TextInput {
             marked_range: None,
             last_layout: None,
             last_bounds: None,
+            icon: None,
         }
+    }
+
+    /// Show `icon` before the text.
+    pub fn with_icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.icon = Some(icon.into());
+        self
     }
 
     pub fn text(&self) -> &str {
@@ -341,7 +350,7 @@ impl Element for TextElement {
         let input = self.input.read(cx);
         let style = window.text_style();
         let (text, color) = if input.content.is_empty() {
-            (input.placeholder.clone(), hsla(0., 0., 0., 0.35))
+            (input.placeholder.clone(), Palette::get(cx).subtle)
         } else {
             (input.content.clone(), style.color)
         };
@@ -369,7 +378,7 @@ impl Element for TextElement {
                     point(bounds.left() + x, bounds.top()),
                     size(px(1.5), bounds.bottom() - bounds.top()),
                 ),
-                rgb(0x1565c0),
+                Palette::get(cx).accent,
             );
             (None, Some(cursor))
         } else {
@@ -378,7 +387,7 @@ impl Element for TextElement {
                     point(bounds.left() + line.x_for_index(range.start), bounds.top()),
                     point(bounds.left() + line.x_for_index(range.end), bounds.bottom()),
                 ),
-                rgba(0x1565c040),
+                Palette::get(cx).accent_soft,
             );
             (Some(selection), None)
         };
@@ -426,6 +435,7 @@ impl Element for TextElement {
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
+        let palette = Palette::get(cx);
         div()
             .key_context("TextInput")
             .track_focus(&self.focus_handle)
@@ -442,18 +452,45 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::dismiss))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .w_full()
-            .px_2()
-            .py_1()
-            .rounded_sm()
+            .h(px(30.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2p5()
+            .rounded(px(7.))
             .border_1()
             .border_color(if focused {
-                rgb(0x1565c0)
+                palette.accent
             } else {
-                rgb(0xbdbdbd)
+                palette.border
             })
-            .bg(rgb(0xffffff))
-            .overflow_hidden()
-            .child(TextElement { input: cx.entity() })
+            .when(focused, |input| {
+                input.shadow(vec![gpui::BoxShadow {
+                    color: palette.accent_soft,
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(3.),
+                }])
+            })
+            .bg(palette.sunken)
+            .text_color(palette.text)
+            .children(self.icon.clone().map(|icon| {
+                div()
+                    .flex_none()
+                    .text_color(if focused {
+                        palette.accent
+                    } else {
+                        palette.subtle
+                    })
+                    .child(icon.size_3p5())
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(TextElement { input: cx.entity() }),
+            )
     }
 }
 
