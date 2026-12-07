@@ -172,9 +172,10 @@ pub fn modal(
     inner
 }
 
-/// `✓8 ✗2 ↷1`: the aggregate counts. Zero counts are left out everywhere
-/// (the header as in History rows), so `✓8 ✗0 ↷0` reads `✓8`. With
-/// `placeholder` (the header) a dim `✓0` stands in when every count is zero
+/// `✓ 8  ✗ 2  ↷ 1`: the aggregate counts. A glyph never touches its number:
+/// Nerd Font glyphs draw wider than their cell and would cover it. Zero
+/// counts are left out everywhere (the header as in History rows), so
+/// `✓8 ✗0 ↷0` reads `✓ 8`. With `placeholder` (the header) a dim `✓ 0` stands in when every count is zero
 /// (a run that has not finished a test yet, or a run that found none), so
 /// the aggregate keeps its place instead of vanishing; elsewhere nothing shows.
 pub fn counts(
@@ -193,17 +194,17 @@ pub fn counts(
             continue;
         }
         if !spans.is_empty() {
-            spans.push(Span::raw(" "));
+            spans.push(Span::raw("  "));
         }
         let style = if color == theme::FAIL {
             theme::bold(color)
         } else {
             theme::fg(color)
         };
-        spans.push(Span::styled(format!("{glyph}{count}"), style));
+        spans.push(Span::styled(format!("{glyph} {count}"), style));
     }
     if spans.is_empty() && placeholder {
-        spans.push(Span::styled(format!("{}0", icons.pass), theme::dim()));
+        spans.push(Span::styled(format!("{} 0", icons.pass), theme::dim()));
     }
     spans
 }
@@ -389,7 +390,7 @@ fn header_parts(
     // Left: what the project is.
     let mut left = vec![Span::styled(
         format!(" {} robotrun", icons.logo),
-        theme::accent(),
+        theme::special(),
     )];
     if level < 9 {
         let name = (project.root.file_name())
@@ -398,15 +399,19 @@ fn header_parts(
         left.push(Span::styled(format!("  {name}"), theme::bold(theme::FG)));
         if level < 6 {
             let tests = project.tests.len();
+            left.push(Span::styled(" · ", theme::dim()));
+            left.push(Span::styled(tests.to_string(), theme::info()));
             left.push(Span::styled(
-                format!(" · {tests} test{}", crate::app::plural(tests)),
+                format!(" test{}", crate::app::plural(tests)),
                 theme::muted(),
             ));
         }
         if level < 1 {
             let suites = project.suites.len();
+            left.push(Span::styled(" · ", theme::dim()));
+            left.push(Span::styled(suites.to_string(), theme::info()));
             left.push(Span::styled(
-                format!(" · {suites} suite{}", crate::app::plural(suites)),
+                format!(" suite{}", crate::app::plural(suites)),
                 theme::muted(),
             ));
         }
@@ -426,7 +431,7 @@ fn header_parts(
 fn environment_chip(app: &App, level: u8) -> Vec<Span<'static>> {
     let session = &app.session;
     let icons = theme::icons(app.tui.icons);
-    let glyph = Span::styled(format!("{} ", icons.environment), theme::accent());
+    let glyph = Span::styled(format!("{} ", icons.environment), theme::info());
     let (name, version, reason) = match session.environment() {
         ActiveEnvironment::Resolving => {
             return vec![glyph, Span::styled("resolving…", theme::muted())];
@@ -467,7 +472,8 @@ fn environment_chip(app: &App, level: u8) -> Vec<Span<'static>> {
     if level < 4
         && let Some(version) = version
     {
-        spans.push(Span::styled(format!(" · {version}"), theme::muted()));
+        spans.push(Span::styled(" · ", theme::dim()));
+        spans.push(Span::styled(version, theme::info()));
     }
     if level < 2 {
         spans.push(Span::styled(
@@ -518,7 +524,7 @@ fn run_state(app: &App, level: u8) -> Vec<Span<'static>> {
         }
         spans.push(Span::styled(
             format!(" {done}/{}", planned.max(done)),
-            theme::muted(),
+            theme::info(),
         ));
         if level < 9 {
             spans.push(Span::raw("  "));
@@ -527,7 +533,7 @@ fn run_state(app: &App, level: u8) -> Vec<Span<'static>> {
         if level < 7 {
             spans.push(Span::styled(
                 format!("  {}", duration(elapsed)),
-                theme::muted(),
+                theme::info(),
             ));
         }
         spans.push(Span::raw(" "));
@@ -558,10 +564,8 @@ fn run_state(app: &App, level: u8) -> Vec<Span<'static>> {
     if level < 7
         && let Some(elapsed) = elapsed
     {
-        spans.push(Span::styled(
-            format!(" · {}", duration(elapsed)),
-            theme::muted(),
-        ));
+        spans.push(Span::styled(" · ", theme::dim()));
+        spans.push(Span::styled(duration(elapsed), theme::info()));
     }
     let latest = session.history().first().map(|entry| entry.id.as_str());
     if let Some(entry) = viewed
@@ -641,10 +645,7 @@ pub fn toast_text(text: &str, error: bool, room: usize) -> String {
 pub fn footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let room = usize::from(area.width);
     let mode = app.mode();
-    let pill_color = match mode {
-        "CANCEL" | "DELETE" => theme::FAIL,
-        _ => theme::accent_color(),
-    };
+    let pill_color = mode_color(mode);
     let mut spans = vec![Span::raw(" "), theme::pill(mode, pill_color)];
     let mut used = width(&spans);
     let bindings = keymap::footer(app);
@@ -717,6 +718,19 @@ pub fn footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
+/// The footer's mode pill, one hue per mode as a modal editor's statusline:
+/// where you are reads from the corner of the eye.
+pub fn mode_color(mode: &str) -> ratatui::style::Color {
+    match mode {
+        "CANCEL" | "DELETE" => theme::FAIL,
+        "SOURCE" | "HELP" => theme::CYAN,
+        "OUTPUT" => theme::PASS,
+        "HISTORY" => theme::MAGENTA,
+        "REVIEW" | "FILTERS" | "SEARCH" | "ENVIRONMENT" => theme::KEY,
+        _ => theme::accent_color(),
+    }
+}
+
 // ---- explorer ----
 
 pub fn scope_label(scope: Scope) -> &'static str {
@@ -742,7 +756,7 @@ pub fn explorer(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     if selected > 0 && area.width >= 26 {
         block = block.title(trail(
             Line::from(vec![
-                Span::styled(format!(" {selected}"), theme::accent()),
+                Span::styled(format!(" {selected}"), theme::bold(theme::KEY)),
                 Span::styled(" selected ", theme::muted()),
             ]),
             border,
@@ -788,7 +802,10 @@ fn explorer_bottom(app: &App, room: usize) -> Line<'static> {
     let editing = app.view == View::Explorer && app.input == Some(FilterField::Search);
     let mut spans = vec![
         Span::styled(" run ", theme::muted()),
-        Span::styled(scope_label(session.scope()).to_owned(), theme::text()),
+        Span::styled(
+            scope_label(session.scope()).to_owned(),
+            theme::fg(theme::SPECIAL),
+        ),
     ];
     for (label, value, field) in [
         ("tags", &filter.expression, FilterField::Expression),
@@ -801,7 +818,7 @@ fn explorer_bottom(app: &App, room: usize) -> Line<'static> {
             continue;
         }
         spans.push(Span::styled(format!(" · {label}: "), theme::muted()));
-        spans.push(Span::styled(value.clone(), theme::bold(theme::FG)));
+        spans.push(Span::styled(value.clone(), theme::bold(theme::INFO)));
         if edited {
             spans.push(Span::styled("▏", theme::accent()));
         }
@@ -863,10 +880,11 @@ pub fn detail(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     if let Some(badge) = badge
         && area.width >= 50
     {
-        block = block.title(trail(
-            Line::styled(format!(" {badge} "), theme::muted()),
-            border,
-        ));
+        let style = match badge.as_str() {
+            "paused" => theme::fg(theme::KEY),
+            _ => theme::info(),
+        };
+        block = block.title(trail(Line::styled(format!(" {badge} "), style), border));
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -882,11 +900,11 @@ pub fn detail(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
 fn tabs(app: &App, area_width: u16) -> (Line<'static>, Vec<(u16, u16, Pane)>) {
     let focused = app.detail_focus;
     let full = area_width >= 40;
-    let mut spans = vec![Span::raw(" ")];
+    let mut spans = vec![];
     let mut spots = vec![];
     for (at, pane) in Pane::ALL.into_iter().enumerate() {
         if at > 0 {
-            spans.push(Span::styled(" ─ ", theme::border(focused)));
+            spans.push(Span::styled("─", theme::border(focused)));
         }
         let active = pane == app.pane;
         let label = if full || active {
@@ -894,9 +912,12 @@ fn tabs(app: &App, area_width: u16) -> (Line<'static>, Vec<(u16, u16, Pane)>) {
         } else {
             pane.key().to_string()
         };
+        // The active tab is a filled tab when the pane has focus. Every
+        // label keeps a space each side, so focus never moves the tabs.
+        let label = format!(" {label} ");
         let style = match (active, focused) {
-            (true, true) => theme::accent(),
-            (true, false) => theme::bold(theme::FG),
+            (true, true) => theme::chip(theme::accent_color()),
+            (true, false) => theme::bold(theme::accent_color()),
             (false, _) => theme::muted(),
         };
         let offset = u16::try_from(width(&spans)).unwrap_or(u16::MAX);
@@ -905,7 +926,6 @@ fn tabs(app: &App, area_width: u16) -> (Line<'static>, Vec<(u16, u16, Pane)>) {
         spots.push((offset, label_width, pane));
         spans.push(label);
     }
-    spans.push(Span::raw(" "));
     (Line::from(spans), spots)
 }
 

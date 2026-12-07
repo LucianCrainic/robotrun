@@ -100,6 +100,9 @@ pub struct RunState {
     pub quit_after_cancel: bool,
     /// `(stderr, line)`, newest last.
     pub logs: VecDeque<(bool, String)>,
+    /// A stream's unfinished last line `(stderr, text)`, shown after `logs`
+    /// until the line completes: during a run, the running test's name.
+    pub pending: Option<(bool, String)>,
     pub results: Vec<TestResult>,
     /// Test id to the index of its uniquely associated result.
     pub result_by_id: HashMap<String, usize>,
@@ -141,6 +144,7 @@ impl RunState {
             cancelled: false,
             quit_after_cancel: false,
             logs: VecDeque::new(),
+            pending: None,
             results: vec![],
             result_by_id: HashMap::new(),
             result_error: None,
@@ -482,6 +486,10 @@ impl Session {
                 notify(Notice::StartLost)
             }
             CoreEvent::Output { stderr, line } => self.append_output(stderr, line),
+            CoreEvent::OutputPartial { stderr, line } => {
+                self.run.pending = Some((stderr, clean_line(&line)));
+                vec![]
+            }
             CoreEvent::Finished {
                 code,
                 cancelled,
@@ -949,6 +957,7 @@ impl Session {
         run.result_by_id.clear();
         run.result_tests.clear();
         run.logs.clear();
+        run.pending = None;
         run.last_plan = Some(plan);
         self.review = None;
         self.cancel_prompt = None;
@@ -960,11 +969,15 @@ impl Session {
         if self.run.logs.len() == Self::MAX_LOG_LINES {
             self.run.logs.pop_front();
         }
-        let line: String = line
-            .chars()
-            .filter(|c| !c.is_control() || *c == '\t')
-            .take(Self::MAX_LINE_CHARS)
-            .collect();
+        let line = clean_line(&line);
+        if self
+            .run
+            .pending
+            .as_ref()
+            .is_some_and(|(pending, _)| *pending == stderr)
+        {
+            self.run.pending = None;
+        }
         let mut effects = vec![];
         if !stderr
             && self.run.active()
@@ -999,6 +1012,10 @@ impl Session {
         elapsed: Duration,
         results: Result<RunResults, String>,
     ) -> Vec<Effect> {
+        // A line the run never finished (a cancelled test) is still its output.
+        if let Some(pending) = self.run.pending.take() {
+            self.run.logs.push_back(pending);
+        }
         // Only the cancel prompt closes; an open review stays.
         self.run.phase = RunPhase::Idle;
         self.cancel_prompt = None;
@@ -1143,4 +1160,13 @@ pub(super) fn associate(project: &Project, results: &[TestResult]) -> Associatio
 
 fn notify(notice: Notice) -> Vec<Effect> {
     vec![Effect::Notify(notice)]
+}
+
+/// A console line as the session keeps it: no control characters but tabs,
+/// at most `Session::MAX_LINE_CHARS` characters.
+fn clean_line(line: &str) -> String {
+    line.chars()
+        .filter(|c| !c.is_control() || *c == '\t')
+        .take(Session::MAX_LINE_CHARS)
+        .collect()
 }

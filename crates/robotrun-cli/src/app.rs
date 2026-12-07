@@ -484,7 +484,14 @@ impl App {
         let mut out = vec![];
         let focus = self.focus();
         let picked = self.picker_identity();
+        let console = self.console_lines();
         let effects = self.session.handle(event, now);
+        // Scrolled back, the view stays on the lines being read while new
+        // ones arrive below, as in a terminal's scrollback.
+        if !self.follow_output {
+            let added = self.console_lines().saturating_sub(console);
+            self.log_scroll = self.log_scroll.saturating_add(added);
+        }
         self.follow_picker(picked);
         self.react(effects, now, &mut out);
         self.refocus(focus);
@@ -883,7 +890,7 @@ impl App {
     }
 
     fn output(&mut self, action: Action) -> Vec<Command> {
-        let logs = self.session.run().logs.len();
+        let logs = self.console_lines();
         let lines: isize = match action {
             Action::Down => 1,
             Action::Up => -1,
@@ -908,10 +915,16 @@ impl App {
         self.scroll_output(lines);
         vec![]
     }
+    /// Console lines the Output tab can show: complete ones and the unfinished last.
+    fn console_lines(&self) -> usize {
+        let run = self.session.run();
+        run.logs.len() + usize::from(run.pending.is_some())
+    }
     /// Scroll the output `lines` towards the newest (negative: the oldest);
-    /// at the newest line it follows again.
+    /// at the newest line it follows again. The Output tab clamps the
+    /// oldest end to what fills the pane.
     fn scroll_output(&mut self, lines: isize) {
-        let logs = self.session.run().logs.len();
+        let logs = self.console_lines();
         self.log_scroll = self
             .log_scroll
             .saturating_add_signed(-lines)

@@ -484,9 +484,9 @@ mod tests {
             let rows = screen(&mut app);
             let text = rows.join("\n");
             // The header's counts and verdict pill are the run's one home.
-            assert!(rows[0].contains("✓1 ✗1 ↷1"), "{}", rows[0]);
+            assert!(rows[0].contains("✓ 1  ✗ 1  ↷ 1"), "{}", rows[0]);
             assert!(rows[0].contains("FAILED"), "{}", rows[0]);
-            assert_eq!(text.matches("✓1 ✗1 ↷1").count(), 1, "{pane:?}\n{text}");
+            assert_eq!(text.matches("✓ 1  ✗ 1  ↷ 1").count(), 1, "{pane:?}\n{text}");
             assert_eq!(text.matches("FAILED").count(), 1, "{pane:?}\n{text}");
             assert!(!text.contains("1 passed"), "no second count line\n{text}");
         }
@@ -573,7 +573,7 @@ mod tests {
             for x in 0..width.saturating_sub(5) {
                 let word: String = (x..x + 5).map(|x| buffer[(x, 23)].symbol()).collect();
                 let cell = &buffer[(x, 23)];
-                if word == "Space" && cell.fg == theme::accent_color() {
+                if word == "Space" && cell.fg == theme::KEY {
                     assert!(cell.modifier.contains(ratatui::style::Modifier::BOLD));
                     checked = true;
                 }

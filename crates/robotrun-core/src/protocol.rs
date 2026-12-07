@@ -156,6 +156,12 @@ pub enum CoreEvent {
         stderr: bool,
         line: String,
     },
+    /// The stream's unfinished last line so far; the next `Output` of the
+    /// same stream replaces it.
+    OutputPartial {
+        stderr: bool,
+        line: String,
+    },
     Finished {
         code: Option<i32>,
         cancelled: bool,

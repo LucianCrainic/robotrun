@@ -2,10 +2,16 @@
 //! helpers shared by every view.
 //!
 //! Every color is a slot of the terminal's own ANSI palette, so RobotRun
-//! follows the user's theme (light or dark). `Reset` is the terminal's default
-//! foreground; `DarkGray` is ANSI "bright black", which themes reserve for
-//! secondary text. No color here is fixed RGB. Green, red and yellow mean a
-//! test status and nothing else; the chrome uses the accent.
+//! follows the user's theme (gruvbox, tokyonight, solarized…, light or dark).
+//! `Reset` is the terminal's default foreground; `DarkGray` is ANSI "bright
+//! black", which themes reserve for secondary text. No color here is fixed RGB.
+//!
+//! Each hue has a role, as in the TUIs people keep open all day:
+//! - green, red, yellow: test status (rows, pills, counts, gauge);
+//! - the accent (blue unless chosen): focus, cursor, the active tab;
+//! - yellow, bold: keys, wherever they are named;
+//! - cyan: numbers and time, the environment, locations;
+//! - magenta: identity — the logo, run ids, headings, tags.
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -21,11 +27,19 @@ use std::sync::atomic::{AtomicU8, Ordering};
 pub const FG: Color = Color::Reset;
 /// `muted`: unfocused borders, secondary text, guides.
 pub const MUTED: Color = Color::DarkGray;
-/// `pass` / `fail` / `skip`: only test status (rows, pills, counts, gauge segments).
+/// `pass` / `fail` / `skip`: test status (rows, pills, counts, gauge segments).
 pub const PASS: Color = Color::Green;
 pub const FAIL: Color = Color::Red;
 pub const SKIP: Color = Color::Yellow;
-/// Syntax hues (never statuses): variables when the accent is `default`, control words.
+/// `info`: counts, durations and ages, the environment, file locations.
+pub const INFO: Color = Color::Cyan;
+/// `special`: identity — the logo, run ids, headings, tags.
+pub const SPECIAL: Color = Color::Magenta;
+/// `key`: a key's name in the footer, the help and dialogs.
+pub const KEY: Color = Color::Yellow;
+/// Directories in the tree and links between places.
+pub const BLUE: Color = Color::Blue;
+/// Syntax hues.
 pub const CYAN: Color = Color::Cyan;
 pub const MAGENTA: Color = Color::Magenta;
 /// Older names, kept for the views that still use them.
@@ -35,7 +49,7 @@ pub const YELLOW: Color = SKIP;
 
 #[cfg(not(test))]
 static ACCENT: AtomicU8 = AtomicU8::new(Accent::Default as u8);
-const ACCENTS: [Accent; 7] = [
+const ACCENTS: [Accent; 8] = [
     Accent::Default,
     Accent::Red,
     Accent::Green,
@@ -43,6 +57,7 @@ const ACCENTS: [Accent; 7] = [
     Accent::Blue,
     Accent::Magenta,
     Accent::Cyan,
+    Accent::Mono,
 ];
 // Unit tests run in parallel threads: a test that picks an accent must not
 // recolor the frames another test is checking, so there it is per thread.
@@ -66,25 +81,22 @@ fn accent_index() -> usize {
 }
 pub fn accent_slot(accent: Accent) -> Color {
     match accent {
-        Accent::Default => Color::Reset,
+        Accent::Default | Accent::Blue => Color::Blue,
         Accent::Red => Color::Red,
         Accent::Green => Color::Green,
         Accent::Yellow => Color::Yellow,
-        Accent::Blue => Color::Blue,
         Accent::Magenta => Color::Magenta,
         Accent::Cyan => Color::Cyan,
+        Accent::Mono => Color::Reset,
     }
 }
-/// The configured accent color: the terminal foreground unless chosen.
+/// The configured accent color: the palette's blue unless chosen.
 pub fn accent_color() -> Color {
     accent_slot(ACCENTS.get(accent_index()).copied().unwrap_or_default())
 }
-/// Variables in source: the accent, or cyan when the accent is the foreground.
+/// Variables in source.
 pub fn variable_color() -> Color {
-    match accent_color() {
-        Color::Reset => CYAN,
-        color => color,
-    }
+    Color::Yellow
 }
 
 /// `fg`
@@ -122,7 +134,15 @@ pub fn title(focused: bool) -> Style {
 
 /// Keys read as keys through color and weight alone, on any background.
 pub fn key_style() -> Style {
-    accent()
+    bold(KEY)
+}
+/// `info`: numbers, durations, the environment, locations.
+pub fn info() -> Style {
+    fg(INFO)
+}
+/// `special`: the logo, run ids, headings.
+pub fn special() -> Style {
+    bold(SPECIAL)
 }
 pub fn keycap(key: &str) -> Span<'static> {
     Span::styled(key.to_owned(), key_style())
@@ -361,9 +381,11 @@ mod tests {
     #[test]
     fn colors_come_from_the_terminal_palette() {
         let accents = ACCENTS.map(accent_slot);
-        for color in [FG, MUTED, PASS, FAIL, SKIP, CYAN, MAGENTA]
-            .into_iter()
-            .chain(accents)
+        for color in [
+            FG, MUTED, PASS, FAIL, SKIP, INFO, SPECIAL, KEY, BLUE, CYAN, MAGENTA,
+        ]
+        .into_iter()
+        .chain(accents)
         {
             assert!(
                 !matches!(color, Color::Rgb(..) | Color::Indexed(..)),
@@ -376,8 +398,9 @@ mod tests {
         assert!(accent().add_modifier.contains(Modifier::BOLD));
     }
     #[test]
-    fn accent_defaults_to_the_terminal_foreground() {
-        assert_eq!(accent_slot(Accent::default()), Color::Reset);
+    fn accent_defaults_to_the_palettes_blue_and_mono_is_the_foreground() {
+        assert_eq!(accent_slot(Accent::default()), Color::Blue);
+        assert_eq!(accent_slot(Accent::Mono), Color::Reset);
         for (index, accent) in ACCENTS.into_iter().enumerate() {
             assert_eq!(accent as usize, index, "{accent:?}");
         }

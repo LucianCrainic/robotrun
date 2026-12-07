@@ -12,19 +12,20 @@ use ratatui::{
     widgets::{Paragraph, Wrap},
 };
 
-pub fn render(frame: &mut Frame<'_>, app: &App, area: Rect) {
+pub fn render(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     if area.is_empty() {
         return;
     }
     let content = padded(area);
     let run = app.session.run();
-    if run.logs.is_empty() {
+    let active = run.active();
+    if run.logs.is_empty() && run.pending.is_none() {
         if let Some(error) = &run.result_error {
             let lines: Vec<Line> = (error.lines())
                 .map(|line| Line::styled(line, theme::fg(theme::FAIL)))
                 .collect();
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), content);
-        } else if run.active() {
+        } else if active {
             let spinner = theme::spinner(app.session.elapsed(app.clock.now()));
             let text = format!("{spinner} Waiting for Robot Framework output…");
             chrome::empty(frame, area, &text, None);
@@ -36,12 +37,68 @@ pub fn render(frame: &mut Frame<'_>, app: &App, area: Rect) {
     if content.is_empty() {
         return;
     }
-    // Only prepare enough source lines to fill the viewport. Wrapping makes
-    // Robot's right-aligned status markers visible in a narrow side pane.
-    let end = run
-        .logs
-        .len()
-        .saturating_sub(if app.follow_output { 0 } else { app.log_scroll });
+    let height = usize::from(content.height);
+    let width = content.width;
+    // The console as rows: every complete line, then the unfinished one
+    // (the running test's name) with a spinner while the run lasts.
+    let spinner = active.then(|| theme::spinner(app.session.elapsed(app.clock.now())));
+    let pending = run
+        .pending
+        .as_ref()
+        .map(|(stderr, text)| (*stderr, text.as_str()));
+    let total = run.logs.len() + usize::from(pending.is_some());
+    let line_at = |at: usize| -> (bool, &str) {
+        match run.logs.get(at) {
+            Some((stderr, text)) => (*stderr, text.as_str()),
+            None => pending.expect("index within total"),
+        }
+    };
+    let rows_of = |at: usize| -> Vec<Line<'static>> {
+        let (stderr, source) = line_at(at);
+        let running = (at >= run.logs.len() && !stderr)
+            .then(|| running_line(source, usize::from(width)))
+            .flatten();
+        let mut rows: Vec<Line<'static>> = if let Some(rows) = running {
+            rows
+        } else if source.contains('\t') {
+            let expanded = expand_tabs(source);
+            (wrapped_console_lines(stderr, &expanded, width).into_iter())
+                .map(owned)
+                .collect()
+        } else {
+            (wrapped_console_lines(stderr, source.trim_end_matches(' '), width).into_iter())
+                .map(owned)
+                .collect()
+        };
+        if at >= run.logs.len()
+            && let Some(spinner) = spinner
+        {
+            let last = rows.last_mut().expect("one row");
+            if last.width() + 2 <= usize::from(width) {
+                last.spans.push(Span::raw(" "));
+                last.spans.push(Span::styled(spinner, theme::accent()));
+            } else {
+                rows.push(Line::styled(spinner, theme::accent()));
+            }
+        }
+        rows
+    };
+    // Like a terminal's scrollback: the view never scrolls past the oldest
+    // line. The deepest scroll keeps the first lines filling the viewport.
+    let mut top_rows = 0;
+    let mut first_screen = 0;
+    while first_screen < total && top_rows < height {
+        top_rows += rows_of(first_screen).len();
+        first_screen += 1;
+    }
+    let max_scroll = total - first_screen;
+    if app.follow_output {
+        app.log_scroll = 0;
+    } else {
+        app.log_scroll = app.log_scroll.min(max_scroll);
+    }
+    let end = total - app.log_scroll;
+    let run = app.session.run();
     // Walking upward, a statistics line opens a suite's footer and its verdict
     // closes it. Seed the state from lines below the viewport, so a suite
     // verdict on the last visible row is still recognized.
@@ -53,7 +110,8 @@ pub fn render(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .find(|line| is_suite_statistics(line) || is_rule(line) || has_status_marker(line))
         .is_some_and(is_suite_statistics);
     let mut lines = Vec::new();
-    for (stderr, source) in run.logs.iter().take(end).rev() {
+    for at in (0..end).rev() {
+        let (stderr, source) = line_at(at);
         let trimmed = source.trim_end();
         let mut quiet = false;
         if is_suite_statistics(trimmed) {
@@ -65,15 +123,7 @@ pub fn render(frame: &mut Frame<'_>, app: &App, area: Rect) {
         } else if is_rule(trimmed) {
             in_footer = false;
         }
-        // A tab has no cell of its own: expanded, the console keeps its columns.
-        let mut wrapped = if source.contains('\t') {
-            let expanded = expand_tabs(source);
-            (wrapped_console_lines(*stderr, &expanded, content.width).into_iter())
-                .map(owned)
-                .collect()
-        } else {
-            wrapped_console_lines(*stderr, source, content.width)
-        };
+        let mut wrapped = rows_of(at);
         // Suite verdicts and statistics repeat what the header and the test
         // lines already say; only each test's own marker keeps its color.
         if quiet {
@@ -81,19 +131,52 @@ pub fn render(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 span.style = theme::muted();
             }
         }
-        let remaining = usize::from(content.height).saturating_sub(lines.len());
+        let remaining = height.saturating_sub(lines.len());
         lines.extend(wrapped.into_iter().rev().take(remaining));
-        if lines.len() >= usize::from(content.height) {
+        if lines.len() >= height {
             break;
         }
     }
     lines.reverse();
+    // At the top the oldest line is the first row, as in a terminal: if the
+    // console is shorter than the pane, it starts at the top.
     frame.render_widget(Paragraph::new(lines), content);
     // Console lines rather than wrapped rows: a cheap, stable measure.
-    let total = run.logs.len();
-    let viewport = usize::from(content.height).min(total);
+    let viewport = first_screen.max(1).min(total);
     let offset = end.saturating_sub(viewport);
     chrome::scrollbar(frame, area, offset, viewport, total, app.detail_focus);
+}
+
+/// The running test's unfinished line: `Name<padding>..F.`, Robot's
+/// keyword markers after the padded name. The name stands out, each `.` is
+/// a keyword that passed and each `F` one that failed; the padding shrinks
+/// to fit the pane, and the markers move under the name when even that
+/// does not. `None` when the line is not a test name with markers.
+fn running_line(source: &str, width: usize) -> Option<Vec<Line<'static>>> {
+    let trimmed = source.trim_end();
+    let gap = trimmed.rfind("  ")?;
+    let markers = trimmed[gap..].trim_start();
+    let name = trimmed[..gap].trim_end();
+    if name.is_empty() || markers.is_empty() || !markers.chars().all(|c| matches!(c, '.' | 'F')) {
+        return None;
+    }
+    let marks: Vec<Span<'static>> = markers
+        .chars()
+        .map(|c| match c {
+            'F' => Span::styled("F", theme::bold(theme::FAIL)),
+            _ => Span::styled(".", theme::fg(theme::PASS)),
+        })
+        .collect();
+    let name_span = Span::styled(name.to_owned(), theme::accent());
+    let (name_width, marks_width) = (name_span.width(), markers.chars().count());
+    let padding = trimmed.len() - name.len() - markers.len();
+    if name_width + 1 + marks_width <= width {
+        let pad = padding.min(width - name_width - marks_width).max(1);
+        let mut line = vec![name_span, Span::raw(" ".repeat(pad))];
+        line.extend(marks);
+        return Some(vec![Line::from(line)]);
+    }
+    Some(vec![Line::from(name_span), Line::from(marks)])
 }
 
 /// Console tab stops, as a terminal sets them.
@@ -131,6 +214,27 @@ fn console_line(stderr: bool, source: &str) -> Line<'_> {
     // Robot's `====` and `----` frames are structure, not content: a dim solid rule.
     if !stderr && is_rule(source.trim_end()) {
         return rule(source.trim_end().chars().count());
+    }
+    // Robot's closing `Output:  /path/output.xml`: where the files are.
+    if !stderr
+        && let Some((label, path)) = ["Output:", "Log:", "Report:", "XUnit:", "Debug:"]
+            .into_iter()
+            .find_map(|label| {
+                let rest = source.strip_prefix(label)?;
+                let path = rest.trim_start();
+                (rest.len() > path.len() && !path.is_empty())
+                    .then(|| (&source[..source.len() - path.len()], path))
+            })
+    {
+        return Line::from(vec![
+            Span::styled(label, theme::muted()),
+            Span::styled(
+                path,
+                Style::default()
+                    .fg(theme::BLUE)
+                    .add_modifier(Modifier::UNDERLINED),
+            ),
+        ]);
     }
     let base = if stderr {
         Style::default().fg(theme::RED)
@@ -392,6 +496,88 @@ mod tests {
     }
 
     #[test]
+    fn the_running_tests_unfinished_line_shows_with_a_spinner_until_it_ends() {
+        let (_directory, mut app) = running();
+        console(&mut app, false, &["Alpha                         | PASS |"]);
+        event(
+            &mut app,
+            CoreEvent::OutputPartial {
+                stderr: false,
+                line: "Beta                          ".into(),
+            },
+        );
+        app.show_pane(crate::app::Pane::Output);
+        let screen = crate::testing::screen(&mut app, 100, 12);
+        let spinner = theme::spinner(app.session.elapsed(app.clock.now()));
+        assert!(screen.contains(&format!("Beta {spinner}")), "{screen}");
+        // The completed line replaces it.
+        console(&mut app, false, &["Beta                          | FAIL |"]);
+        assert!(app.session.run().pending.is_none());
+        let screen = crate::testing::screen(&mut app, 100, 12);
+        assert!(
+            screen.contains("Beta                          | FAIL |"),
+            "{screen}"
+        );
+        assert!(!screen.contains(&format!("Beta {spinner}")), "{screen}");
+    }
+
+    #[test]
+    fn a_running_tests_keyword_markers_are_drawn_in_status_colors() {
+        let line = format!("Two{}..F", " ".repeat(67));
+        let rows = running_line(&line, 100).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].to_string(), line, "the padding stays when it fits");
+        assert_eq!(rows[0].spans[0].style.fg, Some(theme::accent_color()));
+        let marks: Vec<_> = rows[0].spans[2..].iter().map(|s| s.style.fg).collect();
+        assert_eq!(
+            marks,
+            [Some(theme::PASS), Some(theme::PASS), Some(theme::FAIL)]
+        );
+        // A narrow pane shrinks the padding; a tiny one puts the markers below.
+        let narrow = running_line(&line, 20).unwrap();
+        assert_eq!(narrow[0].to_string(), format!("Two{}..F", " ".repeat(14)));
+        assert_eq!(running_line(&line, 5).unwrap().len(), 2);
+        // Only a name followed by markers counts.
+        assert!(running_line("Two   ", 80).is_none());
+        assert!(running_line("Two   hello", 80).is_none());
+        assert!(running_line("...", 80).is_none());
+    }
+
+    #[test]
+    fn scrolling_up_stops_at_the_oldest_line_and_new_lines_keep_the_view() {
+        let (_directory, mut app) = running();
+        let lines: Vec<String> = (0..40).map(|n| format!("line {n:02}")).collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        console(&mut app, false, &lines);
+        let draw = |app: &mut App| {
+            let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
+            terminal
+                .draw(|frame| render(frame, app, frame.area()))
+                .unwrap();
+            buffer_text(terminal.backend().buffer())
+        };
+        // Far past the top: the oldest line is the first row and the pane is full.
+        app.follow_output = false;
+        app.log_scroll = 1_000;
+        let text = draw(&mut app);
+        let rows: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .collect();
+        assert_eq!(rows.first(), Some(&"line 00"), "{text}");
+        assert_eq!(rows.len(), 10, "{text}");
+        let deepest = app.log_scroll;
+        assert_eq!(deepest, 30);
+        // One step down from the top moves at once (no hidden overscroll).
+        app.log_scroll -= 1;
+        assert!(draw(&mut app).lines().next().unwrap().contains("line 01"));
+        // New output arrives below without moving what is being read.
+        console(&mut app, false, &["new 1", "new 2"]);
+        assert!(draw(&mut app).lines().next().unwrap().contains("line 01"));
+    }
+
+    #[test]
     fn tabs_in_console_output_reach_the_next_tab_stop() {
         assert_eq!(
             expand_tabs("col1\tcol2\t\tcol3"),
@@ -434,7 +620,7 @@ mod tests {
         }
         let mut terminal = Terminal::new(TestBackend::new(72, 20)).unwrap();
         terminal
-            .draw(|frame| render(frame, &app, frame.area()))
+            .draw(|frame| render(frame, &mut app, frame.area()))
             .unwrap();
         let buffer = terminal.backend().buffer();
         for (word, color) in [
@@ -473,7 +659,7 @@ mod tests {
         app.log_scroll = 1;
         let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
         terminal
-            .draw(|frame| render(frame, &app, frame.area()))
+            .draw(|frame| render(frame, &mut app, frame.area()))
             .unwrap();
         let buffer = terminal.backend().buffer();
         assert_color(buffer, "FAIL", theme::RED);
@@ -547,7 +733,7 @@ mod tests {
         );
         let mut terminal = Terminal::new(TestBackend::new(44, 18)).unwrap();
         terminal
-            .draw(|frame| render(frame, &app, frame.area()))
+            .draw(|frame| render(frame, &mut app, frame.area()))
             .unwrap();
         let buffer = terminal.backend().buffer();
         assert_color(buffer, "PASS", theme::GREEN);
@@ -615,7 +801,7 @@ mod tests {
             }
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal
-                .draw(|frame| render(frame, &app, frame.area()))
+                .draw(|frame| render(frame, &mut app, frame.area()))
                 .unwrap();
         }
     }

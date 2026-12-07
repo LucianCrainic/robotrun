@@ -252,6 +252,10 @@ pub fn plan(
         "--report".into(),
         "report.html".into(),
     ]);
+    // Robot draws a `.` (or `F`) as each of a test's keywords ends, but only
+    // on a terminal; asked for, it does so into the pipe too, so the Output
+    // tab shows a running test advance as a terminal would.
+    args.extend(["--consolemarkers".into(), "on".into()]);
     args.extend(["--extension".into(), "robot".into()]);
     let mut paths: Vec<_> = included_paths.iter().collect();
     paths.sort();

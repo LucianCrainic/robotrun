@@ -10,9 +10,15 @@ the full configuration reference is [docs/configuration.md](../configuration.md)
   run state with a progress gauge and counts, verdict pill), a one-row footer (mode pill,
   keys by priority, toasts), and layout modes `split` · `stacked` · `explorer` · `detail`
   (`\` cycles, `z` zooms the focused pane, `<` `>` resize; narrow terminals stack
-  automatically). Keys come from one declarative table that also generates the help
-  screen and the footer. Every fact has one home on screen, enforced by a render test over
-  every state, layout and size.
+  automatically). Keys come from one declarative table that also generates the footer;
+  `?` shows a one-screen cheat sheet grouped by task, checked against that table. Every
+  fact has one home on screen, enforced by a render test over every state, layout and size.
+- **Colour roles from the terminal palette:** blue focus and cursor (`tui.accent`,
+  `mono` for the terminal foreground), yellow keys, aqua numbers and times, purple
+  identity, real syntax colours in Source, one hue per footer mode.
+- **Live console.** The Output tab shows Robot's unfinished line too, so the running
+  test's name appears with a spinner as it starts; scrolling stops at the oldest line and
+  holds still while new output arrives.
 - **Test tree.** A fixed status column (`·` idle, `◌` queued, spinner, `✓ ✗ ↷`, faded when
   not in the viewed run), suites aggregating the worst child status with `done/total`,
   compact durations (slow tests stand out), `●`/`◐` selection marks, the running test
@@ -20,7 +26,8 @@ the full configuration reference is [docs/configuration.md](../configuration.md)
   frame faster than before.
 - **Source tab.** Robot syntax highlighting (core tokenizer, linear on any input), a line
   gutter, a meta line with only what the source does not show (inherited tags, setup,
-  teardown, timeout, template), and a result banner for the viewed run.
+  teardown, timeout, template), and a result banner for the viewed run. On a suite row it
+  shows every test of the suite, each with its status and failure message.
 - **Global configuration** at `~/.config/robotrun/config.toml` (`$XDG_CONFIG_HOME`
   honoured; `--config` overrides), created with `robotrun --init-config [--force]` and
   shown with `robotrun --print-config`. Errors name file, line and key.

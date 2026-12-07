@@ -178,7 +178,7 @@ fn expected(state: State, width: u16, height: u16) -> Vec<&'static str> {
         State::Filters => &["Filters", "3 matches", "Apply", "Cancel"],
         State::FilterInput => &["Filters", "Apply", "Ctrl+Enter"],
         State::Search => &["SEARCH", "search: Test▏"],
-        State::Help => &["Keyboard guide", "HELP", "ANYWHERE"],
+        State::Help => &["Keys", "HELP", "Run"],
         State::ConfirmOk => &["Review run", "REVIEW"],
         State::ConfirmBlocked => &["Review run", "REVIEW"],
         State::Cancel | State::CancelQuit => {
@@ -197,9 +197,9 @@ fn expected(state: State, width: u16, height: u16) -> Vec<&'static str> {
     if wide {
         texts.extend(match state {
             State::Explorer => &["3 tests", "no runs yet"][..],
-            State::Results => &["2 runs", "✓1 ✗1 ↷1"],
+            State::Results => &["2 runs", "✓ 1  ✗ 1  ↷ 1"],
             State::HistoryDetail => &["Test 0", "Test 1", "Test 2"],
-            State::Help => &["cancel run", "rerun failed"],
+            State::Help => &["cancel the running tests", "rerun what failed"],
             State::ConfirmOk => &["3 in 1 suite", "selected matching", "Engine", "robot"],
             State::ConfirmBlocked => &["Choose a scope", "Fix the filter expression"],
             State::Cancel => &["stop", "keep running"],
@@ -218,7 +218,7 @@ fn expected(state: State, width: u16, height: u16) -> Vec<&'static str> {
             State::ConfirmBlocked => &["REVIEW", "Invalid filter"],
             State::Running => &["Test 2", "Explorer"],
             State::HistoryDetail => &["report"],
-            State::Help => &["EXPLORER", "move"],
+            State::Help => &["Move", "first · last", "Anywhere"],
             _ => &[],
         });
     }

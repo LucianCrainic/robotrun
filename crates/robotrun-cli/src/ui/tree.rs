@@ -404,7 +404,7 @@ fn tree_row<'a>(
             // A result colors the whole test (code and name) the same way for
             // every status, so passes and skips read as clearly as failures.
             let (code, title) = match aggregate.worst {
-                _ if running => (theme::text(), theme::bold(theme::FG)),
+                _ if running => (theme::text(), theme::accent()),
                 Some(status) => {
                     let style = theme::fg(theme::status_color(status));
                     (style, style)
@@ -418,7 +418,11 @@ fn tree_row<'a>(
                 let slow = elapsed.as_secs_f64() >= context.slow;
                 badge.push(Span::styled(
                     duration(elapsed),
-                    if slow { theme::text() } else { theme::dim() },
+                    if slow {
+                        theme::fg(theme::KEY)
+                    } else {
+                        theme::info().add_modifier(Modifier::DIM)
+                    },
                 ));
             }
             (code, title, find_folded(label, &context.search))
@@ -439,14 +443,20 @@ fn tree_row<'a>(
                 NodeKind::Directory => icons.folder,
                 _ => icons.suite,
             };
+            // Directories are blue, suites (files) aqua, as a file manager.
+            let hue = match kind {
+                NodeKind::Directory => theme::BLUE,
+                _ => theme::INFO,
+            };
             if !icon.is_empty() {
-                left.push(Span::styled(icon, theme::muted()));
+                left.push(Span::styled(icon, theme::fg(hue)));
                 left.push(Span::raw(" "));
             }
             badge = group_badge(&aggregate, total, context.active);
-            // A failed group reads red from afar; others keep the foreground.
+            // A failed group reads red from afar; others keep their hue.
             let style = match aggregate.worst {
                 Some(Status::Fail) if !running => theme::bold(theme::FAIL),
+                _ if kind == NodeKind::Directory => theme::bold(theme::BLUE),
                 _ => theme::bold(theme::FG),
             };
             (style, style, None)
@@ -602,7 +612,7 @@ fn group_badge(aggregate: &Aggregate, total: usize, active: bool) -> Vec<Span<'s
     if done == 0 && !active {
         return vec![Span::styled(total.to_string(), theme::muted())];
     }
-    vec![Span::styled(format!("{done}/{total}"), theme::dim())]
+    vec![Span::styled(format!("{done}/{total}"), theme::info())]
 }
 
 /// The fewest label cells a badge may leave; below that the badge goes.
@@ -1105,10 +1115,10 @@ mod tests {
             assert!(row.trim_end_matches(['│', ' ']).ends_with(text), "{row}");
             let (fg, modifier) = style_of(&buffer, text);
             if slow {
-                assert_eq!(fg, theme::FG, "{label}");
+                assert_eq!(fg, theme::KEY, "{label}");
                 assert!(!modifier.contains(Modifier::DIM), "{label}");
             } else {
-                assert_eq!(fg, theme::MUTED, "{label}");
+                assert_eq!(fg, theme::INFO, "{label}");
                 assert!(modifier.contains(Modifier::DIM), "{label}");
             }
         }

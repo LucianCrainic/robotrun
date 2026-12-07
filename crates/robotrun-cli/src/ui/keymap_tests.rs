@@ -565,8 +565,8 @@ fn coverage() -> (Reached, Reached) {
 
 #[test]
 fn every_key_in_the_help_screen_has_a_case() {
-    // The help screen lists every binding's keys; each key needs a case.
-    let rows: usize = super::help::groups()
+    // The keymap table lists every binding's keys; each key needs a case.
+    let rows: usize = super::keymap::help()
         .iter()
         .map(|(_, rows)| rows.len())
         .sum();
@@ -581,8 +581,8 @@ fn every_key_in_the_help_screen_has_a_case() {
         }
     }
     assert!(missing.is_empty(), "help keys without a case: {missing:?}");
-    // The generated help lists exactly the table.
-    let listed: usize = (super::help::groups().iter())
+    // The generated table lists exactly the bindings.
+    let listed: usize = (super::keymap::help().iter())
         .flat_map(|(_, rows)| rows.iter())
         .map(|(keys, _)| keys.split(' ').filter(|key| !key.is_empty()).count())
         .sum();

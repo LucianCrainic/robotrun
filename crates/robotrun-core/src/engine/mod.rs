@@ -311,6 +311,9 @@ impl<L: Launch> Actor<L> {
             Some(RunEvent::Output { stderr, line }) => {
                 self.emit(CoreEvent::Output { stderr, line });
             }
+            Some(RunEvent::Partial { stderr, line }) => {
+                self.emit(CoreEvent::OutputPartial { stderr, line });
+            }
             Some(RunEvent::Finished {
                 code,
                 cancelled,

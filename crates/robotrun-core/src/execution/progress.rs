@@ -26,6 +26,10 @@ impl Name {
     fn parse(text: &str) -> Self {
         // "Name :: documentation" — the documentation is never part of the name.
         let text = text.split(" :: ").next().unwrap_or(text).trim();
+        // Robot pads the name to its console width; what follows the padding
+        // on the same line is the test's own console output (`Log To Console`).
+        // Names never hold two spaces in a row (two spaces separate cells).
+        let text = text.split("  ").next().unwrap_or(text);
         match text.strip_suffix("...") {
             Some(prefix) => Self::Prefix(prefix.to_owned()),
             None => Self::Exact(text.to_owned()),
@@ -69,8 +73,13 @@ impl ProgressTracker {
         }
         let after_rule = std::mem::replace(&mut self.after_rule, false);
         if let Some((head, status)) = status_line(line) {
-            self.header = None;
-            let name = Name::parse(head);
+            let header = self.header.take();
+            // A test that wrote to the console ends with its marker alone on
+            // a line; its name opened the line after the last rule.
+            let name = match header {
+                Some(name) if head.is_empty() => name,
+                _ => Name::parse(head),
+            };
             // A suite closes with its own name; anything else is a test.
             if let Some(open) = self.suites.iter().rposition(|suite| same(suite, &name)) {
                 self.suites.truncate(open);
@@ -82,8 +91,11 @@ impl ProgressTracker {
                 status,
             });
         }
-        // A suite header is a plain line enclosed by `=` rules.
-        self.header = (after_rule && !line.is_empty()).then(|| Name::parse(line));
+        // A suite header is a plain line enclosed by `=` rules; a test's own
+        // console lines after its name keep that name.
+        if after_rule {
+            self.header = (!line.is_empty()).then(|| Name::parse(line));
+        }
         None
     }
 }
@@ -218,6 +230,39 @@ Output:  /tmp/output.xml";
         assert_eq!(
             tracker.current_suite(),
             Some(&Name::Exact("Demo.Authentication".into()))
+        );
+    }
+
+    #[test]
+    fn a_test_that_logs_to_the_console_ends_with_its_marker_alone() {
+        let mut tracker = ProgressTracker::default();
+        let rule = |c: char| c.to_string().repeat(30);
+        for line in [
+            rule('='),
+            "Slow".into(),
+            rule('='),
+            "Slow.Slow".into(),
+            rule('='),
+        ] {
+            assert_eq!(tracker.feed(&line), None);
+        }
+        // Robot pads the name, then the keyword's console text follows it.
+        assert_eq!(tracker.feed("Two                     hello from two"), None);
+        assert_eq!(tracker.feed("more output"), None);
+        assert_eq!(
+            tracker.feed("| PASS |"),
+            Some(ConsoleTest {
+                suite: Name::Exact("Slow.Slow".into()),
+                test: Name::Exact("Two".into()),
+                status: Status::Pass,
+            })
+        );
+        assert_eq!(tracker.feed(&rule('-')), None);
+        assert_eq!(
+            tracker
+                .feed("Three                   | FAIL |")
+                .map(|t| t.test),
+            Some(Name::Exact("Three".into()))
         );
     }
 

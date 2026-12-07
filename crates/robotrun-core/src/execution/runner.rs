@@ -21,6 +21,14 @@ pub enum RunEvent {
         stderr: bool,
         line: String,
     },
+    /// The stream's unfinished last line, as it stands. Robot prints a test's
+    /// name when the test starts and its `| PASS |` only when it ends, so this
+    /// is what says which test is running now. The next `Output` of the
+    /// same stream completes (and replaces) it.
+    Partial {
+        stderr: bool,
+        line: String,
+    },
     Finished {
         code: Option<i32>,
         cancelled: bool,
@@ -310,11 +318,29 @@ fn venv_path(root: &Path, path: Option<std::ffi::OsString>) -> Result<std::ffi::
 async fn pump(mut input: impl AsyncRead + Unpin, stderr: bool, tx: mpsc::Sender<RunEvent>) {
     let mut chunk = [0u8; 4096];
     let mut line = Vec::with_capacity(4096);
+    // A carriage return not followed by a newline returns to the start of
+    // the line: what follows replaces it, as on a terminal. Robot clears its
+    // keyword markers this way before writing a test's status.
+    let mut carriage = false;
     loop {
         match input.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
                 for byte in &chunk[..n] {
+                    if std::mem::take(&mut carriage) && *byte != b'\n' {
+                        line.clear();
+                    }
+                    if *byte == b'\r' {
+                        carriage = true;
+                        continue;
+                    }
+                    if *byte == 0x08 {
+                        // Backspace: the last character goes (markers are ASCII).
+                        if line.last().is_some_and(u8::is_ascii) {
+                            line.pop();
+                        }
+                        continue;
+                    }
                     if *byte == b'\n' || line.len() >= 8192 {
                         let text =
                             sanitize_output(String::from_utf8_lossy(&line).trim_end_matches('\r'));
@@ -329,6 +355,19 @@ async fn pump(mut input: impl AsyncRead + Unpin, stderr: bool, tx: mpsc::Sender<
                     }
                     if *byte != b'\n' {
                         line.push(*byte);
+                    }
+                }
+                // A read that ends mid-line: show what is there now rather
+                // than waiting for the newline (a running test's name).
+                if !line.is_empty() {
+                    let text =
+                        sanitize_output(String::from_utf8_lossy(&line).trim_end_matches('\r'));
+                    if tx
+                        .send(RunEvent::Partial { stderr, line: text })
+                        .await
+                        .is_err()
+                    {
+                        return;
                     }
                 }
             }
@@ -470,6 +509,49 @@ fn exit_label(code: Option<i32>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_carriage_return_rewrites_the_line_as_a_terminal_would() {
+        // Robot's keyword markers, then the line cleared and rewritten.
+        let input: &[u8] =
+            b"One    \x1b[32m.\x1b[0m\x1b[32m.\x1b[0m\r       \rOne    | PASS |\r\nab\x08c\n";
+        let (tx, mut rx) = mpsc::channel(64);
+        pump(input, false, tx).await;
+        let mut events = vec![];
+        while let Some(event) = rx.recv().await {
+            events.push(match event {
+                RunEvent::Output { line, .. } => format!("line {line}"),
+                RunEvent::Partial { line, .. } => format!("partial {line}"),
+                RunEvent::Finished { .. } => unreachable!(),
+            });
+        }
+        assert_eq!(
+            events,
+            ["line One    | PASS |", "line ac"],
+            "one read: no partial line in between"
+        );
+    }
+
+    #[tokio::test]
+    async fn markers_show_as_they_arrive() {
+        let (reader, mut writer) = tokio::io::duplex(64);
+        let (tx, mut rx) = mpsc::channel(64);
+        let task = tokio::spawn(pump(reader, false, tx));
+        use tokio::io::AsyncWriteExt;
+        for chunk in [&b"Two    "[..], b"\x1b[32m.\x1b[0m", b"\x1b[31mF\x1b[0m"] {
+            writer.write_all(chunk).await.unwrap();
+            let Some(RunEvent::Partial { line, .. }) = rx.recv().await else {
+                panic!("a partial line");
+            };
+            assert!(line.starts_with("Two"), "{line}");
+        }
+        drop(writer);
+        task.await.unwrap();
+        let Some(RunEvent::Output { line, .. }) = rx.recv().await else {
+            panic!("the last line");
+        };
+        assert_eq!(line, "Two    .F");
+    }
 
     #[test]
     fn exits_read_as_words_not_debug_values() {

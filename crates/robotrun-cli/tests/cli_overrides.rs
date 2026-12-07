@@ -259,7 +259,7 @@ fn tui_config_errors_name_file_line_and_key() {
         ),
         (
             "[tui]\naccent = 'purple'\n",
-            "/cfg/config.toml:2: [tui].accent: unknown variant `purple`, expected one of `default`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`",
+            "/cfg/config.toml:2: [tui].accent: unknown variant `purple`, expected one of `default`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `mono`",
         ),
         (
             "[tui]\nslow_test_secs = -1.0\n",

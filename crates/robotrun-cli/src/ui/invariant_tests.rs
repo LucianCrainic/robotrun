@@ -57,17 +57,18 @@ fn outside_history(app: &App, buffer: &Buffer) -> Vec<String> {
         })
         .collect()
 }
-/// The header's aggregate counts, e.g. `✓1 ✗1 ↷1` or `✗2`, if it shows any.
+/// The header's aggregate counts, e.g. `✓ 1  ✗ 1  ↷ 1` or `✗ 2`, if it shows any.
 fn header_counts(header: &str) -> Option<String> {
     let start = header.find(['✓', '✗', '↷'])?;
-    let counts: String = header[start..]
+    let counts: Vec<&str> = header[start..]
         .split("  ")
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .take_while(|c| "✓✗↷ 0123456789".contains(*c))
+        .take_while(|count| count.starts_with(['✓', '✗', '↷']))
+        .map(|count| {
+            let end = count.find(|c: char| !"✓✗↷ 0123456789".contains(c));
+            &count[..end.unwrap_or(count.len())]
+        })
         .collect();
-    Some(counts.trim().to_owned())
+    Some(counts.join("  ").trim().to_owned())
 }
 
 #[test]
@@ -134,7 +135,7 @@ fn every_fact_has_one_home_in_every_state_layout_and_size() {
 fn the_header_counts_are_the_run_aggregate() {
     let (_directory, mut app) = state(State::Results);
     let screen = rows(&draw(&mut app, 120, 35));
-    assert_eq!(header_counts(&screen[0]).as_deref(), Some("✓1 ✗1 ↷1"));
+    assert_eq!(header_counts(&screen[0]).as_deref(), Some("✓ 1  ✗ 1  ↷ 1"));
     assert!(screen[0].contains("FAILED"));
 }
 
@@ -151,15 +152,15 @@ fn the_header_leaves_zero_counts_out_like_history_rows() {
         ]),
     );
     let screen = rows(&draw(&mut app, 120, 35));
-    assert_eq!(header_counts(&screen[0]).as_deref(), Some("✓1 ✗1"));
+    assert_eq!(header_counts(&screen[0]).as_deref(), Some("✓ 1  ✗ 1"));
     assert!(!screen[0].contains("↷0"), "{}", screen[0]);
-    // A run that has not finished a test keeps a dim `✓0` in its place.
+    // A run that has not finished a test keeps a dim `✓ 0` in its place.
     let (_directory, mut app) = small();
     crate::testing::start(&mut app, "sub/");
     let buffer = draw(&mut app, 120, 35);
     let header = rows(&buffer).remove(0);
-    assert_eq!(header_counts(&header).as_deref(), Some("✓0"), "{header}");
-    let column = header[..header.find("✓0").unwrap()].chars().count() as u16;
+    assert_eq!(header_counts(&header).as_deref(), Some("✓ 0"), "{header}");
+    let column = header[..header.find("✓ 0").unwrap()].chars().count() as u16;
     assert!(buffer[(column, 0)].modifier.contains(Modifier::DIM));
 }
 

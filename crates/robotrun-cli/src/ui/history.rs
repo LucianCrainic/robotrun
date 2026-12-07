@@ -470,7 +470,7 @@ fn run_row(app: &App, row: &Row, columns: &Columns, width: usize) -> Line<'stati
     if let Some(ago) = columns.ago {
         spans.push(Span::styled(
             format!("{:>w$}", row.ago, w = GAP + ago),
-            style(theme::muted()),
+            style(theme::info()),
         ));
     }
     let used = |spans: &[Span<'_>]| spans.iter().map(Span::width).sum::<usize>();
@@ -493,7 +493,7 @@ fn run_row(app: &App, row: &Row, columns: &Columns, width: usize) -> Line<'stati
         if let Some(elapsed) = columns.elapsed {
             spans.push(Span::styled(
                 format!("{:>w$}", row.elapsed, w = GAP + elapsed),
-                theme::muted(),
+                theme::info(),
             ));
         }
         let room = width.saturating_sub(used(&spans) + GAP + pin);
@@ -507,7 +507,7 @@ fn run_row(app: &App, row: &Row, columns: &Columns, width: usize) -> Line<'stati
         let gap = width.saturating_sub(used(&spans) + 1);
         if gap > 0 {
             spans.push(Span::raw(" ".repeat(gap)));
-            spans.push(Span::styled(icons.pin, theme::accent()));
+            spans.push(Span::styled(icons.pin, theme::bold(theme::KEY)));
         }
     }
     Line::from(spans)
@@ -550,7 +550,7 @@ enum Item<'a> {
 fn identity(app: &App, entry: &HistoryEntry, width: usize) -> Vec<Line<'static>> {
     let icons = theme::icons(app.tui.icons);
     let mut lines = vec![];
-    let mut title = vec![Span::styled(entry.id.clone(), theme::bold(theme::FG))];
+    let mut title = vec![Span::styled(entry.id.clone(), theme::special())];
     if let Some(meta) = &entry.meta
         && !meta.scope.is_empty()
     {
@@ -587,7 +587,7 @@ fn identity(app: &App, entry: &HistoryEntry, width: usize) -> Vec<Line<'static>>
             }
             None => format!("{} robot on PATH", icons.environment),
         };
-        lines.push(Line::styled(chrome::truncate(&text, width), theme::muted()));
+        lines.push(Line::styled(chrome::truncate(&text, width), theme::info()));
     }
     if let Some(broken) = &entry.broken {
         for text in wrap(
@@ -668,10 +668,25 @@ fn item_line(app: &App, item: Item<'_>, width: usize) -> Line<'static> {
     let icons = theme::icons(app.tui.icons);
     match item {
         Item::Line(line) => line,
-        Item::Suite(suite) => Line::styled(
-            chrome::truncate(&suite.replace('.', " › "), width),
-            theme::bold(theme::FG),
-        ),
+        Item::Suite(suite) => {
+            // `Robotrun › Examples › Demo › T01 Authentication`: the path in
+            // blue, the suite itself bold.
+            let text = chrome::truncate(&suite.replace('.', " › "), width);
+            let mut spans = vec![];
+            let parts: Vec<&str> = text.split(" › ").collect();
+            for (at, part) in parts.iter().enumerate() {
+                if at > 0 {
+                    spans.push(Span::styled(" › ", theme::dim()));
+                }
+                let style = if at + 1 == parts.len() {
+                    theme::bold(theme::FG)
+                } else {
+                    theme::fg(theme::BLUE)
+                };
+                spans.push(Span::styled((*part).to_owned(), style));
+            }
+            Line::from(spans)
+        }
         Item::Test(test) => {
             let color = theme::status_color(test.status);
             let time = (test.elapsed).map(|elapsed| format!("{:.2}s", elapsed.as_secs_f64()));
@@ -689,7 +704,7 @@ fn item_line(app: &App, item: Item<'_>, width: usize) -> Line<'static> {
                 let used: usize = spans.iter().map(Span::width).sum();
                 let gap = width.saturating_sub(used + time.len()).max(2);
                 spans.push(Span::raw(" ".repeat(gap)));
-                spans.push(Span::styled(time, theme::dim()));
+                spans.push(Span::styled(time, theme::info()));
             }
             Line::from(spans)
         }
@@ -719,7 +734,7 @@ fn artifacts(app: &App, entry: &HistoryEntry, width: usize) -> Vec<Line<'static>
             Span::styled(format!("{label:<8}"), theme::muted()),
             Span::styled(
                 chrome::truncate(&app.display_path(&path), room),
-                theme::text(),
+                theme::fg(theme::BLUE).add_modifier(Modifier::UNDERLINED),
             ),
         ];
         if !key.is_empty() {
@@ -1160,11 +1175,11 @@ pub(crate) mod tests {
         let row = row_text(&app, 0, 80);
         assert_eq!(
             row.trim_end(),
-            "   ● ✓ PASSED  just now  ✓1     2.1s  Suite run · .venv"
+            "   ● ✓ PASSED  just now  ✓ 1       2.1s  Suite run · .venv"
         );
         let row = row_text(&app, 1, 80);
         assert!(
-            row.starts_with(" »   ✗ FAILED    5m ago  ✓1 ✗1  2.1s  Suite run · .venv"),
+            row.starts_with(" »   ✗ FAILED    5m ago  ✓ 1  ✗ 1  2.1s  Suite run · .venv"),
             "{row}"
         );
         // The pin closes the row at its right edge.
@@ -1491,7 +1506,7 @@ pub(crate) mod tests {
         let first = screen.find("1  run-a").expect(&screen);
         let second = screen.find("2  run-c").expect(&screen);
         assert!(first < second, "{screen}");
-        assert!(screen.contains("run-a   ✓1   3d ago"), "{screen}");
+        assert!(screen.contains("run-a   ✓ 1   3d ago"), "{screen}");
         assert!(screen.contains("--merge"), "{screen}");
         assert!(screen.contains(" Enter  merge"), "{screen}");
     }

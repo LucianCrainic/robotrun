@@ -57,7 +57,7 @@ keep = 100
 [tui]
 # Glyphs: "unicode" works with any font, "nerd" needs a Nerd Font.
 icons = "unicode"
-# Focus and key color: default (terminal foreground), red, green, yellow, blue, magenta, cyan.
+# Focus color from the terminal palette: default (blue), red, green, yellow, blue, magenta, cyan, mono (terminal foreground).
 accent = "default"
 # Layout when a project has none saved yet: split, stacked, explorer or detail.
 layout = "split"
@@ -382,8 +382,8 @@ pub enum IconStyle {
     Nerd,
 }
 /// One of the terminal palette's own slots, so the accent follows the user's
-/// theme. `default` draws focus in the terminal's foreground color and
-/// leaves every hue to mean a test status.
+/// theme. `default` is the palette's blue; `mono` draws focus in the
+/// terminal's foreground color.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Accent {
@@ -395,6 +395,7 @@ pub enum Accent {
     Blue,
     Magenta,
     Cyan,
+    Mono,
 }
 impl IconStyle {
     /// Accepted spellings (TOML and `--icons`), in declaration order.
@@ -404,9 +405,9 @@ impl IconStyle {
 impl Accent {
     /// Accepted spellings (TOML and `--accent`), in declaration order.
     pub const VARIANTS: &'static [&'static str] = &[
-        "default", "red", "green", "yellow", "blue", "magenta", "cyan",
+        "default", "red", "green", "yellow", "blue", "magenta", "cyan", "mono",
     ];
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Default,
         Self::Red,
         Self::Green,
@@ -414,6 +415,7 @@ impl Accent {
         Self::Blue,
         Self::Magenta,
         Self::Cyan,
+        Self::Mono,
     ];
 }
 /// Exact, case-sensitive match, like the TOML spelling.

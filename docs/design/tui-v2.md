@@ -8,16 +8,26 @@ clock, simulated engine events) and `rsvg-convert <name>.svg -o <name>.png`.
 
 ## Tokens
 
-Only the terminal's ANSI palette is used, so the app follows the user's theme.
+Only the terminal's ANSI palette is used, so the app follows the user's theme (gruvbox,
+tokyonight, solarized…). Every hue has one role, as in the TUIs people keep open all day:
 
 | Token | Colour | Use |
 |---|---|---|
 | `fg` | `Reset` | text |
 | `muted` | `DarkGray` | unfocused borders, secondary text, guides |
 | `dim` | `DarkGray` + `DIM` | idle statuses, faded rows, empty states |
-| `accent` | `[tui].accent` slot (`default` = `Reset` + bold) | focus border, cursor marker, selection `●`, keys, running row |
-| `pass` / `fail` / `skip` | `Green` / `Red` / `Yellow` | **only** test status (rows, pills, counts, gauge segments) |
-| `cursor` | `REVERSED` on the row text when focused, `muted` bar when not | cursor row (full width) |
+| `accent` | `[tui].accent` slot (`default` = `Blue`, `mono` = `Reset`) | focus border, cursor band, active tab, selection `●`, running row |
+| `key` | `Yellow` bold | a key's name in the footer, help and dialogs |
+| `info` | `Cyan` | counts, durations, ages, the environment, file locations |
+| `special` | `Magenta` bold | the logo, run ids, suite titles, headings |
+| `pass` / `fail` / `skip` | `Green` / `Red` / `Yellow` | test status (rows, pills, counts, gauge segments) |
+| `cursor` | the accent reversed when focused, `muted` bar when not | cursor row (full width) |
+
+Tree: directories `Blue` bold with a blue folder glyph, suites bold with an aqua glyph, a
+failing group bold `Red`. The footer's mode pill has one hue per mode (EXPLORER accent,
+SOURCE/HELP cyan, OUTPUT green, HISTORY magenta, dialogs yellow, CANCEL/DELETE red).
+A glyph never touches the text after it (`✓ 2`, `# smoke`): Nerd Font glyphs draw wider
+than their cell and would cover the next character.
 
 Chrome: `BorderType::Rounded` everywhere; no dashed rules; 1 column inner padding; titles
 set into the top border; the focused pane has an `accent` border and a bold title, others
@@ -104,7 +114,7 @@ last row   footer: MODE pill · context keys …                     toast
 ╭─ 1 Source ─ 2 Output ─ 3 History ─────────────────────────────╮
 │ Demo › T01 Authentication · T01_Authentication.robot:12       │
 │ ✗ FAIL  0.02s  Expected 'denied' but got 'welcome'            │
-│               (wrapped, at most 3 lines)          Enter history│
+│               (wrapped, at most 3 lines)                      │
 │                                                               │
 │  12  T01-TC02 Invalid Password                                │
 │  13      [Tags]    smoke                                      │
@@ -112,12 +122,16 @@ last row   footer: MODE pill · context keys …                     toast
 ╰───────────────────────────────────────────────────────────────╯
 ```
 
-Highlight kinds: section headers bold accent; test/keyword names bold; settings
-(`[Tags]`, `Documentation`) `muted` bold; keyword calls `fg` bold; arguments `fg`;
-variables `accent` (or `Cyan` when accent is `default`); comments `dim` italic; control
-words (`FOR`, `IF`, `END` …) `Magenta`; continuation `...` `muted`; tags underlined.
-(Magenta/Cyan are syntax hues, not statuses; red/green/yellow stay reserved.)
-`tui.syntax_highlighting = false` renders plain `fg` text.
+Highlight kinds, as an editor colorscheme draws Robot files: section headers bold
+`Magenta`; test names bold `Blue`; settings (`[Tags]`, `[Setup]`) `Magenta`; keyword
+calls `Cyan`; arguments `fg`; variables `Yellow`; comments `dim` italic; control words
+(`FOR`, `IF`, `END` …) bold `Red`; continuation `...` `muted`; tags `Green` italic.
+`tui.syntax_highlighting = false` renders plain `fg` text. The banner carries no key hint;
+`Enter` (open the viewed run in History) is in the footer.
+
+A suite row shows the whole suite: its title, path and counts, then every test's source
+with line numbers, the viewed run's status glyph on each test's first line and its failure
+or skip message under it. A directory row shows its counts and the failed tests.
 
 ## 5. History
 
@@ -199,5 +213,16 @@ stay until the next key and are red.
 
 ## 9. Help (`?`)
 
-A full-screen rounded pane listing the keymap table of ADR 0002 §6 grouped by context,
-generated from `ui/keymap.rs`.
+A centred card over the dimmed screen: a cheat sheet of what you do, grouped by task
+(Run, Select and filter, Move, Output, Panes, History, Anywhere), in two columns from 100
+columns up and one scrolling column below. Dialogs, the picker and text fields are left
+out: their keys are always in the footer. Each row names the bindings it documents
+(`ui/help.rs`), and a test checks every key against `ui/keymap.rs`.
+
+## 10. Output
+
+The console streams as Robot writes it, including the unfinished last line: Robot prints a
+test's name when it starts and `| PASS |` only when it ends, so the running test's name
+shows at the bottom with a spinner. Scrolling stops at the oldest line, as a terminal's
+scrollback does; scrolled back, the view stays put while new lines arrive (`G` follows
+again). Robot's closing `Output:/Log:/Report:` paths are drawn as links.

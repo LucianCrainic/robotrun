@@ -52,7 +52,7 @@ pub struct Cli {
     #[arg(long, value_parser = PossibleValuesParser::new(IconStyle::VARIANTS)
         .map(|value| value.parse::<IconStyle>().unwrap()))]
     pub icons: Option<IconStyle>,
-    /// Focus/cursor color from the terminal palette (default: terminal foreground).
+    /// Focus/cursor color from the terminal palette (default: blue; mono: terminal foreground).
     #[arg(long, value_parser = PossibleValuesParser::new(Accent::VARIANTS)
         .map(|value| value.parse::<Accent>().unwrap()))]
     pub accent: Option<Accent>,

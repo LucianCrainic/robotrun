@@ -162,7 +162,7 @@ Settings of the terminal interface. They are read only by `robotrun`.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `icons` | `"unicode"` \| `"nerd"` | `"unicode"` | Explorer glyphs. `nerd` needs a [Nerd Font](https://www.nerdfonts.com/). |
-| `accent` | `"default"` \| `"red"` \| `"green"` \| `"yellow"` \| `"blue"` \| `"magenta"` \| `"cyan"` | `"default"` | The focus and key color, taken from your terminal's palette. `default` uses the terminal's foreground, so every color on screen means a test status. |
+| `accent` | `"default"` \| `"red"` \| `"green"` \| `"yellow"` \| `"blue"` \| `"magenta"` \| `"cyan"` \| `"mono"` | `"default"` | The focus color (borders, cursor, active tab), taken from your terminal's palette. `default` is the palette's blue; `mono` uses the terminal's foreground. |
 | `layout` | `"split"` \| `"stacked"` \| `"explorer"` \| `"detail"` | `"split"` | The layout for a project that has none saved. `split` puts the explorer left of the detail pane and switches to `stacked` (explorer on top) below 100 columns. `explorer` and `detail` show one pane. Once you change the layout with `\` (or `z` from a one-pane layout), the project remembers your choice. |
 | `split` | integer, 25–75 | `42` | The explorer's width (`split`) or height (`stacked`) in percent of the screen. `<` and `>` change it by 5 and the project remembers it. |
 | `show_durations` | bool | `true` | Show test durations in the explorer tree. |

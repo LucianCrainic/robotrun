@@ -647,13 +647,14 @@ fn icon_style_and_accent_parse_every_variant_like_toml() {
     assert_eq!(
         Accent::VARIANTS,
         [
-            "default", "red", "green", "yellow", "blue", "magenta", "cyan"
+            "default", "red", "green", "yellow", "blue", "magenta", "cyan", "mono"
         ]
     );
     check::<IconStyle>(IconStyle::VARIANTS);
     check::<Accent>(Accent::VARIANTS);
     assert_eq!("nerd".parse::<IconStyle>().unwrap(), IconStyle::Nerd);
     assert_eq!("cyan".parse::<Accent>().unwrap(), Accent::Cyan);
+    assert_eq!("mono".parse::<Accent>().unwrap(), Accent::Mono);
 }
 #[test]
 fn icon_style_and_accent_reject_unknown_values() {
