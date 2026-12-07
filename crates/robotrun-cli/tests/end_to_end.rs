@@ -172,8 +172,10 @@ async fn filter_select_review_run_and_rerun_failures_through_the_keymap() {
     assert_eq!(pass + fail + skip, matching);
     assert!(fail > 0, "the demo has failing smoke or regression tests");
     let header = rows(&h.draw(120, 35)).remove(0);
-    let counts = format!("✓{pass} ✗{fail} ↷{skip}");
-    assert!(header.contains(&counts), "{header}");
+    // Spacing between the glyphs and counts is styling; compare without it.
+    let compact: String = header.split_whitespace().collect();
+    let counts = format!("✓{pass}✗{fail}↷{skip}");
+    assert!(compact.contains(&counts), "{header}");
     artifacts(&h.started[0]);
 
     // Rerun the failures: a target review, a fresh output directory.
