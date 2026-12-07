@@ -5,6 +5,9 @@
 pub mod app;
 pub mod assets;
 pub mod bridge;
+pub mod config;
+pub mod console;
 pub mod input;
+pub mod log_view;
 pub mod theme;
 pub mod view_model;

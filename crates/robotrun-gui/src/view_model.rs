@@ -1,15 +1,19 @@
 //! GUI view state and presentation helpers. No gpui here: everything is
 //! derived from `&Session` plus the small `GuiState` the front-end owns.
 use robotrun_core::{
-    execution::results::Status,
+    execution::{
+        PlanKind,
+        results::{Status, TestResult},
+    },
+    history::{Counts, HistoryEntry, Loaded},
     protocol::{Command, Effect, FilterField, Notice, RunOutcome},
     session::{Review, ReviewBlocked, RunPhase, Session, Verdict},
     tree::{Node, NodeKind},
 };
 use std::{
-    collections::HashMap,
-    path::PathBuf,
-    time::{Duration, Instant},
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// The right-hand pane.
@@ -19,6 +23,9 @@ pub enum Tab {
     Source,
     Output,
     Results,
+    History,
+    /// Robot's log.html (or report.html) inside the window.
+    Log,
 }
 
 /// Front-end view state (ADR 0001 §4: cursor, pane, input fields).
@@ -33,6 +40,8 @@ pub struct GuiState {
     pub tags: String,
     /// The session asked to exit; the window closes after the engine is reaped.
     pub close_requested: bool,
+    /// History runs checked for a merge or a delete, in the order checked.
+    pub marked_runs: Vec<String>,
 }
 
 impl GuiState {
@@ -54,14 +63,25 @@ impl GuiState {
     pub fn cancel_visible(session: &Session) -> bool {
         session.cancel_prompt().is_some_and(|prompt| !prompt.quit)
     }
+    /// Drop marks of runs the history no longer lists (deleted, pruned).
+    pub fn prune_marks(&mut self, session: &Session) {
+        self.marked_runs
+            .retain(|id| session.history_entry(id).is_some());
+    }
 }
 
 /// Everything the user can do in the window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiAction {
-    ClickNode { key: String },
-    ToggleCheckbox { key: String },
-    ToggleExpand { key: String },
+    ClickNode {
+        key: String,
+    },
+    ToggleCheckbox {
+        key: String,
+    },
+    ToggleExpand {
+        key: String,
+    },
     ExpandAll,
     CollapseAll,
     SelectAllMatching,
@@ -83,6 +103,20 @@ pub enum UiAction {
     Refresh,
     SelectTab(Tab),
     CloseWindow,
+    // History (ADR 0002 D5, D6).
+    ViewRun(String),
+    /// Show the newest run again.
+    ShowLatest,
+    ToggleRunMark(String),
+    ClearRunMarks,
+    MergeMarked,
+    TogglePin(String),
+    DeleteRun(String),
+    DeleteMarked,
+    ConfirmDelete,
+    DismissDelete,
+    ResetResults,
+    RefreshHistory,
 }
 
 /// Map a UI action to core commands, updating view-only state on the way.
@@ -136,6 +170,40 @@ pub fn map_action(state: &mut GuiState, action: UiAction, session: &Session) -> 
             vec![]
         }
         UiAction::CloseWindow => vec![Command::Quit],
+        UiAction::ViewRun(id) => vec![Command::ViewRun { id }],
+        UiAction::ShowLatest => session
+            .history()
+            .iter()
+            .find(|entry| entry.broken.is_none())
+            .map(|entry| Command::ViewRun {
+                id: entry.id.clone(),
+            })
+            .into_iter()
+            .collect(),
+        UiAction::ToggleRunMark(id) => {
+            if let Some(at) = state.marked_runs.iter().position(|m| *m == id) {
+                state.marked_runs.remove(at);
+            } else {
+                state.marked_runs.push(id);
+            }
+            vec![]
+        }
+        UiAction::ClearRunMarks => {
+            state.marked_runs.clear();
+            vec![]
+        }
+        UiAction::MergeMarked => vec![Command::MergeRuns {
+            ids: state.marked_runs.clone(),
+        }],
+        UiAction::TogglePin(id) => vec![Command::TogglePin { id }],
+        UiAction::DeleteRun(id) => vec![Command::DeleteRuns { ids: vec![id] }],
+        UiAction::DeleteMarked => vec![Command::DeleteRuns {
+            ids: state.marked_runs.clone(),
+        }],
+        UiAction::ConfirmDelete => vec![Command::ConfirmDelete],
+        UiAction::DismissDelete => vec![Command::DismissDelete],
+        UiAction::ResetResults => vec![Command::ResetResults],
+        UiAction::RefreshHistory => vec![Command::RefreshHistory],
     }
 }
 
@@ -144,11 +212,21 @@ pub fn map_action(state: &mut GuiState, action: UiAction, session: &Session) -> 
 pub fn route_view(state: &mut GuiState, effect: &Effect) -> Option<String> {
     match effect {
         Effect::Notify(notice) => return Some(notice_text(notice)),
-        Effect::RunStarted | Effect::ShowOutput => state.tab = Tab::Output,
+        Effect::RunStarted => {
+            // A merge consumed the marks; a new run starts a clean slate.
+            state.marked_runs.clear();
+            state.tab = Tab::Output;
+        }
+        Effect::ShowOutput => state.tab = Tab::Output,
         Effect::RunEnded => state.tab = Tab::Results,
         Effect::Exit => state.close_requested = true,
-        // No environment picker in the GUI yet (ADR 0002 D10).
-        Effect::PromptEnvironment => {}
+        // No environment picker in the GUI yet (ADR 0002 D10): say how to choose.
+        Effect::PromptEnvironment => {
+            return Some(
+                "Several environments have Robot Framework; set [environments] default to choose one"
+                    .into(),
+            );
+        }
         Effect::StatusChanged { .. }
         | Effect::Start(_)
         | Effect::Cancel
@@ -184,7 +262,7 @@ pub fn phase_text(session: &Session) -> &'static str {
         RunPhase::Idle if session.refreshing() => "Refreshing",
         RunPhase::Launching => "Starting",
         RunPhase::Running => "Running",
-        RunPhase::Idle => match session.run().verdict() {
+        RunPhase::Idle => match session.viewed_verdict() {
             Verdict::Cancelled => "Cancelled",
             Verdict::ExecutionError => "Execution error",
             Verdict::Failed => "Failed",
@@ -224,6 +302,12 @@ pub fn node_role(session: &Session, node: &Node) -> Role {
         .iter()
         .map(|&test| status_role(session.status_of(test), running == Some(test)))
         .collect();
+    group_role(&roles)
+}
+
+/// The most important of several roles: running, then fail, then idle while
+/// any test lacks a status, then pass, else (all skipped) skip.
+pub fn group_role(roles: &[Role]) -> Role {
     if roles.contains(&Role::Running) {
         Role::Running
     } else if roles.contains(&Role::Fail) {
@@ -345,6 +429,8 @@ pub struct ReviewView {
     pub command: Option<String>,
     /// Why the run cannot start.
     pub blocked: Option<String>,
+    /// A merge's source runs, in the order rebot merges them.
+    pub sources: Vec<String>,
 }
 
 pub fn review_view(review: &Review) -> ReviewView {
@@ -353,6 +439,21 @@ pub fn review_view(review: &Review) -> ReviewView {
         None => "Run selection".into(),
     };
     match &review.plan {
+        Ok(plan) if matches!(plan.kind, PlanKind::Merge { .. }) => {
+            let PlanKind::Merge { sources } = &plan.kind else {
+                unreachable!()
+            };
+            ReviewView {
+                title: format!("Merge {} runs", sources.len()),
+                lines: vec![
+                    format!("{} runs, oldest first", sources.len()),
+                    "rebot --merge: later results replace earlier ones".into(),
+                ],
+                command: Some(plan.command_display()),
+                blocked: None,
+                sources: sources.clone(),
+            }
+        }
         Ok(plan) => {
             let tests = plan.test_ids.len();
             let scope = match &review.target {
@@ -367,6 +468,7 @@ pub fn review_view(review: &Review) -> ReviewView {
                 ],
                 command: Some(plan.command_display()),
                 blocked: None,
+                sources: vec![],
             }
         }
         Err(ReviewBlocked::InvalidFilter(error)) => ReviewView {
@@ -374,12 +476,14 @@ pub fn review_view(review: &Review) -> ReviewView {
             lines: vec![],
             command: None,
             blocked: Some(format!("Fix the tag expression first: {error}")),
+            sources: vec![],
         },
         Err(ReviewBlocked::Plan(error)) => ReviewView {
             title,
             lines: vec![],
             command: None,
             blocked: Some(error.clone()),
+            sources: vec![],
         },
     }
 }
@@ -393,14 +497,12 @@ pub struct ResultRow {
 }
 
 pub fn result_rows(session: &Session) -> Vec<ResultRow> {
-    session
-        .run()
-        .results
+    shown_results(session)
         .iter()
         .map(|result| ResultRow {
             name: result.long_name.clone(),
             role: status_role(Some(result.status), false),
-            message: result.message.clone(),
+            message: plain_message(&result.message),
         })
         .collect()
 }
@@ -420,6 +522,8 @@ pub fn notice_text(notice: &Notice) -> String {
         } => format!("Filters applied · {matching} matching · {selected_matching} selected"),
         Notice::FiltersCancelled => "Filter changes cancelled".into(),
         Notice::FilterInvalidForApply => "Fix the tag expression before applying".into(),
+        // A merge plans no tests of its own.
+        Notice::Review { tests: 0 } => "Review the merge before starting".into(),
         Notice::Review { tests } => {
             format!("Review {tests} test{} before starting", plural(*tests))
         }
@@ -492,7 +596,7 @@ pub fn phase_role(session: &Session) -> Role {
     match session.run().phase {
         RunPhase::Launching | RunPhase::Running => Role::Running,
         RunPhase::Idle if session.refreshing() => Role::Running,
-        RunPhase::Idle => match session.run().verdict() {
+        RunPhase::Idle => match session.viewed_verdict() {
             Verdict::Passed => Role::Pass,
             Verdict::Failed | Verdict::ExecutionError => Role::Fail,
             Verdict::Cancelled => Role::Skip,
@@ -534,7 +638,7 @@ pub fn run_stats(session: &Session, now: Instant) -> RunStats {
     let done = passed + failed + skipped;
     let total = planned.max(done);
     let remaining = total - done;
-    let elapsed = session.elapsed(now);
+    let elapsed = shown_elapsed(session, now);
     let eta = (session.run().active() && done > 0 && remaining > 0)
         .then(|| elapsed.mul_f64(remaining as f64 / done as f64));
     let pass_rate = (done > 0).then(|| passed as f32 / done as f32);
@@ -590,7 +694,7 @@ pub struct Tile {
 
 /// The active or last plan's tests in source (execution) order.
 pub fn test_tiles(session: &Session, keys: &HashMap<usize, String>) -> Vec<Tile> {
-    let planned = &session.run().planned;
+    let planned = shown_plan(session);
     if planned.is_empty() {
         return vec![];
     }
@@ -600,7 +704,7 @@ pub fn test_tiles(session: &Session, keys: &HashMap<usize, String>) -> Vec<Tile>
         .tests
         .iter()
         .enumerate()
-        .filter(|(_, test)| planned.contains(&test.id))
+        .filter(|(_, test)| planned.contains(test.id.as_str()))
         .map(|(index, test)| Tile {
             test: index,
             key: keys.get(&index).cloned(),
@@ -608,6 +712,72 @@ pub fn test_tiles(session: &Session, keys: &HashMap<usize, String>) -> Vec<Tile>
             role: status_role(session.status_of(index), running == Some(index)),
         })
         .collect()
+}
+
+/// A suite file's tests on the dashboard: one labelled row of the map.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TileGroup {
+    /// The file's suite name, without the root suite every group shares.
+    pub name: String,
+    pub path: PathBuf,
+    pub tiles: Vec<Tile>,
+    pub role: Role,
+    pub passed: usize,
+    pub failed: usize,
+    pub skipped: usize,
+}
+
+impl TileGroup {
+    pub fn done(&self) -> usize {
+        self.passed + self.failed + self.skipped
+    }
+}
+
+/// `tiles` grouped by suite file, files in order of their first test.
+pub fn tile_groups(session: &Session, tiles: Vec<Tile>) -> Vec<TileGroup> {
+    let tests = &session.project().tests;
+    let mut groups: Vec<TileGroup> = vec![];
+    let mut by_path: HashMap<&Path, usize> = HashMap::new();
+    for tile in tiles {
+        let test = &tests[tile.test];
+        let at = *by_path.entry(test.path.as_path()).or_insert_with(|| {
+            groups.push(TileGroup {
+                name: test.suite_name.clone(),
+                path: test.path.clone(),
+                tiles: vec![],
+                role: Role::Idle,
+                passed: 0,
+                failed: 0,
+                skipped: 0,
+            });
+            groups.len() - 1
+        });
+        let group = &mut groups[at];
+        match tile.role {
+            Role::Pass => group.passed += 1,
+            Role::Fail => group.failed += 1,
+            Role::Skip => group.skipped += 1,
+            Role::Running | Role::Idle => {}
+        }
+        group.tiles.push(tile);
+    }
+    for group in &mut groups {
+        let roles: Vec<Role> = group.tiles.iter().map(|tile| tile.role).collect();
+        group.role = group_role(&roles);
+    }
+    // `Root.Sub.File` → `Sub.File` when every file sits under one root suite.
+    let root = groups
+        .first()
+        .and_then(|group| group.name.split_once('.'))
+        .map(|(root, _)| format!("{root}."));
+    if let Some(root) = root
+        && groups.iter().all(|group| group.name.starts_with(&root))
+    {
+        for group in &mut groups {
+            group.name.drain(..root.len());
+        }
+    }
+    groups
 }
 
 /// The test Robot is executing now, as `(name, suite)`.
@@ -629,7 +799,6 @@ pub struct Failure {
 /// Failed tests of the active or last run: provisional while running, final
 /// after; failed results core could not associate with a source test last.
 pub fn failures(session: &Session, keys: &HashMap<usize, String>) -> Vec<Failure> {
-    let run = session.run();
     let mut list: Vec<Failure> = session
         .project()
         .tests
@@ -640,15 +809,14 @@ pub fn failures(session: &Session, keys: &HashMap<usize, String>) -> Vec<Failure
             key: keys.get(&index).cloned(),
             name: test.name.clone(),
             suite: test.suite_name.clone(),
-            message: run
-                .result_by_id
-                .get(&test.id)
-                .map(|&i| run.results[i].message.clone())
+            message: session
+                .test_result(index)
+                .map(|result| plain_message(&result.message))
                 .unwrap_or_default(),
         })
         .collect();
     list.extend(
-        run.results
+        shown_results(session)
             .iter()
             .enumerate()
             .filter(|(i, result)| {
@@ -663,7 +831,7 @@ pub fn failures(session: &Session, keys: &HashMap<usize, String>) -> Vec<Failure
                     .unwrap_or_default()
                     .trim_end_matches('.')
                     .to_string(),
-                message: result.message.clone(),
+                message: plain_message(&result.message),
             }),
     );
     list
@@ -683,7 +851,11 @@ pub fn artifacts(session: &Session) -> Option<Artifacts> {
     if run.active() {
         return None;
     }
-    let dir = run.last_plan.as_ref()?.output_dir.clone();
+    let dir = match session.viewed() {
+        Some(entry) => entry.dir.clone(),
+        None if session.results_reset() => return None,
+        None => run.last_plan.as_ref()?.output_dir.clone(),
+    };
     Some(Artifacts {
         log: dir.join("log.html"),
         report: dir.join("report.html"),
@@ -692,19 +864,442 @@ pub fn artifacts(session: &Session) -> Option<Artifacts> {
     })
 }
 
+/// A result message as plain text. Robot marks HTML messages with `*HTML*`
+/// (rebot writes its merge notes that way): tags go, `<hr>` and `<br>`
+/// become line breaks and entities are decoded. Other messages are unchanged.
+pub fn plain_message(message: &str) -> String {
+    let Some(html) = message.strip_prefix("*HTML*") else {
+        return message.to_owned();
+    };
+    let mut text = String::with_capacity(html.len());
+    let mut rest = html.trim_start();
+    while let Some(open) = rest.find('<') {
+        text.push_str(&rest[..open]);
+        let Some(close) = rest[open..].find('>') else {
+            rest = &rest[open..];
+            break;
+        };
+        let tag = rest[open + 1..open + close].trim().to_ascii_lowercase();
+        let name = tag
+            .trim_start_matches('/')
+            .split([' ', '/'])
+            .next()
+            .unwrap_or("");
+        if matches!(name, "hr" | "br" | "p" | "div" | "li")
+            && !text.ends_with('\n')
+            && !text.is_empty()
+        {
+            text.push('\n');
+        }
+        rest = &rest[open + close + 1..];
+    }
+    text.push_str(rest);
+    let text = text
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&");
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The results the window shows: the viewed history run's once loaded,
+/// nothing after a reset, else the session's own run.
+pub fn shown_results(session: &Session) -> &[TestResult] {
+    match session.viewed() {
+        Some(entry) => match &entry.results {
+            Loaded::Ready(results) => &results.tests,
+            _ => &[],
+        },
+        None if session.results_reset() => &[],
+        None => &session.run().results,
+    }
+}
+
+/// Test ids of the shown run's plan.
+fn shown_plan(session: &Session) -> HashSet<&str> {
+    match session.viewed() {
+        Some(entry) => {
+            let planned = entry.meta.as_ref().map(|meta| &meta.planned);
+            match planned {
+                Some(planned) if !planned.is_empty() => {
+                    planned.iter().map(String::as_str).collect()
+                }
+                // A merged or external run: the tests its results name.
+                _ => (0..shown_results(session).len())
+                    .filter_map(|index| session.result_test_id(index))
+                    .collect(),
+            }
+        }
+        None if session.results_reset() => HashSet::new(),
+        None => session.run().planned.iter().map(String::as_str).collect(),
+    }
+}
+
+/// How long the shown run took (so far, while active).
+pub fn shown_elapsed(session: &Session, now: Instant) -> Duration {
+    match session.viewed() {
+        Some(entry) => entry_elapsed(entry).unwrap_or_default(),
+        None if session.results_reset() => Duration::ZERO,
+        None => session.elapsed(now),
+    }
+}
+
+/// When the window shows an older run than the newest one: that run.
+pub fn viewing_older(session: &Session) -> Option<&HistoryEntry> {
+    let viewed = session.viewed()?;
+    let newest = session.history().iter().find(|e| e.broken.is_none())?;
+    (newest.id != viewed.id).then_some(viewed)
+}
+
+/// An entry's verdict: its sidecar's, else what its loaded results show.
+pub fn entry_verdict(entry: &HistoryEntry) -> Verdict {
+    match entry.meta.as_ref().map(|meta| meta.verdict.as_str()) {
+        Some("passed") => return Verdict::Passed,
+        Some("failed") => return Verdict::Failed,
+        Some("cancelled") => return Verdict::Cancelled,
+        Some("error") => return Verdict::ExecutionError,
+        _ => {}
+    }
+    match &entry.results {
+        _ if entry.broken.is_some() => Verdict::ExecutionError,
+        Loaded::Ready(results) if results.failed() > 0 => Verdict::Failed,
+        Loaded::Ready(_) => Verdict::Passed,
+        Loaded::Failed(_) => Verdict::ExecutionError,
+        Loaded::NotLoaded | Loaded::Loading => Verdict::Idle,
+    }
+}
+
+/// An entry's counts: the sidecar's or the scan's, else its loaded results.
+pub fn entry_counts(entry: &HistoryEntry) -> Option<Counts> {
+    if let Some(counts) = entry.counts.or_else(|| entry.meta.as_ref()?.counts) {
+        return Some(counts);
+    }
+    match &entry.results {
+        Loaded::Ready(results) => Some(Counts {
+            passed: results.passed(),
+            failed: results.failed(),
+            skipped: results.skipped(),
+        }),
+        _ => None,
+    }
+}
+
+/// How long a run took: the sidecar's, else its results' top suite.
+pub fn entry_elapsed(entry: &HistoryEntry) -> Option<Duration> {
+    let recorded = (entry.meta.as_ref())
+        .and_then(|meta| meta.elapsed_ms)
+        .map(Duration::from_millis);
+    recorded.or(match &entry.results {
+        Loaded::Ready(results) => results.elapsed,
+        _ => None,
+    })
+}
+
+/// When a run started: the scan's time, else the sidecar's.
+pub fn entry_started(entry: &HistoryEntry) -> Option<SystemTime> {
+    entry.started.or_else(|| {
+        let ms = entry.meta.as_ref()?.start_unix_ms;
+        (ms > 0).then(|| UNIX_EPOCH + Duration::from_millis(ms))
+    })
+}
+
+/// `just now`, `5 min ago`, `2 h ago`, `3 d ago`.
+pub fn ago(then: SystemTime, now: SystemTime) -> String {
+    let seconds = now.duration_since(then).unwrap_or_default().as_secs();
+    match seconds {
+        0..45 => "just now".into(),
+        45..3600 => format!("{} min ago", (seconds / 60).max(1)),
+        3600..86400 => format!("{} h ago", seconds / 3600),
+        _ => format!("{} d ago", seconds / 86400),
+    }
+}
+
+/// `run-20261207-140212-0001` → `2026-12-07 14:02:12` (the id is the run's
+/// local start time); other ids as they are.
+pub fn run_time_label(id: &str) -> String {
+    let parse = || {
+        let rest = id.strip_prefix("run-")?;
+        let (date, rest) = rest.split_once('-')?;
+        let (time, _) = rest.split_once('-')?;
+        let digits = |s: &str, n| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
+        (digits(date, 8) && digits(time, 6)).then(|| {
+            format!(
+                "{}-{}-{} {}:{}:{}",
+                &date[..4],
+                &date[4..6],
+                &date[6..],
+                &time[..2],
+                &time[2..4],
+                &time[4..]
+            )
+        })
+    };
+    parse().unwrap_or_else(|| id.to_owned())
+}
+
+/// A verdict's pill word and role; `None` while unknown.
+pub fn verdict_badge(verdict: Verdict) -> Option<(&'static str, Role)> {
+    Some(match verdict {
+        Verdict::Passed => ("PASSED", Role::Pass),
+        Verdict::Failed => ("FAILED", Role::Fail),
+        Verdict::Cancelled => ("CANCELLED", Role::Skip),
+        Verdict::ExecutionError => ("ERROR", Role::Fail),
+        Verdict::Running | Verdict::Idle => return None,
+    })
+}
+
+/// One run of the History tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryRow {
+    pub id: String,
+    /// `2026-12-07 14:02:12`.
+    pub when: String,
+    /// `5 min ago`.
+    pub ago: String,
+    pub verdict: Verdict,
+    pub counts: Option<Counts>,
+    pub elapsed: Option<String>,
+    /// The run's scope, or `merge of N runs`.
+    pub about: String,
+    pub environment: Option<String>,
+    pub merged: usize,
+    pub pinned: bool,
+    pub broken: Option<String>,
+    pub viewed: bool,
+    pub marked: bool,
+    pub log: Option<PathBuf>,
+}
+
+/// Every history run, newest first.
+pub fn history_rows(session: &Session, state: &GuiState, now: SystemTime) -> Vec<HistoryRow> {
+    let viewed = session.viewed().map(|entry| entry.id.as_str());
+    session
+        .history()
+        .iter()
+        .map(|entry| {
+            let merged = entry.merged_from().len();
+            let meta = entry.meta.as_ref();
+            let about = if merged > 0 {
+                format!("merge of {merged} runs")
+            } else {
+                meta.map(|meta| meta.scope.clone()).unwrap_or_default()
+            };
+            let log = entry.log();
+            HistoryRow {
+                id: entry.id.clone(),
+                when: run_time_label(&entry.id),
+                ago: entry_started(entry).map_or_else(String::new, |at| ago(at, now)),
+                verdict: entry_verdict(entry),
+                counts: entry_counts(entry),
+                elapsed: entry_elapsed(entry).map(duration_text),
+                about,
+                environment: meta.map(|meta| {
+                    meta.environment
+                        .as_ref()
+                        .map_or_else(|| "PATH".to_owned(), |e| e.name.clone())
+                }),
+                merged,
+                pinned: entry.pinned(),
+                broken: entry.broken.clone(),
+                viewed: viewed == Some(entry.id.as_str()),
+                marked: state.marked_runs.contains(&entry.id),
+                log: log.exists().then_some(log),
+            }
+        })
+        .collect()
+}
+
+/// The delete confirmation: run ids and the merged runs that lose a source.
+pub fn delete_prompt(session: &Session) -> Option<(Vec<String>, Vec<String>)> {
+    let ids = session.pending_delete()?.to_vec();
+    let losing = session
+        .history()
+        .iter()
+        .filter(|entry| {
+            entry
+                .merged_from()
+                .iter()
+                .any(|source| ids.contains(source))
+        })
+        .filter(|entry| !ids.contains(&entry.id))
+        .map(|entry| entry.id.clone())
+        .collect();
+    Some((ids, losing))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use robotrun_core::{
         config::Config,
         discovery,
-        execution::results::{RunResults, TestResult},
+        execution::results::RunResults,
+        history::RunMeta,
         protocol::{CoreEvent, Operator},
     };
     use std::{
         path::{Path, PathBuf},
+        sync::Arc,
         time::Duration,
     };
+
+    /// A recorded run of the demo project's first test, `ago` seconds old.
+    fn entry(session: &Session, id: &str, ago: u64, status: Status) -> HistoryEntry {
+        let test = &session.project().tests[0];
+        let results = RunResults {
+            tests: vec![TestResult {
+                name: test.name.clone(),
+                long_name: format!("{}.{}", test.suite_name, test.name),
+                source: Some(test.path.clone()),
+                line: Some(test.start_line),
+                status,
+                message: String::new(),
+                start: None,
+                elapsed: None,
+            }],
+            ..Default::default()
+        };
+        let counts = Counts {
+            passed: results.passed(),
+            failed: results.failed(),
+            skipped: results.skipped(),
+        };
+        let started = SystemTime::now() - Duration::from_secs(ago);
+        HistoryEntry {
+            id: id.into(),
+            dir: std::env::temp_dir().join("robotrun-gui-tests").join(id),
+            meta: Some(RunMeta {
+                format: 1,
+                elapsed_ms: Some(2100),
+                verdict: if status == Status::Fail {
+                    "failed"
+                } else {
+                    "passed"
+                }
+                .into(),
+                scope: "Demo run".into(),
+                planned: vec![test.id.clone()],
+                counts: Some(counts),
+                ..RunMeta::default()
+            }),
+            started: Some(started),
+            counts: Some(counts),
+            results: Loaded::Ready(Arc::new(results)),
+            broken: None,
+            missing_sources: vec![],
+        }
+    }
+
+    #[test]
+    fn history_lists_runs_views_older_ones_and_maps_merge_and_delete() {
+        let mut session = self::session();
+        let newest = "run-20261207-140212-0002";
+        let older = "run-20261207-120000-0001";
+        let scanned = vec![
+            entry(&session, newest, 60, Status::Pass),
+            entry(&session, older, 7200, Status::Fail),
+        ];
+        let now = Instant::now();
+        session.handle(CoreEvent::HistoryScanned(Ok(scanned)), now);
+        let mut state = GuiState::new(&session);
+        let rows = history_rows(&session, &state, SystemTime::now());
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, newest, "newest first");
+        assert!(rows[0].viewed, "the newest run is shown at startup");
+        assert_eq!(rows[0].when, "2026-12-07 14:02:12");
+        assert_eq!(rows[0].ago, "1 min ago");
+        assert_eq!(rows[1].verdict, Verdict::Failed);
+        assert_eq!(rows[1].counts.map(|c| c.failed), Some(1));
+        assert_eq!(rows[1].elapsed.as_deref(), Some("2.1 s"));
+        assert!(viewing_older(&session).is_none());
+        assert_eq!(test_tiles(&session, &test_keys(&session)).len(), 1);
+        assert_eq!(shown_results(&session).len(), 1);
+
+        // Viewing the older run repaints the window from it.
+        for command in map_action(&mut state, UiAction::ViewRun(older.into()), &session) {
+            session.apply(command, now);
+        }
+        assert_eq!(viewing_older(&session).map(|e| e.id.as_str()), Some(older));
+        assert_eq!(phase_role(&session), Role::Fail);
+        assert_eq!(failures(&session, &test_keys(&session)).len(), 1);
+        assert_eq!(
+            map_action(&mut state, UiAction::ShowLatest, &session),
+            [Command::ViewRun { id: newest.into() }]
+        );
+
+        // Checked runs feed the merge and the delete, in the order checked.
+        map_action(&mut state, UiAction::ToggleRunMark(older.into()), &session);
+        map_action(&mut state, UiAction::ToggleRunMark(newest.into()), &session);
+        assert_eq!(
+            map_action(&mut state, UiAction::MergeMarked, &session),
+            [Command::MergeRuns {
+                ids: vec![older.into(), newest.into()]
+            }]
+        );
+        map_action(&mut state, UiAction::ToggleRunMark(newest.into()), &session);
+        assert_eq!(state.marked_runs, [older.to_string()]);
+        for command in map_action(&mut state, UiAction::DeleteMarked, &session) {
+            session.apply(command, now);
+        }
+        assert_eq!(
+            delete_prompt(&session),
+            Some((vec![older.to_string()], vec![]))
+        );
+        session.handle(
+            CoreEvent::RunsDeleted {
+                ids: vec![older.into()],
+                errors: vec![],
+                prune: false,
+            },
+            now,
+        );
+        state.prune_marks(&session);
+        assert!(state.marked_runs.is_empty(), "deleted runs lose their mark");
+        assert!(route_view(&mut state, &Effect::RunStarted).is_none());
+        assert_eq!(state.tab, Tab::Output);
+    }
+
+    #[test]
+    fn html_messages_read_as_plain_text() {
+        let merged = "*HTML* <span class=\"merge\">Test has been re-executed and results merged.</span><hr>\
+            <span class=\"new-status\">New status:</span> <span class=\"fail\">FAIL</span><br>\
+            <span class=\"new-message\">New message:</span> denied != accepted &amp; more<hr>";
+        assert_eq!(
+            plain_message(merged),
+            "Test has been re-executed and results merged.\nNew status: FAIL\nNew message: denied != accepted & more"
+        );
+        assert_eq!(
+            plain_message("a <b> c"),
+            "a <b> c",
+            "only *HTML* messages are markup"
+        );
+        assert_eq!(plain_message("*HTML* x < y"), "x < y");
+    }
+
+    #[test]
+    fn run_ids_read_as_times_and_ages_round_down() {
+        assert_eq!(
+            run_time_label("run-20260102-030405-0007"),
+            "2026-01-02 03:04:05"
+        );
+        assert_eq!(run_time_label("custom"), "custom");
+        assert_eq!(run_time_label("run-2026-x"), "run-2026-x");
+        let now = SystemTime::now();
+        assert_eq!(ago(now, now), "just now");
+        assert_eq!(ago(now - Duration::from_secs(3 * 3600 + 5), now), "3 h ago");
+        assert_eq!(ago(now - Duration::from_secs(2 * 86400), now), "2 d ago");
+        assert_eq!(
+            verdict_badge(Verdict::Cancelled),
+            Some(("CANCELLED", Role::Skip))
+        );
+        assert_eq!(verdict_badge(Verdict::Idle), None);
+    }
 
     fn demo() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo")
@@ -1127,6 +1722,8 @@ mod tests {
                     } else {
                         String::new()
                     },
+                    start: None,
+                    elapsed: None,
                 }
             })
             .collect();
@@ -1135,7 +1732,10 @@ mod tests {
                 code: Some(1),
                 cancelled: false,
                 elapsed: Duration::from_secs(8),
-                results: Ok(RunResults { tests: results }),
+                results: Ok(RunResults {
+                    tests: results,
+                    ..Default::default()
+                }),
             },
             start,
         );
@@ -1229,6 +1829,26 @@ mod tests {
             [Role::Pass, Role::Fail, Role::Skip]
         );
         assert!(tiles.iter().all(|t| t.key.is_some()));
+        let groups = tile_groups(&session, tiles.clone());
+        assert_eq!(
+            groups.iter().map(|g| g.tiles.len()).sum::<usize>(),
+            tiles.len(),
+            "every tile is in exactly one group"
+        );
+        for group in &groups {
+            assert!(
+                group
+                    .tiles
+                    .iter()
+                    .all(|t| session.project().tests[t.test].path == group.path)
+            );
+            assert_eq!(
+                group.done(),
+                group.tiles.len(),
+                "a finished run settles every tile"
+            );
+            assert!(!group.name.is_empty());
+        }
         let failures = failures(&session, &keys);
         let failed = tiles.iter().filter(|t| t.role == Role::Fail).count();
         assert_eq!(failures.len(), failed);

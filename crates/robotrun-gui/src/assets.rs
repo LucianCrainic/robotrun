@@ -23,10 +23,13 @@ pub enum Glyph {
     Terminal,
     ListResult,
     Folder,
+    Merge,
+    Pin,
+    History,
 }
 
 impl Glyph {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 19] = [
         Self::Play,
         Self::PlayCircle,
         Self::Stop,
@@ -43,6 +46,9 @@ impl Glyph {
         Self::Terminal,
         Self::ListResult,
         Self::Folder,
+        Self::Merge,
+        Self::Pin,
+        Self::History,
     ];
 
     pub fn path(self) -> &'static str {
@@ -63,6 +69,9 @@ impl Glyph {
             Self::Terminal => "robotrun/terminal.svg",
             Self::ListResult => "robotrun/list-result.svg",
             Self::Folder => "robotrun/folder.svg",
+            Self::Merge => "robotrun/merge.svg",
+            Self::Pin => "robotrun/pin.svg",
+            Self::History => "robotrun/history.svg",
         }
     }
 
@@ -105,6 +114,13 @@ impl Glyph {
             }
             Self::Folder => {
                 r#"<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"#
+            }
+            Self::Merge => {
+                r#"<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="12" r="2"/><path d="M6 7v10"/><path d="M6 7c0 4 4 5 10 5"/>"#
+            }
+            Self::Pin => r#"<path d="M9 3h6l-1 6 3 3v2H7v-2l3-3z"/><path d="M12 14v7"/>"#,
+            Self::History => {
+                r#"<path d="M3 12a9 9 0 1 0 2.64-6.36L3 8"/><path d="M3 3v5h5"/><path d="M12 8v4l3 2"/>"#
             }
         }
     }

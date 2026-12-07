@@ -7,7 +7,8 @@ use gpui_component::{Theme, ThemeMode};
 use robotrun_core::config::Accent;
 
 /// What the user chose; `System` follows the OS appearance live.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ThemePreference {
     #[default]
     System,
@@ -104,6 +105,9 @@ fn accent_hex(accent: Accent, dark: bool) -> u32 {
         (Accent::Magenta, false) => 0x8250df,
         (Accent::Cyan, true) => 0x56d4dd,
         (Accent::Cyan, false) => 0x1b7c83,
+        // Mono follows the text colour, like the TUI's terminal foreground.
+        (Accent::Mono, true) => 0xd0d7e2,
+        (Accent::Mono, false) => 0x2b313a,
     }
 }
 

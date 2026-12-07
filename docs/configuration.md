@@ -178,7 +178,15 @@ Settings of the terminal interface. They are read only by `robotrun`.
 
 ## `[gui]`
 
-Reserved for the experimental desktop GUI. Its contents are not read or checked yet.
+Read by the experimental desktop GUI (`robotrun-gui`) only; the TUI ignores it.
+
+```toml
+[gui]
+theme = "system"   # system (follow the OS appearance) | light | dark; --theme overrides it
+accent = "default" # default | red | green | yellow | blue | magenta | cyan | mono
+```
+
+Unknown keys are errors when the GUI starts, reported with the file and line like the other sections.
 
 ## Command-line flags
 
@@ -202,7 +210,7 @@ environment in the picker replaces `--python`/`--robot` for the rest of the sess
 
 The configuration is read and checked before the terminal is touched, so a bad file never
 leaves the terminal in a broken state. RobotRun prints the error and exits with status 1.
-Unknown sections and unknown keys are errors (except inside `[gui]`). Each error names the
+Unknown sections and unknown keys are errors (the TUI does not check `[gui]`). Each error names the
 file, the line and the key:
 
 ```text

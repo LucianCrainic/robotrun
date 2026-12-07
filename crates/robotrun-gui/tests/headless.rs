@@ -419,6 +419,8 @@ fn a_failure_card_reveals_its_test(cx: &mut TestAppContext) {
                     line: Some(test.start_line),
                     status: if i == 1 { Status::Fail } else { Status::Pass },
                     message: if i == 1 { "boom".into() } else { String::new() },
+                    start: None,
+                    elapsed: None,
                 }
             })
             .collect()
@@ -427,7 +429,10 @@ fn a_failure_card_reveals_its_test(cx: &mut TestAppContext) {
         code: Some(1),
         cancelled: false,
         elapsed: Duration::from_millis(900),
-        results: Ok(RunResults { tests: results }),
+        results: Ok(RunResults {
+            tests: results,
+            ..Default::default()
+        }),
     });
     assert!(h.rendered("dashboard") && h.rendered("progress-bar"));
     assert!(h.rendered("tile 0"), "the test map shows the plan");

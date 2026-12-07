@@ -10,15 +10,18 @@
 use crate::{
     assets::Glyph,
     bridge::EngineLink,
+    config::GuiConfig,
+    console::{Console, Row as ConsoleRow},
     input::{InputEvent, TextInput},
+    log_view::{self, LogView, Page},
     theme::{self, Palette, ThemePreference},
     view_model::{self as vm, Check, GuiState, Role, Tab, TreeRow, UiAction},
 };
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle,
-    Focusable, FontWeight, Hsla, KeyBinding, PromptLevel, ScrollStrategy, SharedString, Stateful,
-    Subscription, Task, UniformListScrollHandle, Window, actions, div, prelude::*,
-    pulsating_between, px, relative, uniform_list,
+    Animation, AnimationExt, AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity,
+    FocusHandle, Focusable, FontWeight, Hsla, KeyBinding, PromptLevel, ScrollStrategy,
+    SharedString, Stateful, Subscription, Task, UniformListScrollHandle, Window, actions, div,
+    prelude::*, pulsating_between, px, relative, uniform_list,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Sizable, TitleBar,
@@ -32,7 +35,7 @@ use gpui_component::{
 use robotrun_core::{
     config::Accent,
     protocol::{Command, CoreEvent, Effect},
-    session::{RunPhase, Session, Verdict},
+    session::{Restore, RunPhase, Session, Verdict},
     tree::{Node, NodeKind},
 };
 use std::{
@@ -89,6 +92,9 @@ pub struct RobotRunApp {
     tree_scroll: UniformListScrollHandle,
     log_scroll: UniformListScrollHandle,
     theme: ThemePreference,
+    accent: Accent,
+    log_view: LogView,
+    log_page: Page,
     shut_down: bool,
     asking_to_close: bool,
     ticking: bool,
@@ -145,8 +151,7 @@ impl RobotRunApp {
             // Follow the OS appearance live while the preference is System.
             cx.observe_window_appearance(window, |this, window, cx| {
                 if this.theme == ThemePreference::System {
-                    let accent = this.session.config().accent;
-                    theme::apply(this.theme, accent, Some(window), cx);
+                    theme::apply(this.theme, this.accent, Some(window), cx);
                     cx.notify();
                 }
             }),
@@ -167,8 +172,10 @@ impl RobotRunApp {
                 }
             })
         });
-        let theme_preference = ThemePreference::System;
-        theme::apply(theme_preference, session.config().accent, Some(window), cx);
+        // `main` reports a bad [gui] table before the window opens; here the
+        // defaults stand in for it (tests build sessions without a file).
+        let gui = GuiConfig::from_config(session.config()).unwrap_or_default();
+        theme::apply(gui.theme, gui.accent, Some(window), cx);
         let focus = cx.focus_handle();
         window.focus(&focus);
         Self {
@@ -182,7 +189,10 @@ impl RobotRunApp {
             focus,
             tree_scroll: UniformListScrollHandle::new(),
             log_scroll: UniformListScrollHandle::new(),
-            theme: theme_preference,
+            theme: gui.theme,
+            accent: gui.accent,
+            log_view: LogView::default(),
+            log_page: Page::default(),
             shut_down: false,
             asking_to_close: false,
             ticking: false,
@@ -222,7 +232,20 @@ impl RobotRunApp {
         cx: &mut Context<Self>,
     ) {
         self.theme = preference;
-        theme::apply(preference, self.session.config().accent, Some(window), cx);
+        theme::apply(preference, self.accent, Some(window), cx);
+        cx.notify();
+    }
+
+    /// `Session::restore` once at startup (project state, environments, run
+    /// history), its effects routed like any other.
+    pub fn restore(&mut self, restore: Restore, cx: &mut Context<Self>) {
+        let effects = self.session.restore(restore, Instant::now());
+        self.route(effects, cx);
+        self.state.sync_filter(&self.session);
+        let (search, tags) = (self.state.search.clone(), self.state.tags.clone());
+        self.search
+            .update(cx, |input, cx| input.set_text(&search, cx));
+        self.tags.update(cx, |input, cx| input.set_text(&tags, cx));
         cx.notify();
     }
 
@@ -234,11 +257,17 @@ impl RobotRunApp {
 
     /// Feed one engine event to the session and route its effects.
     pub fn handle_event(&mut self, event: CoreEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let output = matches!(event, CoreEvent::Output { .. });
+        let output = matches!(
+            event,
+            CoreEvent::Output { .. } | CoreEvent::OutputPartial { .. }
+        );
+        // Decided before the new line lands: at the bottom, stay there.
+        let follow = output && console_at_bottom(&self.log_scroll);
         let effects = self.session.handle(event, Instant::now());
         self.route(effects, cx);
-        let lines = self.session.run().logs.len();
-        if output && lines > 0 {
+        self.state.prune_marks(&self.session);
+        let lines = Console::new(self.session.run()).len();
+        if follow && lines > 0 {
             self.log_scroll
                 .scroll_to_item(lines - 1, ScrollStrategy::Bottom);
         }
@@ -951,7 +980,8 @@ impl RobotRunApp {
         let stats = vm::run_stats(&self.session, now);
         let run = self.session.run();
         let active = run.active();
-        let verdict = run.verdict();
+        let verdict = self.session.viewed_verdict();
+        let viewed = self.session.viewed();
         let keys = vm::test_keys(&self.session);
         let tiles = vm::test_tiles(&self.session, &keys);
         let role = vm::phase_role(&self.session);
@@ -1001,8 +1031,11 @@ impl RobotRunApp {
                 .child("Select tests in the explorer, then press Run selected.")
                 .into_any_element()
         } else {
-            let exit = run
-                .exit_code
+            let exit_code = match viewed {
+                Some(entry) => entry.meta.as_ref().and_then(|meta| meta.exit_code),
+                None => run.exit_code,
+            };
+            let exit = exit_code
                 .map(|code| format!(" · exit {code}"))
                 .unwrap_or_default();
             div()
@@ -1048,6 +1081,19 @@ impl RobotRunApp {
                 h_flex()
                     .gap_1()
                     .flex_none()
+                    .when(self.log_view_available(), |row| {
+                        row.child(
+                            self.button(
+                                "view-log",
+                                "View log",
+                                true,
+                                UiAction::SelectTab(Tab::Log),
+                                cx,
+                            )
+                            .primary()
+                            .icon(IconName::Eye),
+                        )
+                    })
                     .child(open_button("open-log", "Log", &artifacts.log, cx))
                     .child(open_button("open-report", "Report", &artifacts.report, cx))
                     .child({
@@ -1142,6 +1188,37 @@ impl RobotRunApp {
                     .child(div().flex_1())
                     .child(format!("{:.0}%", stats.fraction() * 100.)),
             );
+        let older = vm::viewing_older(&self.session).map(|entry| {
+            let merged = entry.merged_from().len();
+            let ago = vm::entry_started(entry)
+                .map(|at| format!(" · {}", vm::ago(at, std::time::SystemTime::now())))
+                .unwrap_or_default();
+            h_flex()
+                .debug_selector(|| "viewing-older".into())
+                .gap_2()
+                .px_3()
+                .py_2()
+                .rounded(px(8.))
+                .bg(p.accent_soft)
+                .text_sm()
+                .text_color(p.text)
+                .child(Glyph::History.icon().size_4().text_color(p.accent))
+                .child(div().flex_1().min_w_0().truncate().child(if merged > 0 {
+                    format!(
+                        "Viewing a merge of {merged} runs from {}{ago}",
+                        vm::run_time_label(&entry.id)
+                    )
+                } else {
+                    format!(
+                        "Viewing the run from {}{ago}",
+                        vm::run_time_label(&entry.id)
+                    )
+                }))
+                .child(
+                    self.button("show-latest", "Show latest", true, UiAction::ShowLatest, cx)
+                        .outline(),
+                )
+        });
         let body = v_flex()
             .id("dashboard")
             .debug_selector(|| "dashboard".into())
@@ -1149,17 +1226,18 @@ impl RobotRunApp {
             .overflow_y_scroll()
             .p_4()
             .gap_4()
+            .children(older)
             .child(header)
             .child(kpis)
             .child(progress)
-            .child(self.render_test_map(p, tiles, cx));
+            .child(self.render_test_map(p, vm::tile_groups(&self.session, tiles), cx));
         panel(p).child(body)
     }
 
     fn render_test_map(
         &self,
         p: &Palette,
-        tiles: Vec<vm::Tile>,
+        groups: Vec<vm::TileGroup>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let legend = |label: &'static str, color: Hsla| {
@@ -1189,66 +1267,111 @@ impl RobotRunApp {
             .child(legend("skipped", p.skip))
             .child(legend("running", p.accent))
             .child(legend("pending", p.role_soft(Role::Idle)));
-        let total = tiles.len();
+        let total: usize = groups.iter().map(|group| group.tiles.len()).sum();
         // Small plans get big, glanceable tiles; large ones stay compact.
         let (tile_size, tile_gap) = match total {
             0..=60 => (22., 5.),
             61..=300 => (16., 4.),
             _ => (12., 3.),
         };
-        let grid: AnyElement = if tiles.is_empty() {
+        let grid: AnyElement = if groups.is_empty() {
             div()
                 .py_6()
                 .flex()
                 .justify_center()
                 .text_sm()
                 .text_color(p.subtle)
-                .child("Each test of the run appears here and lights up as it finishes.")
+                .child("Each test of the run appears here, grouped by suite file, and lights up as it finishes.")
                 .into_any_element()
         } else {
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(tile_gap))
-                .children(
-                    tiles
-                        .into_iter()
-                        .take(MAX_TILES)
-                        .enumerate()
-                        .map(|(ix, tile)| {
-                            let color = match tile.role {
-                                Role::Idle => p.role_soft(Role::Idle),
-                                role => p.role(role),
-                            };
-                            let name = tile.name.clone();
-                            let base = div()
-                                .id(("tile", ix))
-                                .debug_selector(move || format!("tile {ix}"))
-                                .size(px(tile_size))
-                                .rounded(px(tile_size / 4.))
-                                .bg(color)
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(name.clone()).build(window, cx)
-                                })
-                                .when_some(tile.key, |t, key| {
-                                    t.cursor_pointer()
-                                        .hover(|s| s.border_1().border_color(p.text))
-                                        .on_click(self.reveal(key, cx))
-                                });
-                            if tile.role == Role::Running {
-                                base.with_animation(
-                                    ("tile-pulse", ix),
-                                    Animation::new(Duration::from_millis(1100))
-                                        .repeat()
-                                        .with_easing(pulsating_between(0.35, 1.)),
-                                    |tile, delta| tile.opacity(delta),
-                                )
-                                .into_any_element()
-                            } else {
-                                base.into_any_element()
-                            }
-                        }),
-                )
+            // One row per suite file: its name, progress and verdict on the
+            // left, its tests as tiles on the right. `ix` stays global so
+            // every tile keeps a stable id across groups.
+            let mut ix = 0;
+            let mut rows = Vec::with_capacity(groups.len());
+            for (group_ix, group) in groups.into_iter().enumerate() {
+                if ix >= MAX_TILES {
+                    break;
+                }
+                let size = group.tiles.len();
+                let counts = {
+                    let mut parts = vec![format!("{}/{}", group.done(), size)];
+                    if group.failed > 0 {
+                        parts.push(format!("{} failed", group.failed));
+                    }
+                    if group.skipped > 0 {
+                        parts.push(format!("{} skipped", group.skipped));
+                    }
+                    parts.join(" · ")
+                };
+                let root = &self.session.project().root;
+                let path = SharedString::from(
+                    group
+                        .path
+                        .strip_prefix(root)
+                        .unwrap_or(&group.path)
+                        .display()
+                        .to_string(),
+                );
+                let label = v_flex()
+                    .id(("suite-group", group_ix))
+                    .debug_selector(move || format!("suite group {group_ix}"))
+                    .flex_none()
+                    .w(px(220.))
+                    .gap_1()
+                    .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .min_w_0()
+                            .child(status_dot(
+                                p.role(group.role),
+                                7.,
+                                group.role == Role::Running,
+                                ("group-dot", group_ix),
+                            ))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .child(group.name.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pl(px(13.))
+                            .text_xs()
+                            .text_color(if group.failed > 0 { p.fail } else { p.muted })
+                            .child(counts),
+                    )
+                    .child(div().ml(px(13.)).child(group_bar(p, &group)));
+                let tiles = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(tile_gap))
+                    .children(group.tiles.into_iter().filter_map(|tile| {
+                        let tile_ix = ix;
+                        ix += 1;
+                        (tile_ix < MAX_TILES)
+                            .then(|| self.render_tile(p, tile_ix, tile, tile_size, cx))
+                    }));
+                rows.push(
+                    h_flex()
+                        .items_start()
+                        .gap_3()
+                        .py_1p5()
+                        .when(group_ix > 0, |row| row.border_t_1().border_color(p.border))
+                        .child(label)
+                        .child(tiles),
+                );
+            }
+            v_flex()
+                .children(rows)
                 .when(total > MAX_TILES, |grid| {
                     grid.child(
                         div()
@@ -1270,12 +1393,53 @@ impl RobotRunApp {
             .child(grid)
     }
 
+    fn render_tile(
+        &self,
+        p: &Palette,
+        ix: usize,
+        tile: vm::Tile,
+        tile_size: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let color = match tile.role {
+            Role::Idle => p.role_soft(Role::Idle),
+            role => p.role(role),
+        };
+        let name = tile.name.clone();
+        let base = div()
+            .id(("tile", ix))
+            .debug_selector(move || format!("tile {ix}"))
+            .size(px(tile_size))
+            .rounded(px(tile_size / 4.))
+            .bg(color)
+            .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+            .when_some(tile.key, |t, key| {
+                t.cursor_pointer()
+                    .hover(|s| s.border_1().border_color(p.text))
+                    .on_click(self.reveal(key, cx))
+            });
+        if tile.role == Role::Running {
+            base.with_animation(
+                ("tile-pulse", ix),
+                Animation::new(Duration::from_millis(1100))
+                    .repeat()
+                    .with_easing(pulsating_between(0.35, 1.)),
+                |tile, delta| tile.opacity(delta),
+            )
+            .into_any_element()
+        } else {
+            base.into_any_element()
+        }
+    }
+
     // ── Details / Console / Results ──────────────────────────────────────────
 
     fn render_tabs(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = self.state.tab;
         let lines = self.session.run().logs.len();
-        let results = self.session.run().results.len();
+        let results = vm::shown_results(&self.session).len();
+        let runs = self.session.history().len();
+        let log_tab = self.log_view_available();
         let weak = cx.entity().downgrade();
         let tabs = TabBar::new("pane-tabs")
             .underline()
@@ -1285,12 +1449,16 @@ impl RobotRunApp {
                 Tab::Source => 0,
                 Tab::Output => 1,
                 Tab::Results => 2,
+                Tab::History => 3,
+                Tab::Log => 4,
             })
             .on_click(move |index, window, cx| {
                 let tab = match index {
                     0 => Tab::Source,
                     1 => Tab::Output,
-                    _ => Tab::Results,
+                    2 => Tab::Results,
+                    3 => Tab::History,
+                    _ => Tab::Log,
                 };
                 weak.update(cx, |this, cx| {
                     this.act(UiAction::SelectTab(tab), window, cx)
@@ -1317,15 +1485,478 @@ impl RobotRunApp {
                     .when(results > 0, |t| {
                         t.suffix(count_badge(p, results.to_string(), None).mr_2())
                     }),
-            );
+            )
+            .child(
+                TabItem::new()
+                    .label("History")
+                    .prefix(Glyph::History.icon().size_3p5().ml_2())
+                    .when(runs > 0, |t| {
+                        t.suffix(count_badge(p, runs.to_string(), None).mr_2())
+                    }),
+            )
+            .when(log_tab, |bar| {
+                bar.child(
+                    TabItem::new()
+                        .label("Log")
+                        .prefix(Icon::new(IconName::Globe).size_3p5().ml_2()),
+                )
+            });
         let body = match tab {
             Tab::Source => self.render_details(p, cx).into_any_element(),
             Tab::Output => self.render_console(p, cx).into_any_element(),
             Tab::Results => self.render_results(p, cx).into_any_element(),
+            Tab::History => self.render_history(p, cx).into_any_element(),
+            Tab::Log => self.render_log(p, cx).into_any_element(),
         };
         panel(p)
             .child(tabs)
             .child(div().flex_1().min_h_0().child(body))
+    }
+
+    fn render_history(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows = vm::history_rows(&self.session, &self.state, std::time::SystemTime::now());
+        let marked = self.state.marked_runs.len();
+        let active = self.session.run().active();
+        let toolbar = h_flex()
+            .flex_none()
+            .gap_1p5()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(p.border)
+            .text_xs()
+            .child(
+                div()
+                    .text_color(if marked > 0 { p.text } else { p.subtle })
+                    .child(if marked > 0 {
+                        format!("{marked} run{} checked", vm::plural(marked))
+                    } else {
+                        "Check runs to merge or delete them".into()
+                    }),
+            )
+            .child(div().flex_1())
+            .child(
+                self.button(
+                    "merge-runs",
+                    "Merge",
+                    marked >= 2 && !active,
+                    UiAction::MergeMarked,
+                    cx,
+                )
+                .primary()
+                .icon(Glyph::Merge)
+                .tooltip("Combine the checked runs with rebot --merge; later runs replace earlier results"),
+            )
+            .child(
+                self.button(
+                    "delete-runs",
+                    "Delete",
+                    marked > 0,
+                    UiAction::DeleteMarked,
+                    cx,
+                )
+                .outline()
+                .icon(IconName::Delete),
+            )
+            .when(marked > 0, |bar| {
+                bar.child(self.icon_button(
+                    "clear-run-marks",
+                    IconName::Close,
+                    "Uncheck every run",
+                    true,
+                    UiAction::ClearRunMarks,
+                    cx,
+                ))
+            })
+            .child(div().w(px(1.)).h(px(16.)).bg(p.border))
+            .child(self.icon_button(
+                "reset-results",
+                IconName::Undo2,
+                "Clear the shown results",
+                !active && !self.session.results_reset(),
+                UiAction::ResetResults,
+                cx,
+            ))
+            .child(self.icon_button(
+                "refresh-history",
+                Glyph::Refresh,
+                "Read the history directory again",
+                true,
+                UiAction::RefreshHistory,
+                cx,
+            ));
+        let list: AnyElement = if rows.is_empty() {
+            empty_state(
+                p,
+                Glyph::History,
+                "No runs yet",
+                "Every run is kept here with its log and report, ready to view again or merge.",
+            )
+            .into_any_element()
+        } else {
+            v_flex()
+                .id("history")
+                .debug_selector(|| "history".into())
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p_2()
+                .gap_1()
+                .children({
+                    let mut items = Vec::with_capacity(rows.len());
+                    for (ix, row) in rows.into_iter().enumerate() {
+                        items.push(
+                            self.render_history_row(p, ix, row, active, cx)
+                                .into_any_element(),
+                        );
+                    }
+                    items
+                })
+                .into_any_element()
+        };
+        v_flex().size_full().child(toolbar).child(list)
+    }
+
+    fn render_history_row(
+        &self,
+        p: &Palette,
+        ix: usize,
+        row: vm::HistoryRow,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let badge = vm::verdict_badge(row.verdict);
+        let role = badge.map_or(Role::Idle, |(_, role)| role);
+        let id = row.id.clone();
+        let checkbox = {
+            let id = row.id.clone();
+            div()
+                .id(("run-mark", ix))
+                .debug_selector(move || format!("run mark {ix}"))
+                .size(px(16.))
+                .flex_none()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(if row.marked {
+                    p.accent
+                } else {
+                    p.border_strong
+                })
+                .when(row.marked, |c| c.bg(p.accent))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(p.on_accent)
+                .cursor_pointer()
+                .when(row.marked, |c| c.child(Icon::new(IconName::Check).size_3()))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.act(UiAction::ToggleRunMark(id.clone()), window, cx);
+                }))
+        };
+        let pin = {
+            let id = row.id.clone();
+            Button::new(("run-pin", ix))
+                .icon(Glyph::Pin)
+                .ghost()
+                .xsmall()
+                .when(row.pinned, |b| b.text_color(p.accent))
+                .when(!row.pinned, |b| b.text_color(p.subtle))
+                .tooltip(if row.pinned {
+                    "Pinned: kept however many runs follow"
+                } else {
+                    "Pin: keep this run when older runs are pruned"
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.act(UiAction::TogglePin(id.clone()), window, cx);
+                }))
+        };
+        let open_log = row.log.clone().map(|log| {
+            let url = format!("file://{}", log.display());
+            Button::new(("run-log", ix))
+                .icon(IconName::ExternalLink)
+                .ghost()
+                .xsmall()
+                .text_color(p.subtle)
+                .tooltip("Open log.html in the browser")
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    cx.open_url(&url);
+                })
+        });
+        let counts = row.counts.map(|c| counts_chips(p, c));
+        let title = if row.about.is_empty() {
+            "Run".to_string()
+        } else {
+            row.about.clone()
+        };
+        h_flex()
+            .id(("run", ix))
+            .debug_selector(move || format!("run {ix}"))
+            .gap_2p5()
+            .px_2p5()
+            .py_2()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(if row.viewed {
+                p.accent
+            } else {
+                gpui::transparent_black()
+            })
+            .when(row.viewed, |r| r.bg(p.accent_soft))
+            .when(!row.viewed, |r| r.hover(|s| s.bg(p.hover)))
+            .when(row.broken.is_none() && !active, |r| {
+                r.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.act(UiAction::ViewRun(id.clone()), window, cx);
+                    }))
+            })
+            .child(checkbox)
+            .child(
+                div()
+                    .size(px(28.))
+                    .flex_none()
+                    .rounded(px(7.))
+                    .bg(p.role_soft(role))
+                    .text_color(if role == Role::Idle {
+                        p.muted
+                    } else {
+                        p.role(role)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(if row.merged > 0 {
+                        Glyph::Merge.icon().size_3p5()
+                    } else {
+                        match role {
+                            Role::Pass => Icon::new(IconName::CircleCheck).size_3p5(),
+                            Role::Fail => Icon::new(IconName::CircleX).size_3p5(),
+                            Role::Skip => Glyph::Stop.icon().size_3p5(),
+                            _ => Glyph::Clock.icon().size_3p5(),
+                        }
+                    }),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text)
+                                    .child(title),
+                            )
+                            .children(badge.map(|(word, role)| {
+                                count_badge(p, word, Some(role)).font_weight(FontWeight::BOLD)
+                            }))
+                            .when(row.viewed, |r| r.child(count_badge(p, "SHOWN", None))),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .text_xs()
+                            .text_color(p.subtle)
+                            .child(row.when.clone())
+                            .when(!row.ago.is_empty(), |r| r.child(format!("· {}", row.ago)))
+                            .children(row.elapsed.clone().map(|e| format!("· {e}")))
+                            .children(row.environment.clone().map(|e| format!("· {e}"))),
+                    )
+                    .children(
+                        row.broken
+                            .clone()
+                            .map(|why| div().text_xs().text_color(p.fail).truncate().child(why)),
+                    ),
+            )
+            .children(counts)
+            .child(pin)
+            .children(open_log)
+    }
+
+    fn render_delete(&self, p: &Palette, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let (ids, losing) = vm::delete_prompt(&self.session)?;
+        let count = ids.len();
+        let sheet = sheet(p, "delete-sheet")
+            .w(px(500.))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .size(px(28.))
+                            .rounded(px(8.))
+                            .bg(p.role_soft(Role::Fail))
+                            .text_color(p.fail)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Icon::new(IconName::Delete).size_4()),
+                    )
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("Delete {count} run{}?", vm::plural(count))),
+                    ),
+            )
+            .child(div().text_color(p.muted).child(
+                "Their directories, with output.xml, log and report, are removed from disk.",
+            ))
+            .child(
+                v_flex().gap_0p5().text_sm().children(
+                    ids.iter()
+                        .take(8)
+                        .map(|id| div().text_color(p.text).child(vm::run_time_label(id))),
+                ),
+            )
+            .when(count > 8, |s| {
+                s.child(
+                    div()
+                        .text_xs()
+                        .text_color(p.subtle)
+                        .child(format!("and {} more", count - 8)),
+                )
+            })
+            .when(!losing.is_empty(), |s| {
+                s.child(
+                    h_flex()
+                        .gap_2()
+                        .p_3()
+                        .rounded(px(8.))
+                        .bg(p.role_soft(Role::Skip))
+                        .text_color(p.skip)
+                        .text_sm()
+                        .child(Icon::new(IconName::TriangleAlert).size_4())
+                        .child(format!(
+                            "{} merged run{} lose{} a source",
+                            losing.len(),
+                            vm::plural(losing.len()),
+                            if losing.len() == 1 { "s" } else { "" }
+                        )),
+                )
+            })
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .pt_1()
+                    .child(
+                        self.button("delete-keep", "Keep", true, UiAction::DismissDelete, cx)
+                            .ghost(),
+                    )
+                    .child(
+                        self.button(
+                            "delete-confirm",
+                            "Delete",
+                            true,
+                            UiAction::ConfirmDelete,
+                            cx,
+                        )
+                        .danger()
+                        .icon(IconName::Delete),
+                    ),
+            );
+        Some(overlay(cx.theme().overlay, sheet))
+    }
+
+    /// Whether the Log tab can show log.html inside the window.
+    fn log_view_available(&self) -> bool {
+        log_view::SUPPORTED && vm::artifacts(&self.session).is_some_and(|a| a.log.exists())
+    }
+
+    /// The page the Log tab should show, when there is one.
+    fn log_target(&self) -> Option<std::path::PathBuf> {
+        let artifacts = vm::artifacts(&self.session)?;
+        let path = match self.log_page {
+            Page::Log => artifacts.log,
+            Page::Report => artifacts.report,
+        };
+        path.exists().then_some(path)
+    }
+
+    fn render_log(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let target = self.log_target();
+        let page_button =
+            |id: &'static str, label: &'static str, page: Page, cx: &mut Context<Self>| {
+                Button::new(id)
+                    .debug_selector(move || id.to_string())
+                    .label(label)
+                    .xsmall()
+                    .when(self.log_page == page, |b| b.primary())
+                    .when(self.log_page != page, |b| b.ghost())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.log_page = page;
+                        cx.notify();
+                    }))
+            };
+        let toolbar = h_flex()
+            .flex_none()
+            .gap_1()
+            .px_3()
+            .py_1p5()
+            .border_b_1()
+            .border_color(p.border)
+            .child(page_button("log-page-log", "Log", Page::Log, cx))
+            .child(page_button("log-page-report", "Report", Page::Report, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px_2()
+                    .truncate()
+                    .text_xs()
+                    .text_color(p.subtle)
+                    .children(target.as_ref().map(|path| path.display().to_string())),
+            )
+            .child(
+                Button::new("log-reload")
+                    .icon(Glyph::Refresh)
+                    .ghost()
+                    .xsmall()
+                    .tooltip("Reload the page")
+                    .on_click(cx.listener(|this, _, _, cx| this.log_view.reload(cx))),
+            )
+            .children(target.as_ref().map(|path| {
+                let url = log_view::file_url(path);
+                Button::new("log-browser")
+                    .icon(IconName::ExternalLink)
+                    .ghost()
+                    .xsmall()
+                    .tooltip("Open in the browser")
+                    .on_click(move |_, _, cx| cx.open_url(&url))
+            }));
+        let body: AnyElement = match (self.log_view.error(), self.log_view.element()) {
+            (Some(error), _) => empty_state(
+                p,
+                IconName::TriangleAlert,
+                "Cannot show the page here",
+                "The system webview is not available; use Open in the browser.",
+            )
+            .child(div().text_xs().text_color(p.subtle).child(error.to_owned()))
+            .into_any_element(),
+            (None, Some(element)) if target.is_some() => element,
+            _ => empty_state(
+                p,
+                Glyph::FileCode,
+                "No log yet",
+                "Robot writes log.html when a run finishes; it opens here.",
+            )
+            .into_any_element(),
+        };
+        v_flex()
+            .debug_selector(|| "log-view".into())
+            .size_full()
+            .child(toolbar)
+            .child(div().flex_1().min_h_0().px_1().pb_2().child(body))
     }
 
     fn render_details(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1573,43 +2204,98 @@ impl RobotRunApp {
     }
 
     fn render_console(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let lines = self.session.run().logs.len();
+        let run = self.session.run();
+        let lines = Console::new(run).len();
         let mono = cx.theme().mono_font_family.clone();
-        let inner = if lines == 0 {
-            empty_state(
-                p,
-                Glyph::Terminal,
-                "No output yet",
-                "Robot Framework's console streams here while a run is active.",
-            )
-            .into_any_element()
-        } else {
-            uniform_list(
-                "output",
-                lines,
-                cx.processor(|this, range: Range<usize>, _window, cx| {
-                    let p = Palette::get(cx);
-                    let logs = &this.session.run().logs;
-                    range
-                        .filter_map(|ix| logs.get(ix))
-                        .map(|(stderr, line)| {
-                            div()
-                                .px_3()
-                                .whitespace_nowrap()
-                                .text_color(console_colour(&p, *stderr, line))
-                                .child(SharedString::from(line.clone()))
-                        })
-                        .collect::<Vec<_>>()
-                }),
-            )
-            .track_scroll(self.log_scroll.clone())
-            .py_2()
-            .font_family(mono)
-            .text_xs()
+        if lines == 0 {
+            let (title, hint) = if run.active() {
+                (
+                    "Waiting for Robot Framework…",
+                    "Output streams here as soon as Robot prints its first line.",
+                )
+            } else {
+                (
+                    "No output yet",
+                    "Robot Framework's console streams here while a run is active.",
+                )
+            };
+            return div()
+                .size_full()
+                .bg(p.sunken)
+                .child(empty_state(p, Glyph::Terminal, title, hint))
+                .into_any_element();
+        }
+        let following = console_at_bottom(&self.log_scroll);
+        let list = uniform_list(
+            "output",
+            lines,
+            cx.processor(|this, range: Range<usize>, _window, cx| {
+                let p = Palette::get(cx);
+                let run = this.session.run();
+                let active = run.active();
+                let console = Console::new(run);
+                range
+                    .filter_map(|ix| Some((ix, console.row(ix)?)))
+                    .map(|(ix, row)| console_row(&p, ix, row, active))
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(self.log_scroll.clone())
+        .pt_2()
+        // Room under the last line for the floating buttons.
+        .pb(px(44.))
+        .font_family(mono)
+        .text_xs()
+        .size_full();
+        let copy = Button::new("copy-console")
+            .icon(IconName::Copy)
+            .ghost()
+            .small()
+            .tooltip("Copy the console")
+            .on_click(cx.listener(|this, _, _, cx| {
+                let text = Console::new(this.session.run()).text();
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                this.notice = "Console copied to the clipboard".into();
+                cx.notify();
+            }));
+        let latest = (!following).then(|| {
+            Button::new("console-latest")
+                .label("Latest")
+                .icon(IconName::ArrowDown)
+                .primary()
+                .small()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.log_scroll
+                        .scroll_to_item(lines.saturating_sub(1), ScrollStrategy::Bottom);
+                    cx.notify();
+                }))
+        });
+        div()
+            .id("console")
+            .debug_selector(|| "console".into())
+            .relative()
             .size_full()
+            .bg(p.sunken)
+            // Scrolling decides whether the tail is followed; redraw for the button.
+            .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+            .child(list)
+            .child(
+                h_flex()
+                    .absolute()
+                    .bottom_3()
+                    .right_4()
+                    .gap_1p5()
+                    .children(latest.map(|button| div().shadow_md().rounded(px(7.)).child(button)))
+                    .child(
+                        div()
+                            .rounded(px(7.))
+                            .bg(p.raised)
+                            .border_1()
+                            .border_color(p.border)
+                            .child(copy),
+                    ),
+            )
             .into_any_element()
-        };
-        div().size_full().bg(p.sunken).child(inner)
     }
 
     fn render_results(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1906,6 +2592,33 @@ impl RobotRunApp {
                         .map(|line| count_badge(p, line, None)),
                 ),
             )
+            .when(!view.sources.is_empty(), |sheet| {
+                sheet.child(
+                    v_flex()
+                        .debug_selector(|| "merge-sources".into())
+                        .gap_1()
+                        .children(view.sources.iter().enumerate().map(|(at, id)| {
+                            let entry = self.session.history_entry(id);
+                            let counts = entry.and_then(vm::entry_counts);
+                            h_flex()
+                                .gap_2()
+                                .text_sm()
+                                .child(
+                                    div()
+                                        .w(px(18.))
+                                        .text_color(p.subtle)
+                                        .child(format!("{}", at + 1)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_color(p.text)
+                                        .child(vm::run_time_label(id)),
+                                )
+                                .children(counts.map(|c| counts_chips(p, c)))
+                        })),
+                )
+            })
             .children(view.command.map(|command| {
                 div()
                     .debug_selector(|| "review-command".into())
@@ -2006,8 +2719,26 @@ impl RobotRunApp {
 }
 
 impl Render for RobotRunApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::get(cx);
+        // The webview floats above gpui's drawing: only with its tab in front
+        // and no sheet over the window.
+        let sheet_open = self.session.review().is_some()
+            || GuiState::cancel_visible(&self.session)
+            || self.session.pending_delete().is_some();
+        if self.state.tab == Tab::Log && !self.log_view_available() {
+            self.state.tab = Tab::Results;
+        }
+        match self.log_target() {
+            Some(path) if self.state.tab == Tab::Log && !sheet_open => {
+                // Every run directory sits in the history directory: serve
+                // from there, so log.html links to report.html (and back).
+                let run_dir = path.parent().unwrap_or(&path);
+                let root = run_dir.parent().unwrap_or(run_dir).to_path_buf();
+                self.log_view.show(&path, &root, window, cx);
+            }
+            _ => self.log_view.hide(cx),
+        }
         let gutter = |child: AnyElement| div().size_full().p(px(3.)).child(child);
         let columns = h_resizable("columns")
             .child(
@@ -2082,6 +2813,7 @@ impl Render for RobotRunApp {
             .child(self.render_status(&p, cx))
             .children(self.render_review(&p, cx))
             .children(self.render_cancel(&p, cx))
+            .children(self.render_delete(&p, cx))
     }
 }
 
@@ -2143,13 +2875,7 @@ fn count_badge(p: &Palette, text: impl Into<SharedString>, role: Option<Role>) -
 
 /// "PASS" / "FAIL" / … as a coloured pill.
 fn role_badge(p: &Palette, role: Role) -> impl IntoElement {
-    let word = match role {
-        Role::Pass => "PASS",
-        Role::Fail => "FAIL",
-        Role::Skip => "SKIP",
-        Role::Running => "RUN",
-        Role::Idle => "NOT RUN",
-    };
+    let word = role_word(role);
     div()
         .flex_none()
         .min_w(px(46.))
@@ -2313,18 +3039,207 @@ fn open_button(
         .on_click(move |_, _, cx| cx.open_url(&url))
 }
 
-/// Colour Robot's console by what each line reports.
-fn console_colour(p: &Palette, stderr: bool, line: &str) -> Hsla {
-    if stderr || line.contains("| FAIL |") {
-        p.fail
-    } else if line.contains("| PASS |") {
-        p.pass
-    } else if line.contains("| SKIP |") {
-        p.skip
-    } else if line.starts_with("===") || line.starts_with("---") {
-        p.subtle
-    } else {
-        p.text
+/// Whether the console shows its last line (or has nothing to scroll):
+/// new output then keeps the tail in view, like a terminal.
+fn console_at_bottom(handle: &UniformListScrollHandle) -> bool {
+    let state = handle.0.borrow();
+    let max = state.base_handle.max_offset().height;
+    max <= px(1.) || -state.base_handle.offset().y >= max - px(24.)
+}
+
+const CONSOLE_ROW: f32 = 22.;
+
+/// One console line, drawn by what it reports.
+fn console_row(p: &Palette, ix: usize, row: ConsoleRow<'_>, active: bool) -> AnyElement {
+    let line = h_flex()
+        .id(ix)
+        .w_full()
+        .h(px(CONSOLE_ROW))
+        .px_3()
+        .gap_2()
+        .whitespace_nowrap()
+        .overflow_hidden();
+    let text = |s: &str| {
+        div()
+            .flex_shrink()
+            .min_w_0()
+            .truncate()
+            .child(SharedString::from(s.to_owned()))
+    };
+    match row {
+        ConsoleRow::Rule { heavy } => line
+            .child(
+                div()
+                    .flex_1()
+                    .h(px(1.))
+                    .bg(if heavy { p.border_strong } else { p.border }),
+            )
+            .into_any_element(),
+        ConsoleRow::Suite { name, doc } => line
+            .text_color(p.text)
+            .child(Glyph::Folder.icon().size_3p5().text_color(p.accent))
+            .child(text(name).font_weight(FontWeight::SEMIBOLD))
+            .when(!doc.is_empty(), |l| l.child(text(doc).text_color(p.subtle)))
+            .into_any_element(),
+        ConsoleRow::Status {
+            name,
+            doc,
+            role,
+            suite,
+        } => line
+            .pl_6()
+            .text_color(if suite { p.muted } else { p.text })
+            .when(suite, |l| {
+                l.child(div().flex_none().text_color(p.subtle).child("Suite"))
+            })
+            .when(!suite, |l| l.child(status_dot(p.role(role), 6., false, ix)))
+            .child(text(name))
+            .when(!doc.is_empty(), |l| l.child(text(doc).text_color(p.subtle)))
+            .child(div().flex_1())
+            .child(if suite {
+                count_badge(p, role_word(role), None)
+                    .text_color(p.role(role))
+                    .into_any_element()
+            } else {
+                role_badge(p, role).into_any_element()
+            })
+            .into_any_element(),
+        ConsoleRow::Statistics(stats) => {
+            let chip = |count: usize, word: &'static str, role: Role| {
+                count_badge(p, format!("{count} {word}"), (count > 0).then_some(role))
+            };
+            line.pl_6()
+                .text_color(p.muted)
+                .child(format!("{} test{}", stats.tests, vm::plural(stats.tests)))
+                .child(chip(stats.passed, "passed", Role::Pass))
+                .child(chip(stats.failed, "failed", Role::Fail))
+                .when(stats.skipped > 0, |l| {
+                    l.child(chip(stats.skipped, "skipped", Role::Skip))
+                })
+                .into_any_element()
+        }
+        ConsoleRow::Artifact { label, path } => {
+            let url = format!("file://{path}");
+            line.child(
+                div()
+                    .flex_none()
+                    .w(px(56.))
+                    .text_color(p.subtle)
+                    .child(label.to_owned()),
+            )
+            .child(
+                div()
+                    .id(("artifact", ix))
+                    .flex_shrink()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(p.accent)
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .tooltip({
+                        let path = SharedString::from(format!("Open {path}"));
+                        move |window, cx| Tooltip::new(path.clone()).build(window, cx)
+                    })
+                    .on_click(move |_, _, cx| cx.open_url(&url))
+                    .child(path.to_owned()),
+            )
+            .into_any_element()
+        }
+        ConsoleRow::Running { name, markers } => line
+            .pl_6()
+            .bg(p.accent_soft)
+            .child(status_dot(p.accent, 7., active, ("running-line", ix)))
+            .child(
+                text(name)
+                    .text_color(p.accent)
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap(px(3.))
+                    .children(markers.bytes().map(|b| {
+                        div().size(px(6.)).rounded_full().bg(if b == b'F' {
+                            p.fail
+                        } else {
+                            p.pass
+                        })
+                    })),
+            )
+            .child(div().flex_1())
+            .when(active, |l| l.child(role_badge(p, Role::Running)))
+            .into_any_element(),
+        ConsoleRow::Message {
+            text: message,
+            role,
+        } => line
+            .pl(px(38.))
+            .text_color(p.role(role))
+            .child(text(message))
+            .into_any_element(),
+        ConsoleRow::Stderr(message) => line
+            .text_color(p.fail)
+            .bg(p.role_soft(Role::Fail))
+            .child(Icon::new(IconName::TriangleAlert).size_3().flex_none())
+            .child(text(message))
+            .into_any_element(),
+        ConsoleRow::Text(message) => line
+            .text_color(p.text)
+            .child(text(message))
+            .into_any_element(),
+    }
+}
+
+/// A suite file's share of passed, failed and skipped tests as one thin bar.
+fn group_bar(p: &Palette, group: &vm::TileGroup) -> impl IntoElement {
+    let total = group.tiles.len().max(1) as f32;
+    let segment = |count: usize, color: Hsla| {
+        (count > 0).then(|| div().h_full().w(relative(count as f32 / total)).bg(color))
+    };
+    h_flex()
+        .w(px(160.))
+        .h(px(3.))
+        .rounded_full()
+        .overflow_hidden()
+        .bg(p.role_soft(Role::Idle))
+        .children(segment(group.passed, p.pass))
+        .children(segment(group.failed, p.fail))
+        .children(segment(group.skipped, p.skip))
+}
+
+/// A run's passed / failed / skipped counts as chips; zeros stay quiet.
+fn counts_chips(p: &Palette, counts: robotrun_core::history::Counts) -> impl IntoElement {
+    h_flex()
+        .flex_none()
+        .gap_1()
+        .child(count_badge(
+            p,
+            format!("{} passed", counts.passed),
+            (counts.passed > 0).then_some(Role::Pass),
+        ))
+        .when(counts.failed > 0, |r| {
+            r.child(count_badge(
+                p,
+                format!("{} failed", counts.failed),
+                Some(Role::Fail),
+            ))
+        })
+        .when(counts.skipped > 0, |r| {
+            r.child(count_badge(
+                p,
+                format!("{} skipped", counts.skipped),
+                Some(Role::Skip),
+            ))
+        })
+}
+
+fn role_word(role: Role) -> &'static str {
+    match role {
+        Role::Pass => "PASS",
+        Role::Fail => "FAIL",
+        Role::Skip => "SKIP",
+        Role::Running => "RUN",
+        Role::Idle => "NOT RUN",
     }
 }
 

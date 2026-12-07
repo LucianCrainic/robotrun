@@ -5,11 +5,13 @@ use gpui::{App, Application, Bounds, WindowBounds, WindowOptions, prelude::*, px
 use gpui_component::{Root, TitleBar};
 use robotrun_core::{
     config::{Config, ConfigOverrides},
+    dirs::Dirs,
     session::Session,
     startup,
 };
 use robotrun_gui::{
-    app::RobotRunApp, assets::Assets, bridge::Bridge, input, theme::ThemePreference,
+    app::RobotRunApp, assets::Assets, bridge::Bridge, config::GuiConfig, input,
+    theme::ThemePreference,
 };
 use std::path::PathBuf;
 
@@ -35,9 +37,9 @@ struct Args {
     /// Where Robot writes its artifacts.
     #[arg(long)]
     output_dir: Option<PathBuf>,
-    /// Appearance: system (follow the OS), light or dark.
-    #[arg(long, default_value = "system", value_parser = parse_theme)]
-    theme: ThemePreference,
+    /// Appearance: system (follow the OS), light or dark; overrides [gui] theme.
+    #[arg(long, value_parser = parse_theme)]
+    theme: Option<ThemePreference>,
 }
 
 fn parse_theme(value: &str) -> Result<ThemePreference, String> {
@@ -62,17 +64,27 @@ impl Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    let config = Config::load(&args.path, args.config.as_deref(), &args.overrides())?;
+    let dirs = Dirs::from_env();
+    let config = Config::load_with(&args.path, args.config.as_deref(), &dirs, &args.overrides())?;
+    let gui = GuiConfig::from_config(&config)?;
     let respect_gitignore = !args.no_gitignore;
     let mut bridge = Bridge::start()?;
     let project = bridge.block_on(async {
         let mut project = startup::discover(&args.path, respect_gitignore).await?;
-        startup::check_environment(&config, &mut project).await;
+        // With discovery, `robot.command` is a fallback checked by the session.
+        if !startup::discovery_picks_environment(&config) {
+            startup::check_environment(&config, &mut project).await;
+        }
         anyhow::Ok(project)
     })?;
+    // Project state and the run history (ADR 0002): read before the window opens.
+    let mut restore = startup::restore(&project, &config, &dirs);
+    if startup::discovery_picks_environment(&config) {
+        restore.command_warning = bridge.block_on(startup::command_warning(&config));
+    }
     let session = Session::new(project, config, respect_gitignore);
     let events = bridge.take_events();
-    let theme = args.theme;
+    let theme = args.theme.unwrap_or(gui.theme);
     Application::new()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
@@ -97,7 +109,10 @@ fn main() -> Result<()> {
                 |window, cx| {
                     let view = cx
                         .new(|cx| RobotRunApp::new(session, Box::new(bridge), events, window, cx));
-                    view.update(cx, |view, cx| view.set_theme(theme, window, cx));
+                    view.update(cx, |view, cx| {
+                        view.set_theme(theme, window, cx);
+                        view.restore(restore, cx);
+                    });
                     cx.new(|cx| Root::new(view, window, cx))
                 },
             );
@@ -131,7 +146,7 @@ mod tests {
             "--theme",
             "dark",
         ]);
-        assert_eq!(args.theme, ThemePreference::Dark);
+        assert_eq!(args.theme, Some(ThemePreference::Dark));
         assert_eq!(args.path, PathBuf::from("suite"));
         assert_eq!(args.config, Some(PathBuf::from("rr.toml")));
         assert!(args.no_gitignore);
@@ -143,7 +158,7 @@ mod tests {
         let defaults = Args::parse_from(["robotrun-gui"]);
         assert_eq!(defaults.path, PathBuf::from("."));
         assert!(!defaults.no_gitignore);
-        assert_eq!(defaults.theme, ThemePreference::System);
+        assert_eq!(defaults.theme, None);
         assert!(Args::try_parse_from(["robotrun-gui", "--theme", "sepia"]).is_err());
     }
 }

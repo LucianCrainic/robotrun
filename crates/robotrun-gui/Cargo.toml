@@ -20,7 +20,15 @@ gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
 gpui-component = "=0.5.1"
 gpui-component-assets = "=0.5.1"
 robotrun-core = { path = "../robotrun-core" }
+serde.workspace = true
+toml.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }
+
+# log.html inside the window: the kit's webview (WKWebView / WebView2). Linux
+# keeps opening the files in the browser (no WebKitGTK dependency).
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+gpui-component = { version = "=0.5.1", features = ["webview"] }
+wry = { package = "lb-wry", version = "0.53.3" }
 
 [dev-dependencies]
 crossterm.workspace = true
