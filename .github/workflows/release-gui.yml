@@ -1,0 +1,186 @@
+# Releases the desktop app (crate `robotrun-gui`, with robotrun-core linked in).
+#
+#   Tag gui-vX.Y.Z  -> run CI, build macOS and Linux, publish a GitHub release.
+#   Push release/** -> dry run: build and keep the packages as workflow artifacts.
+#
+# macOS: a universal RobotRun.app, shipped as a .dmg and as a .tar.gz for
+# install.sh. It is ad-hoc signed unless these secrets are set:
+#   MACOS_CERTIFICATE_P12 (base64 Developer ID Application .p12),
+#   MACOS_CERTIFICATE_PASSWORD, MACOS_SIGNING_IDENTITY,
+#   and for notarization APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD.
+# Linux: a .tar.gz with the binary, a .desktop entry and the icon, built on
+# Ubuntu 22.04 so it runs on glibc 2.35 and newer.
+name: Release GUI
+
+on:
+  push:
+    tags: ['gui-v*']
+    branches: ['release/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-gui-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    if: startsWith(github.ref, 'refs/tags/')
+    uses: ./.github/workflows/ci.yml
+
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        name: Read the version and check it against the tag
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          [ -n "$version" ] || { echo "::error::no workspace version in Cargo.toml"; exit 1; }
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "gui-v$version" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  macos:
+    needs: [ci, version]
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+      MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - name: Build both architectures
+        run: |
+          cargo build --release --locked -p robotrun-gui --target aarch64-apple-darwin
+          cargo build --release --locked -p robotrun-gui --target x86_64-apple-darwin
+      - name: Make a universal binary
+        run: |
+          mkdir -p build
+          lipo -create -output build/robotrun-gui \
+            target/aarch64-apple-darwin/release/robotrun-gui \
+            target/x86_64-apple-darwin/release/robotrun-gui
+          lipo -info build/robotrun-gui
+          build/robotrun-gui --version
+      - name: Import the signing certificate
+        if: env.MACOS_CERTIFICATE_P12 != ''
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(uuidgen)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          echo "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+      - name: Bundle, sign and package
+        run: packaging/macos/package.sh build/robotrun-gui "${{ needs.version.outputs.version }}" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gui-macos
+          path: dist/*
+          if-no-files-found: error
+
+  linux:
+    needs: [ci, version]
+    if: ${{ !failure() && !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install GPUI system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+            libxcb1-dev libfontconfig-dev libvulkan1 libvulkan-dev clang cmake
+      - run: cargo build --release --locked -p robotrun-gui
+      - run: target/release/robotrun-gui --version
+      - name: Package
+        run: |
+          name=robotrun-gui-${{ matrix.target }}
+          mkdir -p "dist/$name"
+          cp target/release/robotrun-gui README.md LICENSE \
+            packaging/linux/robotrun-gui.desktop packaging/icons/robotrun.png "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gui-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [version, macos, linux]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gui-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cp install.sh dist/
+          cd dist && sha256sum *.tar.gz *.dmg install.sh > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          SIGNED: ${{ secrets.MACOS_SIGNING_IDENTITY != '' }}
+        run: |
+          flags=()
+          [[ "$VERSION" == *-* ]] && flags+=(--prerelease)
+          # Changelog since the previous GUI tag, not the previous TUI one.
+          previous=$(git tag --list 'gui-v*' --sort=-v:refname | grep -vx "$GITHUB_REF_NAME" | head -n 1 || true)
+          [ -n "$previous" ] && flags+=(--notes-start-tag "$previous")
+          cat > notes.md <<EOF
+          ## Install
+
+          macOS (installs RobotRun.app) and Linux (adds RobotRun to your applications menu):
+
+          \`\`\`sh
+          curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/develop/install.sh | sh -s -- --gui --version ${VERSION}
+          \`\`\`
+
+          Or download \`RobotRun-${VERSION}-macos-universal.dmg\` and drag RobotRun to Applications.
+          RobotRun needs Robot Framework 7.
+          EOF
+          if [ "$SIGNED" != true ]; then
+            cat >> notes.md <<EOF
+
+          This build is not notarized by Apple. If macOS says the app "cannot be opened" after
+          installing from the .dmg, run \`xattr -dr com.apple.quarantine /Applications/RobotRun.app\`
+          once, or use the install script above, which avoids the prompt.
+          EOF
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+            --title "RobotRun GUI $VERSION" --notes-file notes.md --generate-notes "${flags[@]}"

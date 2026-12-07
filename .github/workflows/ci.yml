@@ -1,10 +1,15 @@
 name: CI
-on: [push, pull_request]
+on:
+  push:
+    branches: ['**']  # Release tags run CI through the release workflows instead.
+  pull_request:
+  workflow_call:  # Gate for release-tui.yml and release-gui.yml.
 jobs:
   check:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Windows is paused for now; add windows-latest back to re-enable it.
+        os: [ubuntu-latest, macos-latest]
         robot: ['7.0.1', '7.5.1']
     runs-on: ${{ matrix.os }}
     steps:
@@ -28,9 +33,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: robotrun-${{ matrix.os }}-rf-${{ matrix.robot }}
-          path: |
-            target/release/robotrun
-            target/release/robotrun.exe
+          path: target/release/robotrun
           if-no-files-found: error
 
   # Core stays UI-agnostic and the front-ends stay thin (ADR 0001 §4).

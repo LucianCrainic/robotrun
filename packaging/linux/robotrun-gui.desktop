@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=RobotRun
+GenericName=Robot Framework Test Runner
+Comment=Explore, filter and run Robot Framework tests
+Exec=robotrun-gui
+Icon=robotrun
+Terminal=false
+Categories=Development;
+Keywords=robot;robotframework;test;

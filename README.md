@@ -16,10 +16,31 @@ RobotRun is a terminal test explorer for Robot Framework projects. It reads your
 
 ## Install
 
-You need Rust 1.88 or later, and Robot Framework 7 installed in a Python environment or on `PATH`.
+RobotRun runs on macOS and Linux and needs Robot Framework 7 installed in a Python environment or on `PATH`.
+
+**Terminal UI** — downloads the binary for your platform into `~/.local/bin`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh
+```
+
+**Desktop app (experimental)** — installs `RobotRun.app` on macOS, or adds RobotRun to your applications menu on Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh -s -- --gui
+```
+
+The script verifies the download against the release's `SHA256SUMS`; pass `--version X.Y.Z` to pin a version or `--help` for the options. You can also download archives and the macOS `.dmg` from [Releases](https://github.com/LucianCrainic/robotrun/releases). Opened from Finder or a launcher, the desktop app asks which project folder to open.
+
+**From source** (Rust 1.88 or later):
 
 ```sh
 cargo install --path crates/robotrun-cli --locked
+```
+
+Then, optionally:
+
+```sh
 robotrun --init-config
 ```
 
