@@ -1,7 +1,7 @@
 use clap::{Parser, error::ErrorKind};
 use robotrun::{
     cli::Cli,
-    config::{Layout, Notify, TuiConfig, print_config},
+    config::{Ansi, Colors, Layout, Notify, Primary, Rgb, TuiConfig, print_config},
 };
 use robotrun_core::config::{Accent, Config, ConfigFile, DEFAULT_FILE, IconStyle};
 use std::path::{Path, PathBuf};
@@ -178,7 +178,7 @@ fn loaded(text: &str) -> Config {
 #[test]
 fn tui_config_reads_every_key_and_flags_override_icons_and_accent() {
     let config = loaded(
-        "[robot]\ncommand = 'robot'\n[tui]\nicons = 'nerd'\naccent = 'red'\nlayout = 'stacked'\nsplit = 30\nshow_durations = false\nslow_test_secs = 2\nsyntax_highlighting = false\nfollow_running = false\nmouse = true\nnotify = 'osc'\n",
+        "[robot]\ncommand = 'robot'\n[tui]\nicons = 'nerd'\naccent = 'red'\nlayout = 'stacked'\nsplit = 30\nshow_durations = false\nslow_test_secs = 2\nsyntax_highlighting = false\nfollow_running = false\nmouse = true\nnotify = 'osc'\n[tui.colors.primary]\nbackground = '#282828'\n[tui.colors.bright]\nblack = '0x928374'\n",
     );
     let expected = TuiConfig {
         icons: IconStyle::Nerd,
@@ -191,6 +191,17 @@ fn tui_config_reads_every_key_and_flags_override_icons_and_accent() {
         follow_running: false,
         mouse: true,
         notify: Notify::Osc,
+        colors: Colors {
+            primary: Primary {
+                background: Some(Rgb(0x28, 0x28, 0x28)),
+                ..Primary::default()
+            },
+            bright: Ansi {
+                black: Some(Rgb(0x92, 0x83, 0x74)),
+                ..Ansi::default()
+            },
+            ..Colors::default()
+        },
     };
     assert_eq!(TuiConfig::load(&config, None, None).unwrap(), expected);
     assert_eq!(
@@ -239,7 +250,7 @@ fn tui_config_errors_name_file_line_and_key() {
     let cases = [
         (
             "[robot]\n\n[tui]\nicon = 'nerd'\n",
-            "/cfg/config.toml:4: [tui].icon: unknown field `icon`, expected one of `icons`, `accent`, `layout`, `split`, `show_durations`, `slow_test_secs`, `syntax_highlighting`, `follow_running`, `mouse`, `notify`",
+            "/cfg/config.toml:4: [tui].icon: unknown field `icon`, expected one of `icons`, `accent`, `layout`, `split`, `show_durations`, `slow_test_secs`, `syntax_highlighting`, `follow_running`, `mouse`, `notify`, `colors`",
         ),
         (
             "[tui]\nsplit = 80\n",
@@ -313,4 +324,17 @@ fn print_config_shows_the_source_and_the_effective_tui_section() {
         )),
         "{defaults}"
     );
+}
+
+#[test]
+fn a_bad_color_names_its_file_line_and_key() {
+    let config = loaded("[tui.colors.normal]\nred = 'crimson'\n");
+    let error = TuiConfig::load(&config, None, None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.starts_with("Invalid configuration /cfg/config.toml:2: [tui].colors.normal.red: "),
+        "{error}"
+    );
+    assert!(error.contains("\"#rrggbb\""), "{error}");
 }

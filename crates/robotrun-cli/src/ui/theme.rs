@@ -12,7 +12,9 @@
 //! - yellow, bold: keys, wherever they are named;
 //! - cyan: numbers and time, the environment, locations;
 //! - magenta: identity — the logo, run ids, headings, tags.
+use crate::config::{Colors, Rgb};
 use ratatui::{
+    buffer::Buffer,
     style::{Color, Modifier, Style},
     text::{Line, Span},
 };
@@ -341,8 +343,142 @@ impl Icons {
     }
 }
 
+/// `[tui.colors]` resolved: the colors that replace terminal palette slots.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Palette {
+    foreground: Option<Color>,
+    background: Option<Color>,
+    /// ANSI 0 to 15.
+    ansi: [Option<Color>; 16],
+}
+impl Palette {
+    pub fn new(colors: &Colors) -> Self {
+        let rgb = |color: Option<Rgb>| color.map(|Rgb(r, g, b)| Color::Rgb(r, g, b));
+        let mut ansi = [None; 16];
+        for (slot, color) in (ansi.iter_mut()).zip(
+            colors
+                .normal
+                .slots()
+                .into_iter()
+                .chain(colors.bright.slots()),
+        ) {
+            *slot = rgb(color);
+        }
+        Self {
+            foreground: rgb(colors.primary.foreground),
+            background: rgb(colors.primary.background),
+            ansi,
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+    /// `color` as drawn: a configured slot's RGB, else the terminal's own.
+    fn map(&self, color: Color, background: bool) -> Color {
+        let slot = match color {
+            Color::Reset if background => return self.background.unwrap_or(color),
+            Color::Reset => return self.foreground.unwrap_or(color),
+            Color::Black => 0,
+            Color::Red => 1,
+            Color::Green => 2,
+            Color::Yellow => 3,
+            Color::Blue => 4,
+            Color::Magenta => 5,
+            Color::Cyan => 6,
+            Color::Gray => 7,
+            Color::DarkGray => 8,
+            Color::LightRed => 9,
+            Color::LightGreen => 10,
+            Color::LightYellow => 11,
+            Color::LightBlue => 12,
+            Color::LightMagenta => 13,
+            Color::LightCyan => 14,
+            Color::White => 15,
+            Color::Indexed(index) if index < 16 => usize::from(index),
+            _ => return color,
+        };
+        self.ansi[slot].unwrap_or(color)
+    }
+    /// Recolor a drawn frame: the views name palette slots only, so one pass
+    /// over the cells applies the theme everywhere.
+    pub fn apply(&self, buffer: &mut Buffer) {
+        if self.is_empty() {
+            return;
+        }
+        for cell in &mut buffer.content {
+            cell.fg = self.map(cell.fg, false);
+            cell.bg = self.map(cell.bg, true);
+            // The default underline follows the text, whatever its color.
+            if cell.underline_color != Color::Reset {
+                cell.underline_color = self.map(cell.underline_color, false);
+            }
+        }
+    }
+}
+
+static PALETTE: std::sync::OnceLock<Palette> = std::sync::OnceLock::new();
+/// Choose the palette once at startup (`tui.colors`).
+pub fn set_colors(colors: &Colors) {
+    let _ = PALETTE.set(Palette::new(colors));
+}
+/// Apply the configured palette, if any, to a drawn frame.
+pub fn recolor(buffer: &mut Buffer) {
+    if let Some(palette) = PALETTE.get() {
+        palette.apply(buffer);
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn configured_colors_replace_their_palette_slots_and_nothing_else() {
+        let colors: crate::config::Colors = toml::from_str(
+            "[primary]\nforeground = \"#ebdbb2\"\nbackground = \"0x282828\"\n[normal]\nred = \"#cc241d\"\n[bright]\nblack = \"#928374\"\n",
+        )
+        .unwrap();
+        let palette = Palette::new(&colors);
+        let mut buffer = Buffer::empty(ratatui::layout::Rect::new(0, 0, 5, 1));
+        let cells = [
+            (Color::Reset, Color::Reset),
+            (FAIL, Color::Reset),
+            (MUTED, Color::Indexed(1)),
+            (PASS, Color::Rgb(1, 2, 3)),
+            (Color::Indexed(9), Color::Indexed(200)),
+        ];
+        for (x, (fg, bg)) in cells.into_iter().enumerate() {
+            buffer.content[x].fg = fg;
+            buffer.content[x].bg = bg;
+        }
+        palette.apply(&mut buffer);
+        let drawn: Vec<_> = buffer
+            .content
+            .iter()
+            .map(|cell| (cell.fg, cell.bg))
+            .collect();
+        assert_eq!(
+            drawn,
+            [
+                (Color::Rgb(0xeb, 0xdb, 0xb2), Color::Rgb(0x28, 0x28, 0x28)),
+                (Color::Rgb(0xcc, 0x24, 0x1d), Color::Rgb(0x28, 0x28, 0x28)),
+                (Color::Rgb(0x92, 0x83, 0x74), Color::Rgb(0xcc, 0x24, 0x1d)),
+                // Unset slots and fixed colors stay as they are.
+                (PASS, Color::Rgb(1, 2, 3)),
+                (Color::Indexed(9), Color::Indexed(200)),
+            ]
+        );
+        // Nothing configured: the terminal's own palette, untouched.
+        assert!(Palette::new(&Default::default()).is_empty());
+    }
+
+    #[test]
+    fn colors_are_hex_as_in_alacritty() {
+        assert_eq!("#FF8000".parse(), Ok(Rgb(255, 128, 0)));
+        assert_eq!("0x0a0b0c".parse(), Ok(Rgb(10, 11, 12)));
+        for bad in ["red", "#fff", "ff8000", "#gg0000", "0x12345678"] {
+            assert!(bad.parse::<Rgb>().is_err(), "{bad}");
+        }
+    }
+
     use super::*;
     #[test]
     fn every_glyph_is_one_cell_wide() {

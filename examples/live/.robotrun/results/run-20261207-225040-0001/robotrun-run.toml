@@ -1,0 +1,22 @@
+format = 1
+start = "2026-12-07T21:50:42Z"
+start_unix_ms = 1796680242001
+elapsed_ms = 69877
+exit_code = 7
+verdict = "cancelled"
+scope = "Selected matching tests"
+planned = ["/Users/lucian/Work/robotrun/examples/live/L01_Checkout.robot::Live.L01 Checkout::L01-TC01 Add Item To Cart::1", "/Users/lucian/Work/robotrun/examples/live/L01_Checkout.robot::Live.L01 Checkout::L01-TC02 Apply Discount Code::1", "/Users/lucian/Work/robotrun/examples/live/L01_Checkout.robot::Live.L01 Checkout::L01-TC03 Pay With Saved Card::1", "/Users/lucian/Work/robotrun/examples/live/L01_Checkout.robot::Live.L01 Checkout::L01-TC04 Ship Internationally::1", "/Users/lucian/Work/robotrun/examples/live/L01_Checkout.robot::Live.L01 Checkout::L01-TC05 Order Confirmation Email::1", "/Users/lucian/Work/robotrun/examples/live/L02_Search.robot::Live.L02 Search::L02-TC01 Search By Keyword::1", "/Users/lucian/Work/robotrun/examples/live/L02_Search.robot::Live.L02 Search::L02-TC02 Filters Narrow Results::1", "/Users/lucian/Work/robotrun/examples/live/L02_Search.robot::Live.L02 Search::L02-TC03 Slow Index Rebuild::1", "/Users/lucian/Work/robotrun/examples/live/L02_Search.robot::Live.L02 Search::L02-TC04 Paginate Results::1", "/Users/lucian/Work/robotrun/examples/live/L03_Reports.robot::Live.L03 Reports::L03-TC01 Daily Report::1", "/Users/lucian/Work/robotrun/examples/live/L03_Reports.robot::Live.L03 Reports::L03-TC02 Export CSV::1", "/Users/lucian/Work/robotrun/examples/live/L03_Reports.robot::Live.L03 Reports::L03-TC03 Archive Old Reports::1", "/Users/lucian/Work/robotrun/examples/live/L03_Reports.robot::Live.L03 Reports::L03-TC04 Email Summary::1"]
+command = "/Users/lucian/Work/robotrun/.env/bin/python -m robot --outputdir /Users/lucian/Work/robotrun/examples/live/.robotrun/results/run-20261207-225040-0001 --output output.xml --log log.html --report report.html --consolemarkers on --extension robot --parseinclude /Users/lucian/Work/robotrun/examples/live/L01_Checkout.robot --parseinclude /Users/lucian/Work/robotrun/examples/live/L02_Search.robot --parseinclude /Users/lucian/Work/robotrun/examples/live/L03_Reports.robot --test 'Live.L01 Checkout.L01-TC01 Add Item To Cart' --test 'Live.L01 Checkout.L01-TC02 Apply Discount Code' --test 'Live.L01 Checkout.L01-TC03 Pay With Saved Card' --test 'Live.L01 Checkout.L01-TC04 Ship Internationally' --test 'Live.L01 Checkout.L01-TC05 Order Confirmation Email' --test 'Live.L02 Search.L02-TC01 Search By Keyword' --test 'Live.L02 Search.L02-TC02 Filters Narrow Results' --test 'Live.L02 Search.L02-TC03 Slow Index Rebuild' --test 'Live.L02 Search.L02-TC04 Paginate Results' --test 'Live.L03 Reports.L03-TC01 Daily Report' --test 'Live.L03 Reports.L03-TC02 Export CSV' --test 'Live.L03 Reports.L03-TC03 Archive Old Reports' --test 'Live.L03 Reports.L03-TC04 Email Summary' -- /Users/lucian/Work/robotrun/examples/live"
+merged_from = []
+pinned = false
+
+[counts]
+passed = 5
+failed = 7
+skipped = 1
+
+[environment]
+name = ".env"
+path = "/Users/lucian/Work/robotrun/.env"
+python = "3.14.2"
+robot = "7.5.1"

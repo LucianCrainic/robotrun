@@ -227,6 +227,7 @@ pub async fn run_with_filter(
         restore.command_warning = startup::command_warning(&config).await;
     }
     theme::set_accent(tui.accent);
+    theme::set_colors(&tui.colors);
     let mut signals = Signals::new()?;
     let _guard = TerminalGuard { mouse: tui.mouse };
     let mut terminal = init_terminal(tui.mouse)?;
@@ -266,7 +267,10 @@ async fn event_loop(
     loop {
         if dirty {
             terminal
-                .draw(|frame| render(frame, app))
+                .draw(|frame| {
+                    render(frame, app);
+                    theme::recolor(frame.buffer_mut());
+                })
                 .context("drawing the terminal")?;
             dirty = false;
         }
@@ -304,7 +308,15 @@ async fn event_loop(
             },
             Some(event) = events.recv() => {
                 dirty = true;
-                app.handle(event, Instant::now())
+                let mut effects = app.handle(event, Instant::now());
+                // One frame for everything already waiting: a busy console is
+                // many lines between frames, and drawing after each one would
+                // fall behind the run (and, through backpressure, slow Robot).
+                for _ in 0..1024 {
+                    let Ok(event) = events.try_recv() else { break };
+                    effects.extend(app.handle(event, Instant::now()));
+                }
+                effects
             }
             _ = clock.tick(), if app.animating() => {
                 app.tick();

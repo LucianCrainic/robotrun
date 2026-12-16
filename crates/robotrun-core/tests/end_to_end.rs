@@ -211,3 +211,109 @@ async fn a_project_opened_above_its_suites_runs_from_them_and_keeps_every_identi
     }
     assert_eq!(engine.shutdown().await, Default::default());
 }
+
+/// Thirty tests in one suite, with everything that rewrites Robot's console
+/// line: long names sharing a truncated prefix, documentation, console
+/// output, warnings between markers, more keywords than marker room,
+/// templates, multi-line failures and skips. Each one is marked live.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_test_of_a_large_suite_is_marked_live() {
+    let Ok(python) = std::env::var("ROBOTRUN_TEST_PYTHON") else {
+        eprintln!("skipped: set ROBOTRUN_TEST_PYTHON to a Robot Framework 7 Python");
+        return;
+    };
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut suite =
+        String::from("*** Settings ***\nDocumentation    Thirty tests.\n\n*** Test Cases ***\n");
+    for i in 1..=30 {
+        let name = match i % 6 {
+            0 => format!(
+                "T01-TC{i:02} Verify that the account lockout policy is enforced after many consecutive attempts variant {i}"
+            ),
+            1 => format!("T01-TC{i:02} Login Failed Then Passed"),
+            _ => format!("T01-TC{i:02} Check {i}"),
+        };
+        suite.push_str(&name);
+        suite.push('\n');
+        if i % 4 == 0 {
+            suite.push_str("    [Documentation]    Documented test that fails when broken.\n");
+        }
+        match i % 5 {
+            0 => suite.push_str("    Log To Console    console output\n    Sleep    0.02s\n"),
+            1 => suite.push_str("    No Operation\n    Log    careful    WARN\n    No Operation\n"),
+            2 => {
+                for _ in 0..11 {
+                    suite.push_str("    No Operation\n");
+                }
+            }
+            3 => {
+                suite.push_str("    [Template]    Should Be True\n    True\n    1 < 2\n    2 < 3\n")
+            }
+            _ => suite.push_str("    Sleep    0.02s\n"),
+        }
+        match i % 7 {
+            3 => suite.push_str("    Fail    first line\\nsecond line\n"),
+            5 => suite.push_str("    Skip    not today\n"),
+            _ => {}
+        }
+        suite.push('\n');
+    }
+    // Documented names Robot cuts inside ` :: `: `Name :...`, `Name ...`.
+    for length in 60..=70 {
+        let mut name = format!("T01-TC{length} Documented name of {length} chars ");
+        while name.len() < length {
+            name.push('x');
+        }
+        suite.push_str(&format!(
+            "{name}\n    [Documentation]    Cut by the console width.\n    No Operation\n\n"
+        ));
+    }
+    std::fs::write(root.join("T01_Large.robot"), suite).unwrap();
+    let config = Config {
+        python: Some(python),
+        output_dir: scratch.path().join("results"),
+        ..Config::default()
+    };
+    let project = discovery::discover(&root, true).unwrap();
+    let tests = project.tests.len();
+    assert_eq!(tests, 41);
+    let mut session = Session::new(project, config, true);
+    let key = (session.tree().nodes().iter())
+        .find(|node| node.kind == NodeKind::Suite)
+        .unwrap()
+        .key
+        .clone();
+    session.apply(Command::ToggleSelection { key }, Instant::now());
+    session.apply(Command::ReviewSelection, Instant::now());
+    let effects = session.apply(Command::ConfirmRun, Instant::now());
+    let (engine, mut events) = Engine::spawn();
+    // Route effects until Robot finishes; what is live then came from the
+    // console, before output.xml settles every status.
+    let mut pending = effects;
+    let live = loop {
+        for effect in pending.drain(..) {
+            if effect.is_engine() {
+                engine.execute(effect);
+            }
+        }
+        let event = tokio::time::timeout(Duration::from_secs(60), events.recv())
+            .await
+            .expect("engine went quiet")
+            .expect("engine stopped");
+        if matches!(event, CoreEvent::Finished { .. }) {
+            break session.run().live.clone();
+        }
+        pending = session.handle(event, Instant::now());
+    };
+    let missing: Vec<_> = (session.project().tests.iter())
+        .filter(|test| !live.contains_key(&test.id))
+        .map(|test| test.name.clone())
+        .collect();
+    assert!(missing.is_empty(), "not marked live: {missing:#?}\n{}", {
+        let logs: Vec<_> = session.run().logs.iter().map(|(_, l)| l.clone()).collect();
+        logs.join("\n")
+    });
+    assert_eq!(engine.shutdown().await, Default::default());
+}

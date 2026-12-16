@@ -72,10 +72,28 @@ impl Session {
         self.state.results_reset
     }
     /// The result of project test `test` in the viewed run.
+    /// While the session's run is shown, a test it left out keeps the result
+    /// shown before it (`RunState::carried`).
     pub fn test_result(&self, test: usize) -> Option<&TestResult> {
+        let id = &self.project.tests[test].id;
         let shown = self.shown()?;
-        let index = *shown.result_by_id.get(&self.project.tests[test].id)?;
-        shown.results.get(index)
+        let result = (shown.result_by_id.get(id)).and_then(|&index| shown.results.get(index));
+        match result {
+            None if self.shows_own_run() => self.run.carried.get(id),
+            result => result,
+        }
+    }
+    /// Whether the shown run is the session's latest run, live or recorded:
+    /// the results it carried over from before apply to it alone.
+    pub(super) fn shows_own_run(&self) -> bool {
+        self.view_live
+            || (self.viewed.as_ref().zip(self.run.last_plan.as_ref())).is_some_and(
+                |(viewed, plan)| {
+                    plan.output_dir
+                        .file_name()
+                        .is_some_and(|name| name == viewed.id.as_str())
+                },
+            )
     }
     /// The viewed run's verdict; `Idle` when nothing is viewed.
     pub fn viewed_verdict(&self) -> Verdict {
@@ -383,6 +401,7 @@ impl Session {
         }
         self.viewed = None;
         self.view_live = false;
+        self.run.carried.clear();
         self.state.results_reset = true;
         let mut effects = notify(Notice::ResultsReset);
         effects.extend(self.save_state());

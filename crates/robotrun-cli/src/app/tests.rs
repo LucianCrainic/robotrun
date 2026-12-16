@@ -1252,7 +1252,7 @@ fn characterize_progress_status_selection_scope_and_running_test() {
 }
 
 #[test]
-fn characterize_ambiguous_console_names_mark_nothing() {
+fn characterize_ambiguous_console_names_mark_tests_in_run_order() {
     // Robot refuses to plan duplicate names, so they arrive by a refresh
     // that lands during the run.
     let duplicate =
@@ -1263,10 +1263,15 @@ fn characterize_ambiguous_console_names_mark_nothing() {
     let project = duplicate(&app);
     event(&mut app, CoreEvent::Refreshed(project));
     console(&mut app, false, &SUITE_HEADER);
-    console(&mut app, false, &[line]);
-    assert!(app.session.run().live.is_empty());
-    assert!(app.flashes.is_empty());
     assert_eq!(app.session.running_test(), Some(0));
+    // Robot runs a suite's tests in order: the first unmarked one ended.
+    console(&mut app, false, &[line]);
+    assert_eq!(
+        app.session.run().live,
+        HashMap::from([("id0".into(), Status::Pass)])
+    );
+    assert!(app.flash("id0").is_some());
+    assert_eq!(app.session.running_test(), Some(1));
     // With only one of them planned the name is unique again.
     let (_directory, mut app) = small();
     start(&mut app, "Test 1");

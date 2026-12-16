@@ -100,15 +100,19 @@ If you have never picked an environment for this project, no default is configur
 
 ## Run history
 
-Each run gets its own directory, by default inside the project:
+Each run gets its own directory. By default every project's runs are kept in one
+`.robotrun` folder in your home directory, one folder per project, so nothing is written
+into the repository:
 
 ```text
-<project>/.robotrun/results/run-YYYYMMDD-HHMMSS-NNNN/
+~/.robotrun/<project>-<hash>/run-YYYYMMDD-HHMMSS-NNNN/
     output.xml  log.html  report.html    # Robot's own files, never rewritten
     robotrun-run.toml                    # what RobotRun knows about the run
 ```
 
-You may want to add `.robotrun/` to your `.gitignore`. Test discovery always skips it.
+`<hash>` comes from the project's full path, so two projects with the same name keep
+separate runs. Set `history.dir` to keep them elsewhere, for example
+`dir = ".robotrun/results"` for the project itself.
 
 In the History tab (`H` or `3`):
 

@@ -89,7 +89,7 @@ include = ["project", "active", "virtualenvwrapper", "pyenv", "poetry", "pipenv"
 default = ""                # name, folder or interpreter used when nothing is remembered
 
 [history]
-dir = ".robotrun/results"   # relative = inside the project; ~ and absolute allowed;
+dir = "~/.robotrun/{project}"   # one ~/.robotrun per machine; relative = inside the project;
                             # "{project}" = project name and path hash; not the project root
 keep = 100                  # 0 = keep forever; enforced when a run starts
 
@@ -123,8 +123,8 @@ environment, collapsed groups, layout, reset) lives under `~/.local/state/robotr
   "Upgrading from 0.1".
 - **Run directories are named `run-YYYYMMDD-HHMMSS-NNNN`** (0.1 used `run-<nanos>-<n>`; those
   are still listed and can be deleted with confirmation, but retention never prunes them)
-  and carry a `robotrun-run.toml` sidecar; the default location is `.robotrun/results/`
-  inside the project (add it to `.gitignore`), and `history.dir` may not be the project
+  and carry a `robotrun-run.toml` sidecar; the default location is `~/.robotrun/<project>-<hash>/`,
+  outside the project, and `history.dir` may not be the project
   root itself.
 - **Delete confirmation is `y` only** (never `Enter`). The old Results list is replaced by
   the History tab.

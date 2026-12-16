@@ -188,7 +188,16 @@ fn defaults_apply_without_a_configuration_file() {
     assert_eq!(config.robot, "robot");
     assert_eq!(config.python, None);
     assert_eq!(config.working_dir, Some(project.clone()));
-    assert_eq!(config.output_dir, project.join(".robotrun/results"));
+    // Runs live in one ~/.robotrun, a directory per project, never in the project.
+    let runs = &config.output_dir;
+    assert_eq!(runs.parent(), Some(dirs.home.join(".robotrun").as_path()));
+    let name = runs.file_name().unwrap().to_str().unwrap();
+    let project_name = project.file_name().unwrap().to_str().unwrap();
+    let hash = name.strip_prefix(&format!("{project_name}-")).unwrap();
+    assert!(
+        hash.len() == 8 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{name}"
+    );
     assert!(config.python_paths.is_empty());
     assert!(config.variables.is_empty());
     assert!(config.extra_args.is_empty());

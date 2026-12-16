@@ -254,15 +254,20 @@ fn console_line(stderr: bool, source: &str) -> Line<'_> {
         }
         if let Some(start) = word_start.take() {
             let word = &source[start..index];
+            // Only Robot's own words: a `| FAIL |` marker, or a count such as
+            // `1 failed`. A test named `Login Fails` or `Failed Retry` is text.
             let token = source[..start].trim_end().ends_with('|')
                 && source[index..].trim_start().starts_with('|');
+            let count = source[..start]
+                .strip_suffix(' ')
+                .is_some_and(|before| before.ends_with(|c: char| c.is_ascii_digit()));
             let color = match word {
                 "PASS" if token => Some(theme::GREEN),
                 "FAIL" if token => Some(theme::RED),
                 "SKIP" if token => Some(theme::YELLOW),
-                _ if word.eq_ignore_ascii_case("passed") => Some(theme::GREEN),
-                _ if word.eq_ignore_ascii_case("failed") => Some(theme::RED),
-                _ if word.eq_ignore_ascii_case("skipped") => Some(theme::YELLOW),
+                "passed" if count => Some(theme::GREEN),
+                "failed" if count => Some(theme::RED),
+                "skipped" if count => Some(theme::YELLOW),
                 _ => None,
             };
             if let Some(color) = color {
@@ -641,6 +646,40 @@ mod tests {
         // Counts live in the header; no dashed rule survives.
         assert!(!text.contains("Final counts"), "{text}");
         assert!(!text.contains("----------"), "{text}");
+    }
+
+    #[test]
+    fn status_words_in_test_names_and_messages_stay_plain_text() {
+        let (_directory, mut app) = running();
+        console(
+            &mut app,
+            false,
+            &[
+                "Login Failed Twice :: Fails when locked      | PASS |",
+                "Skipped Passed failed FAIL                   | SKIP |",
+            ],
+        );
+        let mut terminal = Terminal::new(TestBackend::new(72, 8)).unwrap();
+        terminal
+            .draw(|frame| render(frame, &mut app, frame.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        for word in [
+            "Login Failed Twice",
+            "Fails when",
+            "Skipped Passed failed FAIL",
+        ] {
+            let (x, y) = find(buffer, word).unwrap();
+            for dx in 0..word.len() as u16 {
+                let fg = buffer[(x + dx, y)].fg;
+                assert!(
+                    ![theme::RED, theme::GREEN, theme::YELLOW].contains(&fg),
+                    "{word} at {dx} is {fg:?}"
+                );
+            }
+        }
+        assert_color(buffer, "PASS", theme::GREEN);
+        assert_color(buffer, "SKIP", theme::YELLOW);
     }
 
     #[test]

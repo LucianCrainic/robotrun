@@ -31,7 +31,10 @@ impl Name {
         // Names never hold two spaces in a row (two spaces separate cells).
         let text = text.split("  ").next().unwrap_or(text);
         match text.strip_suffix("...") {
-            Some(prefix) => Self::Prefix(prefix.to_owned()),
+            // A name with documentation can be cut inside its ` :: `
+            // (`Name ::...`, `Name :...`, `Name ...`): what is left of the
+            // separator is not part of the name. A shorter prefix still is.
+            Some(prefix) => Self::Prefix(prefix.trim_end_matches([' ', ':']).to_owned()),
             None => Self::Exact(text.to_owned()),
         }
     }
@@ -231,6 +234,26 @@ Output:  /tmp/output.xml";
             tracker.current_suite(),
             Some(&Name::Exact("Demo.Authentication".into()))
         );
+    }
+
+    #[test]
+    fn a_documented_name_cut_inside_its_separator_still_names_the_test() {
+        // Verbatim Robot 7.5 lines for documented names of 62 to 66 characters.
+        let name = "T01-TC64 Documented name of 64 chars xxxxxxxxxxxxxxxxxxxxxxxxxxx";
+        for line in [
+            "T01-TC64 Documented name of 64 chars xxxxxxxxxxxxxxxxxxxxxxxxxxx :: ... | PASS |",
+            "T01-TC64 Documented name of 64 chars xxxxxxxxxxxxxxxxxxxxxxxxxxx ::... | PASS |",
+            "T01-TC64 Documented name of 64 chars xxxxxxxxxxxxxxxxxxxxxxxxxxx :... | PASS |",
+            "T01-TC64 Documented name of 64 chars xxxxxxxxxxxxxxxxxxxxxxxxxxx ... | PASS |",
+            "T01-TC64 Documented name of 64 chars xxxxxxxxxxxxxxxxxxxxxxxxxx... | PASS |",
+        ] {
+            let mut tracker = ProgressTracker::default();
+            for header in ["=".repeat(20).as_str(), "Root", &"=".repeat(20)] {
+                tracker.feed(header);
+            }
+            let test = tracker.feed(line).unwrap().test;
+            assert!(test.matches(name), "{line}: {test:?}");
+        }
     }
 
     #[test]

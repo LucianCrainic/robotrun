@@ -55,6 +55,117 @@ pub struct TuiConfig {
     /// needs Shift, or Option in iTerm2).
     pub mouse: bool,
     pub notify: Notify,
+    /// The palette to draw with; empty, the terminal's own.
+    #[serde(skip_serializing_if = "Colors::is_empty")]
+    pub colors: Colors,
+}
+
+/// `[tui.colors]`, laid out as Alacritty's `[colors]`: RobotRun draws with the
+/// terminal's palette, and a color set here replaces that slot of it. A color
+/// left out stays the terminal's own.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields, expecting = "a table")]
+pub struct Colors {
+    #[serde(skip_serializing_if = "Primary::is_empty")]
+    pub primary: Primary,
+    /// ANSI colors 0 to 7.
+    #[serde(skip_serializing_if = "Ansi::is_empty")]
+    pub normal: Ansi,
+    /// ANSI colors 8 to 15: `bright.black` is the muted text and borders.
+    #[serde(skip_serializing_if = "Ansi::is_empty")]
+    pub bright: Ansi,
+}
+
+/// `[tui.colors.primary]`: the default text and background.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields, expecting = "a table")]
+pub struct Primary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foreground: Option<Rgb>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<Rgb>,
+}
+
+/// Eight ANSI colors, `[tui.colors.normal]` or `[tui.colors.bright]`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields, expecting = "a table")]
+pub struct Ansi {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub black: Option<Rgb>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub red: Option<Rgb>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub green: Option<Rgb>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub yellow: Option<Rgb>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blue: Option<Rgb>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub magenta: Option<Rgb>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cyan: Option<Rgb>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub white: Option<Rgb>,
+}
+
+impl Colors {
+    pub fn is_empty(&self) -> bool {
+        self.primary.is_empty() && self.normal.is_empty() && self.bright.is_empty()
+    }
+}
+impl Primary {
+    pub fn is_empty(&self) -> bool {
+        self.foreground.is_none() && self.background.is_none()
+    }
+}
+impl Ansi {
+    /// In ANSI order: black, red, green, yellow, blue, magenta, cyan, white.
+    pub fn slots(&self) -> [Option<Rgb>; 8] {
+        [
+            self.black,
+            self.red,
+            self.green,
+            self.yellow,
+            self.blue,
+            self.magenta,
+            self.cyan,
+            self.white,
+        ]
+    }
+    pub fn is_empty(&self) -> bool {
+        self.slots().iter().all(Option::is_none)
+    }
+}
+
+/// A 24-bit color, written `"#rrggbb"` or `"0xrrggbb"` as in Alacritty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rgb(pub u8, pub u8, pub u8);
+
+impl std::str::FromStr for Rgb {
+    type Err = String;
+    fn from_str(text: &str) -> Result<Self, String> {
+        let hex = (text.strip_prefix('#'))
+            .or_else(|| text.strip_prefix("0x"))
+            .filter(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| {
+                format!("expected a color as \"#rrggbb\" or \"0xrrggbb\", not {text:?}")
+            })?;
+        let byte = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).expect("hex digits");
+        Ok(Self(byte(0), byte(2), byte(4)))
+    }
+}
+impl<'de> Deserialize<'de> for Rgb {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(D::Error::custom)
+    }
+}
+impl Serialize for Rgb {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self(r, g, b) = self;
+        serializer.serialize_str(&format!("#{r:02x}{g:02x}{b:02x}"))
+    }
 }
 
 impl Default for TuiConfig {
@@ -70,6 +181,7 @@ impl Default for TuiConfig {
             follow_running: true,
             mouse: false,
             notify: Notify::Off,
+            colors: Colors::default(),
         }
     }
 }

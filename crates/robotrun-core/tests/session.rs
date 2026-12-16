@@ -1433,7 +1433,7 @@ fn characterize_progress_status_selection_scope_and_running_test() {
 }
 
 #[test]
-fn characterize_ambiguous_console_names_mark_nothing() {
+fn characterize_ambiguous_console_names_mark_tests_in_run_order() {
     // Robot refuses to plan duplicate names, so they arrive by a refresh
     // that lands during the run.
     let duplicate = |s: &Session| small_project(&s.project().root, &["Test 0", "Test 0", "Test 2"]);
@@ -1442,10 +1442,19 @@ fn characterize_ambiguous_console_names_mark_nothing() {
     let project = duplicate(&s);
     ev(&mut s, CoreEvent::Refreshed(project));
     console(&mut s, false, &SUITE_HEADER);
-    let line = "Test 0                              | PASS |";
-    assert_eq!(console(&mut s, false, &[line]), [], "nothing flashes");
-    assert!(s.run().live.is_empty());
     assert_eq!(s.running_test(), Some(0), "the first duplicate");
+    // Robot runs a suite's tests in order: the first unmarked one ended.
+    let line = "Test 0                              | PASS |";
+    assert_eq!(
+        console(&mut s, false, &[line]),
+        [changed("id0", Status::Pass)]
+    );
+    assert_eq!(s.running_test(), Some(1), "then the second");
+    let failed = "Test 0                              | FAIL |";
+    assert_eq!(
+        console(&mut s, false, &[failed]),
+        [changed("id1", Status::Fail)]
+    );
     // With only one of them planned the name is unique again.
     let (_directory, mut s) = small();
     start_node(&mut s, "Test 1");
@@ -2235,4 +2244,60 @@ fn right_after_finished_the_viewed_run_is_the_session_run() {
     }
     assert_eq!(s.viewed_verdict(), s.run().verdict());
     assert_eq!(s.progress(), (1, 1, 0, 2));
+}
+
+#[test]
+fn rerunning_some_tests_keeps_the_others_results_until_a_reset() {
+    let (_directory, mut s) = disk(&[(
+        "suite.robot",
+        "*** Test Cases ***\nFirst\n    No Operation\nSecond\n    Fail    no\nThird\n    Fail    no\n",
+    )]);
+    let suite = s.project().tests[0].suite_name.clone();
+    let name = |test: &str| format!("{suite}.{test}");
+    let statuses = |s: &Session| (0..3).map(|test| s.status_of(test)).collect::<Vec<_>>();
+    let label = s.project().suites[0].name.clone();
+    start_node(&mut s, &label);
+    finish(
+        &mut s,
+        results(vec![
+            result(&name("First"), Status::Pass),
+            result(&name("Second"), Status::Fail),
+            result(&name("Third"), Status::Fail),
+        ]),
+    );
+    // Rerunning the failures keeps First, during the run and after it.
+    cmd(&mut s, Command::ReviewFailed);
+    cmd(&mut s, Command::ConfirmRun);
+    assert_eq!(statuses(&s), [Some(Status::Pass), None, None]);
+    assert_eq!(s.test_result(0).unwrap().status, Status::Pass);
+    finish(
+        &mut s,
+        results(vec![
+            result(&name("Second"), Status::Pass),
+            result(&name("Third"), Status::Fail),
+        ]),
+    );
+    assert_eq!(
+        statuses(&s),
+        [Some(Status::Pass), Some(Status::Pass), Some(Status::Fail)]
+    );
+    // Results carry over from run to run, and so do their failures.
+    start_node(&mut s, "Second");
+    finish(&mut s, results(vec![result(&name("Second"), Status::Pass)]));
+    assert_eq!(
+        statuses(&s),
+        [Some(Status::Pass), Some(Status::Pass), Some(Status::Fail)]
+    );
+    assert_eq!(
+        cmd(&mut s, Command::ReviewFailed),
+        note(Notice::Review { tests: 1 })
+    );
+    assert_eq!(review_names(&s), ["Third"]);
+    cmd(&mut s, Command::CloseReview);
+    // A reset clears everything, and the next run starts from nothing.
+    cmd(&mut s, Command::ResetResults);
+    assert_eq!(statuses(&s), [None, None, None]);
+    start_node(&mut s, "Third");
+    finish(&mut s, results(vec![result(&name("Third"), Status::Pass)]));
+    assert_eq!(statuses(&s), [None, None, Some(Status::Pass)]);
 }

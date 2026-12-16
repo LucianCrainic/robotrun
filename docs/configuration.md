@@ -145,7 +145,7 @@ Where runs are kept. See also the [run sidecar](#run-sidecar-robotrun-runtoml).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `dir` | path | `".robotrun/results"` | The directory that holds one `run-YYYYMMDD-HHMMSS-NNNN` directory per run (local time). Relative paths are inside the project; absolute paths and `~/…` are used as given. `{project}` is replaced by the project's name and a hash of its full path, like the [state file](#per-project-state) name (`<name>-<8 hex digits>`, e.g. `api-596d2cdc`), so one absolute `dir` can serve every project, e.g. `"~/robot-runs/{project}"`, and two projects with the same directory name do not share runs. It must be a directory of its own: an empty `dir`, or one that is the project directory, the working directory or the current directory, is an error. |
+| `dir` | path | `"~/.robotrun/{project}"` | The directory that holds one `run-YYYYMMDD-HHMMSS-NNNN` directory per run (local time). By default every project's runs are kept in one `~/.robotrun` folder, a directory per project, and nothing is written into the project. Relative paths are inside the project; absolute paths and `~/…` are used as given. `{project}` is replaced by the project's name and a hash of its full path, like the [state file](#per-project-state) name (`<name>-<8 hex digits>`, e.g. `api-596d2cdc`), so one absolute `dir` can serve every project, e.g. `"~/robot-runs/{project}"`, and two projects with the same directory name do not share runs. It must be a directory of its own: an empty `dir`, or one that is the project directory, the working directory or the current directory, is an error. |
 | `keep` | integer ≥ 0 | `100` | How many runs to keep. Checked when a run starts: the oldest runs are deleted so that, with the new run, at most `keep` remain. Only runs with a readable sidecar are deleted this way: pinned runs, merged runs, the sources of merged runs, runs without a sidecar and runs whose sidecar cannot be read are never deleted and do not count. A merge does not count either. `0` keeps every run. |
 
 Without `{project}`, an absolute `dir` is shared: every project then lists the same runs.
@@ -171,6 +171,29 @@ Settings of the terminal interface. They are read only by `robotrun`.
 | `follow_running` | bool | `true` | During a run, the explorer cursor follows the running test until you move it. |
 | `mouse` | bool | `false` | Clicks and the wheel. A click on a tree row moves the cursor there, on a History run moves History's cursor, on a tab title (`1 Source`, `2 Output`, `3 History`) shows that tab; the wheel scrolls the pane under the pointer. While a dialog is open, clicks do nothing. Off by default because capturing the mouse takes plain text selection away from the terminal: hold Shift (Option in iTerm2) to select text while it is on. |
 | `notify` | `"off"` \| `"bell"` \| `"osc"` | `"off"` | What happens when a run finishes. `bell` rings the terminal bell (`BEL`). `osc` sends a desktop notification as OSC 9 (`ESC ] 9 ; robotrun: FAILED · ✓8 ✗2 BEL`), which iTerm2, WezTerm and kitty, among others, show; terminals without it ignore the sequence. tmux does not pass OSC 9 on to the outer terminal; use `bell` there. |
+
+### `[tui.colors]`
+
+RobotRun draws only with your terminal's palette: ANSI colors 0 to 15 plus the default foreground and background. With nothing set here it looks like your terminal theme. To give RobotRun its own theme, set colors the way Alacritty's `[colors]` does. Each color is `"#rrggbb"` or `"0xrrggbb"`, and any color you leave out stays the terminal's own.
+
+| Table | Keys | What they color |
+|---|---|---|
+| `[tui.colors.primary]` | `foreground`, `background` | Default text and the whole background. |
+| `[tui.colors.normal]` | `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white` | ANSI 0–7: green, red and yellow are pass, fail and skip; blue is the default accent and directories; cyan is numbers, times and locations; magenta is headings and run ids; yellow is also keys. |
+| `[tui.colors.bright]` | the same eight | ANSI 8–15. `bright.black` is muted text and unfocused borders. |
+
+```toml
+[tui.colors.primary]
+foreground = "#ebdbb2"
+background = "#282828"
+
+[tui.colors.normal]
+red = "#cc241d"
+green = "#98971a"
+
+[tui.colors.bright]
+black = "#928374"
+```
 
 ### Copying to the clipboard
 

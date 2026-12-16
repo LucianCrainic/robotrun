@@ -19,7 +19,7 @@ use std::{
 
 /// The commented default `config.toml` (`robotrun --init-config`): every key
 /// set to its built-in default.
-pub const DEFAULT_FILE: &str = r#"# robotrun configuration, shared by every project.
+pub const DEFAULT_FILE: &str = r##"# robotrun configuration, shared by every project.
 #
 # Location: $XDG_CONFIG_HOME/robotrun/config.toml, else ~/.config/robotrun/config.toml.
 # `robotrun --config <file>` reads another file instead. Command-line flags win over
@@ -49,8 +49,9 @@ include = ["project", "active", "virtualenvwrapper", "pyenv", "poetry", "pipenv"
 default = ""
 
 [history]
-# Where runs are kept: relative = inside the project, absolute or ~/...; "{project}" = project name and path hash.
-dir = ".robotrun/results"
+# Where runs are kept: one ~/.robotrun for every project by default, a directory per
+# project in it ("{project}" = project name and path hash). Relative = inside the project.
+dir = "~/.robotrun/{project}"
 # Runs kept when a run starts (pinned and merged runs do not count); 0 = keep every run.
 keep = 100
 
@@ -75,7 +76,32 @@ follow_running = true
 mouse = false
 # When a run finishes: "off", "bell" (terminal bell) or "osc" (desktop notification, OSC 9).
 notify = "off"
-"#;
+
+# Colors, laid out as Alacritty's [colors]. RobotRun draws with your
+# terminal's palette; a color set here ("#rrggbb" or "0xrrggbb") replaces that
+# slot, and one left out stays the terminal's own. Example (gruvbox dark):
+# [tui.colors.primary]
+# foreground = "#ebdbb2"
+# background = "#282828"
+# [tui.colors.normal]
+# black = "#282828"
+# red = "#cc241d"
+# green = "#98971a"
+# yellow = "#d79921"
+# blue = "#458588"
+# magenta = "#b16286"
+# cyan = "#689d6a"
+# white = "#a89984"
+# [tui.colors.bright]
+# black = "#928374"
+# red = "#fb4934"
+# green = "#b8bb26"
+# yellow = "#fabd2f"
+# blue = "#83a598"
+# magenta = "#d3869b"
+# cyan = "#8ec07c"
+# white = "#ebdbb2"
+"##;
 
 /// The effective, resolved configuration.
 #[derive(Clone, Debug, PartialEq)]
@@ -371,7 +397,9 @@ impl Default for HistorySection {
         }
     }
 }
-const DEFAULT_HISTORY_DIR: &str = ".robotrun/results";
+/// One `.robotrun` for the whole machine, a directory per project in it:
+/// runs never land in the repository.
+const DEFAULT_HISTORY_DIR: &str = "~/.robotrun/{project}";
 
 /// `unicode` works in any modern terminal font; `nerd` needs a Nerd Font.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -463,7 +491,9 @@ impl Default for Config {
             robot: "robot".into(),
             python: None,
             working_dir: None,
-            output_dir: PathBuf::from(DEFAULT_HISTORY_DIR),
+            // Unresolved, for embedders and tests: `load` gives the real
+            // default, under the home directory.
+            output_dir: PathBuf::from(".robotrun/results"),
             python_paths: vec![],
             variables: vec![],
             extra_args: vec![],

@@ -112,6 +112,10 @@ pub struct RunState {
     pub live: HashMap<String, Status>,
     /// Test ids of the active or most recent plan.
     pub planned: HashSet<String>,
+    /// Results shown before this run for tests it does not run, by test id:
+    /// rerunning a few tests keeps the rest of the explorer as it was, until
+    /// `ResetResults` clears the results.
+    pub carried: HashMap<String, TestResult>,
     tracker: ProgressTracker,
     /// Per result: the project test `result_by_id` maps to it.
     result_tests: Vec<Option<usize>>,
@@ -151,6 +155,7 @@ impl RunState {
             last_plan: None,
             live: HashMap::new(),
             planned: HashSet::new(),
+            carried: HashMap::new(),
             tracker: ProgressTracker::default(),
             result_tests: vec![],
         }
@@ -598,11 +603,16 @@ impl Session {
         let id = &self.project.tests[test].id;
         let shown = self.shown()?;
         let status = shown.result_by_id.get(id).map(|&i| shown.results[i].status);
-        if self.view_live {
+        let status = if self.view_live {
             status.or_else(|| self.run.live.get(id).copied())
         } else {
             status
-        }
+        };
+        status.or_else(|| {
+            (self.shows_own_run())
+                .then(|| self.run.carried.get(id).map(|result| result.status))
+                .flatten()
+        })
     }
     /// The viewed results with their association: the session's run, the
     /// viewed history entry, or nothing (reset, or an entry not chosen yet).
@@ -872,13 +882,24 @@ impl Session {
         else {
             return notify(Notice::NoFailuresToRerun);
         };
-        let failed_ids: HashSet<_> = result_by_id
+        let mut failed_ids: HashSet<_> = result_by_id
             .iter()
             .filter(|(_, index)| results[**index].status == Status::Fail)
             .map(|(id, _)| id.clone())
             .collect();
-        let failed_count = results.iter().filter(|r| r.status == Status::Fail).count();
-        if failed_ids.is_empty() || failed_ids.len() != failed_count {
+        if failed_ids.len() != results.iter().filter(|r| r.status == Status::Fail).count() {
+            return notify(Notice::NoFailuresToRerun);
+        }
+        // Failures kept from earlier runs are failing in the explorer too.
+        if self.shows_own_run() {
+            failed_ids.extend(
+                (self.run.carried.iter())
+                    .filter(|(_, result)| result.status == Status::Fail)
+                    .map(|(id, _)| id.clone()),
+            );
+        }
+        let failed_count = failed_ids.len();
+        if failed_count == 0 {
             return notify(Notice::NoFailuresToRerun);
         }
         let s = if failed_count == 1 { "" } else { "s" };
@@ -942,8 +963,21 @@ impl Session {
         }
     }
     fn start_state(&mut self, plan: ExecutionPlan, now: Instant) {
+        let planned: HashSet<String> = plan.test_ids.iter().cloned().collect();
+        // What the explorer shows now stays for the tests this run leaves out.
+        let carried = if self.state.results_reset {
+            HashMap::new()
+        } else {
+            (self.project.tests.iter().enumerate())
+                .filter(|(_, test)| !planned.contains(&test.id))
+                .filter_map(|(index, test)| {
+                    Some((test.id.clone(), self.test_result(index)?.clone()))
+                })
+                .collect()
+        };
         let run = &mut self.run;
-        run.planned = plan.test_ids.iter().cloned().collect();
+        run.planned = planned;
+        run.carried = carried;
         run.live.clear();
         run.tracker = ProgressTracker::default();
         run.phase = RunPhase::Launching;
@@ -989,19 +1023,19 @@ impl Session {
         self.run.logs.push_back((stderr, line));
         effects
     }
-    /// Mark a planned test from the console; ambiguous names mark nothing
-    /// (output.xml settles them).
+    /// Mark a planned test from the console. Robot runs a suite's tests in
+    /// source order, so of the tests a cut name could be, the one that just
+    /// ended is the first without a status yet (output.xml settles any slip).
     fn record_console(&mut self, event: ConsoleTest) -> Option<(String, Status)> {
-        let mut candidates = self.project.tests.iter().filter(|test| {
-            self.run.planned.contains(&test.id)
-                && event.suite.matches(&test.suite_name)
-                && event.test.matches(&test.name)
-                && !self.run.live.contains_key(&test.id)
-        });
-        let id = candidates.next()?.id.clone();
-        if candidates.next().is_some() {
-            return None;
-        }
+        let id = (self.project.tests.iter())
+            .find(|test| {
+                self.run.planned.contains(&test.id)
+                    && event.suite.matches(&test.suite_name)
+                    && event.test.matches(&test.name)
+                    && !self.run.live.contains_key(&test.id)
+            })?
+            .id
+            .clone();
         self.run.live.insert(id.clone(), event.status);
         Some((id, event.status))
     }
