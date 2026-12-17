@@ -1,6 +1,5 @@
 import { useRef, useState } from "react";
 import {
-  Bot,
   ChevronsUpDown,
   Eye,
   EyeOff,
@@ -17,6 +16,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { phase } from "../derive";
+import { Logo } from "./Logo";
 import { send, setView, useStore } from "../store";
 import { DEFAULT_LAYOUT, PANE_NAMES, PANES, setPrefs, type ThemePref, usePrefs } from "../prefs";
 import { DOCK_ICONS, DOCK_NAMES, Menu, setPaneHidden } from "./Workspace";
@@ -49,7 +49,7 @@ export function TitleBar() {
     <div className="titlebar">
       <div className="brand">
         <div className="brand-mark">
-          <Bot size={14} />
+          <Logo />
         </div>
         RobotRun
       </div>

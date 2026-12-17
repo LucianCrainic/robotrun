@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Bot, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
+import { Logo } from "./components/Logo";
 import { command, setView, useStore } from "./store";
 import { applyTheme, findTheme, setPrefs, usePrefs, useSystemDark } from "./prefs";
 import { TitleBar } from "./components/TitleBar";
@@ -136,8 +137,8 @@ export function App() {
     return (
       <div className="disconnected">
         <div className="empty">
-          <div className="brand-mark" style={{ width: 40, height: 40, borderRadius: 10 }}>
-            <Bot size={22} />
+          <div className="brand-mark" style={{ width: 44, height: 44, borderRadius: 11 }}>
+            <Logo scale={2} />
           </div>
           <strong>{everConnected ? "Reconnecting to RobotRun…" : "Connecting to RobotRun…"}</strong>
           <span>

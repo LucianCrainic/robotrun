@@ -7,7 +7,8 @@
 // (a second browser window on a wall screen). Esc leaves, F goes full screen.
 // It keeps the screen awake while open, where the browser allows it.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Bot, Expand, Minimize, X } from "lucide-react";
+import { Expand, Minimize, X } from "lucide-react";
+import { Logo } from "./Logo";
 import type { ProjectView, Sections } from "../protocol";
 import { elapsedMs, estimate, familiesOf, finishes, phase, type Finish, useNow, useTiles } from "../derive";
 import { clock, coarse, plural, setView, useStore } from "../store";
@@ -76,7 +77,7 @@ export function Monitor() {
     <div className={`monitor state-${role} ${idleCursor ? "hide-cursor" : ""}`}>
       <header className="mon-head">
         <div className="brand-mark">
-          <Bot size={16} />
+          <Logo scale={2} />
         </div>
         <div className="mon-project">
           <strong>{project.name}</strong>

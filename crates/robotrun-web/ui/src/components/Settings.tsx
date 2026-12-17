@@ -9,7 +9,6 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
-  Bot,
   Check,
   ClipboardPaste,
   Copy,
@@ -67,6 +66,7 @@ import {
   tokens,
 } from "../themes/themes";
 import { normalize } from "../themes/color";
+import { Logo } from "./Logo";
 import { DOCK_ICONS, DOCK_NAMES, docked, movePane, setPaneHidden, shiftPane } from "./Workspace";
 
 /** The theme being edited, shown across the whole app until saved or
@@ -118,7 +118,7 @@ export function Settings() {
       <header className="settings-top">
         <div className="brand">
           <div className="brand-mark">
-            <Bot size={14} />
+            <Logo />
           </div>
           RobotRun
         </div>

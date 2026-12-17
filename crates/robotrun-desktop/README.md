@@ -73,3 +73,8 @@ The window shows the server's own pages, so UI work is the same as for
   the RPM/deb.
 - CI jobs to build the packages. Each package is built on its own OS and CPU
   architecture: the script builds for the machine it runs on.
+
+## Icons
+
+`icons/` is generated from the pixel logo in `docs/brand/build.py`:
+edit its grid, then run `python3 docs/brand/build.py --icons`.
