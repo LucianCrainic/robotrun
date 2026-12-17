@@ -1,0 +1,79 @@
+# robotrun-web
+
+RobotRun in the browser: the Rust engine (`robotrun-core`) runs natively in a
+small local server, and a TypeScript/React UI renders it. Same `Session`,
+same `Engine`, same history, environments and profiles as the TUI and the
+desktop GUI.
+
+```text
+browser (React UI)  ──WebSocket /ws──▶  robotrun-web (axum, 127.0.0.1)
+  renders sections      Command JSON     Host task: Session + Engine
+  sends commands   ◀── state / log ───   discovery, robot child process,
+                        diffs            output.xml, history, environments
+                  ◀── GET /runs/<id>/log.html (run artifacts)
+```
+
+## Build and run
+
+```bash
+cd crates/robotrun-web/ui && pnpm install && pnpm build   # UI → ui/dist
+cargo run -p robotrun-web --release -- examples/demo --open
+```
+
+The UI bundle is embedded into the binary at compile time, so the release
+binary is self-contained. Options: `[PATH]` (else the last opened test suite,
+else `.`), `--port` (default 7878, `0` picks one), `--open`, `--config`,
+`--no-gitignore`, `--python <interpreter>`, `--robot <command>`,
+`--output-dir`.
+
+### UI development with hot reload
+
+```bash
+cargo run -p robotrun-web -- examples/demo       # backend on :7878
+cd crates/robotrun-web/ui && pnpm dev            # UI on :5173, proxies /ws and /runs
+```
+
+Set `ROBOTRUN_WEB=http://127.0.0.1:<port>` for another backend port.
+
+### Smoke test
+
+With a server running on a fast suite, this runs it, switches to another
+project and back, runs again, and checks the console, statuses, artifacts
+and the server's origin and path guards:
+
+```bash
+node crates/robotrun-web/ui/scripts/smoke.mjs 7878 examples/live
+```
+
+## Why a native server, not WebAssembly
+
+The core spawns Robot Framework (`tokio::process`), walks the filesystem
+(`ignore`), and writes run history and project state. A browser's WASM
+sandbox can do none of that, so the engine runs natively and the browser is
+only a view. VS Code is built the same way: a web UI over native processes.
+The same server can be wrapped later in a desktop shell (a system webview
+such as Tauri's WebKitGTK/WKWebView pointed at it) to ship AppImage, RPM,
+deb and dmg packages without changing the UI.
+
+## Design
+
+- **Commands only.** The browser sends `Command`s (`src/wire.rs`, one per
+  core `protocol::Command`) plus a few host requests: source text, opening a
+  project, profiles. It never changes state itself.
+- **Section diffs.** `src/view.rs` serializes the session into independent
+  sections (`tree`, `selection`, `filter`, `statuses`, `results`, `run`,
+  `dialogs`, `history`, `environments`). The host re-sends only the sections
+  whose JSON changed, at most every 60 ms.
+- **Console cursor.** Console lines go out as `(epoch, from, lines)`, so a
+  full 5,000-line buffer never has to be re-sent. The epoch changes with
+  every run and every project.
+- **Atomic project swap.** A `project` message is always followed by a full
+  state; the browser applies both together.
+- **Loopback only.** The server binds `127.0.0.1` and refuses a request
+  whose `Host` or `Origin` is not its own. A page on another site cannot
+  drive it, even through DNS rebinding.
+- **Artifacts** are served by run id from that run's directory only.
+- **Profiles** use the GPUI front-end's file
+  (`<config_home>/robotrun/gui-profiles.toml`), so both list the same suites.
+- **Theme.** The GUI's light and dark tokens as CSS custom properties
+  (`ui/src/theme.css`). The default theme follows the system.

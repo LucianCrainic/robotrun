@@ -1,0 +1,582 @@
+//! What the browser renders: serializable views of the `Session`.
+//!
+//! The project (tests, suites, tree nodes) is sent once per discovery; the
+//! dynamic state is split into sections so the host only re-sends a section
+//! whose JSON changed (`host::Host::flush`).
+use robotrun_core::{
+    environments::{ActiveEnvironment, EnvReason, EnvSource, Environment, Probe},
+    execution::{PlanKind, Scope, results::Status},
+    history::{HistoryEntry, Loaded},
+    model::Project,
+    session::{ReviewBlocked, RunPhase, Session, Verdict},
+    syntax::{LineState, Section, TokenKind, tokenize},
+    tree::NodeKind,
+};
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+use std::{
+    path::Path,
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectView {
+    pub root: String,
+    pub name: String,
+    pub tests: Vec<TestView>,
+    pub suites: Vec<SuiteView>,
+    pub nodes: Vec<NodeView>,
+    /// `(tag, number of tests)`, sorted by tag.
+    pub tags: Vec<(String, usize)>,
+    pub warnings: Vec<String>,
+    pub discovery_ms: f64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestView {
+    pub id: String,
+    pub name: String,
+    pub suite: String,
+    pub path: String,
+    pub line: usize,
+    pub end_line: usize,
+    pub tags: Vec<String>,
+    pub doc: String,
+    pub setup: Option<String>,
+    pub teardown: Option<String>,
+    pub timeout: Option<String>,
+    pub template: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuiteView {
+    pub name: String,
+    pub long_name: String,
+    pub path: String,
+    pub tests: Vec<usize>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeView {
+    pub key: String,
+    pub label: String,
+    pub depth: usize,
+    pub kind: &'static str,
+    pub tests: Vec<usize>,
+    /// Byte range of a leading test code (`T01-TC02`) in `label`, as UTF-16
+    /// offsets are not needed: codes are ASCII.
+    pub code_end: usize,
+    pub title_start: usize,
+}
+
+pub fn project(session: &Session) -> ProjectView {
+    let project = session.project();
+    let rel = |path: &Path| project.relative(path).display().to_string();
+    ProjectView {
+        root: project.root.display().to_string(),
+        name: project_name(project),
+        tests: (project.tests.iter())
+            .map(|test| TestView {
+                id: test.id.clone(),
+                name: test.name.clone(),
+                suite: test.suite_name.clone(),
+                path: rel(&test.path),
+                line: test.start_line,
+                end_line: test.end_line,
+                tags: test.tags.clone(),
+                doc: test.documentation.clone(),
+                setup: test.setup.clone(),
+                teardown: test.teardown.clone(),
+                timeout: test.timeout.clone(),
+                template: test.template.clone(),
+            })
+            .collect(),
+        suites: (project.suites.iter())
+            .map(|suite| SuiteView {
+                name: suite.name.clone(),
+                long_name: suite.long_name.clone(),
+                path: rel(&suite.path),
+                tests: suite.tests.clone(),
+            })
+            .collect(),
+        nodes: (session.tree().nodes().iter())
+            .map(|node| NodeView {
+                key: node.key.clone(),
+                label: node.label.clone(),
+                depth: node.depth,
+                kind: match node.kind {
+                    NodeKind::Directory => "directory",
+                    NodeKind::Suite => "suite",
+                    NodeKind::Test => "test",
+                },
+                tests: node.tests.clone(),
+                code_end: node.code_end,
+                title_start: node.title_start,
+            })
+            .collect(),
+        tags: (project.tags.iter())
+            .map(|(tag, tests)| (tag.clone(), tests.len()))
+            .collect(),
+        warnings: project.warnings.clone(),
+        discovery_ms: project.discovery_elapsed.as_secs_f64() * 1000.0,
+    }
+}
+
+pub fn project_name(project: &Project) -> String {
+    let root = &project.root;
+    let root = if root.is_file() {
+        root.parent().unwrap_or(root)
+    } else {
+        root
+    };
+    root.file_name().map_or_else(
+        || root.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+/// What the host adds to the session's own state.
+pub struct Extra {
+    /// Wall-clock start of the active run, for the browser's ticking clock.
+    pub run_started_ms: Option<u64>,
+    /// The scope or target label of the run that is active or ran last.
+    pub run_label: String,
+}
+
+/// Every dynamic section, keyed by name. Sections are independent JSON values;
+/// the browser merges the ones it receives into its store.
+pub fn sections(session: &Session, extra: &Extra, now: Instant) -> Vec<(&'static str, Value)> {
+    vec![
+        ("tree", tree(session)),
+        ("selection", selection(session)),
+        ("filter", filter(session)),
+        ("statuses", statuses(session)),
+        ("results", results(session)),
+        ("run", run(session, extra, now)),
+        ("dialogs", dialogs(session)),
+        ("history", history(session)),
+        ("environments", environments(session)),
+    ]
+}
+
+fn tree(session: &Session) -> Value {
+    let tree = session.tree();
+    let expanded: Vec<_> = (tree.nodes().iter().enumerate())
+        .filter(|(_, node)| tree.expanded().contains(&node.key))
+        .map(|(index, _)| index)
+        .collect();
+    json!({
+        "generation": tree.generation(),
+        "visible": tree.visible(),
+        "expanded": expanded,
+        "matching": session.matching(),
+    })
+}
+
+fn selection(session: &Session) -> Value {
+    let project = session.project();
+    let mut selected: Vec<usize> = (project.tests.iter().enumerate())
+        .filter(|(_, test)| session.selected().contains(&test.id))
+        .map(|(index, _)| index)
+        .collect();
+    selected.sort_unstable();
+    json!({
+        "selected": selected,
+        "selectedMatching": session.selected_matching(),
+        "scope": scope_name(session.scope()),
+        "scopeLabel": session.scope().to_string(),
+    })
+}
+
+pub fn scope_name(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Selected => "selected",
+        Scope::Matching => "matching",
+        Scope::SelectedMatching => "selectedMatching",
+        Scope::Project => "project",
+    }
+}
+
+fn filter(session: &Session) -> Value {
+    let filter = session.filter();
+    json!({
+        "search": filter.search,
+        "suite": filter.suite,
+        "directory": filter.directory,
+        "expression": filter.expression,
+        "error": session.filter_error(),
+        "editing": session.editing_filter(),
+    })
+}
+
+fn status_char(status: Option<Status>) -> char {
+    match status {
+        Some(Status::Pass) => 'P',
+        Some(Status::Fail) => 'F',
+        Some(Status::Skip) => 'S',
+        None => '.',
+    }
+}
+
+pub fn status_name(status: Status) -> &'static str {
+    match status {
+        Status::Pass => "pass",
+        Status::Fail => "fail",
+        Status::Skip => "skip",
+    }
+}
+
+/// One character per project test (`P`, `F`, `S`, `.`), plus the running test
+/// and which tests the active or last run planned.
+fn statuses(session: &Session) -> Value {
+    let project = session.project();
+    let codes: String = (0..project.tests.len())
+        .map(|test| status_char(session.status_of(test)))
+        .collect();
+    let planned: Vec<usize> = (project.tests.iter().enumerate())
+        .filter(|(_, test)| session.run().planned.contains(&test.id))
+        .map(|(index, _)| index)
+        .collect();
+    json!({
+        "codes": codes,
+        "running": session.running_test(),
+        "planned": planned,
+    })
+}
+
+/// Result details of the viewed run, for tests that have one.
+fn results(session: &Session) -> Value {
+    let project = session.project();
+    let mut out = Map::new();
+    for test in 0..project.tests.len() {
+        if let Some(result) = session.test_result(test) {
+            out.insert(
+                test.to_string(),
+                json!({
+                    "status": status_name(result.status),
+                    "message": result.message,
+                    "elapsedMs": result.elapsed.map(|e| e.as_millis() as u64),
+                    "start": result.start,
+                }),
+            );
+        }
+    }
+    Value::Object(out)
+}
+
+fn verdict_name(verdict: Verdict) -> &'static str {
+    match verdict {
+        Verdict::Running => "running",
+        Verdict::Cancelled => "cancelled",
+        Verdict::ExecutionError => "error",
+        Verdict::Idle => "idle",
+        Verdict::Failed => "failed",
+        Verdict::Passed => "passed",
+    }
+}
+
+fn run(session: &Session, extra: &Extra, now: Instant) -> Value {
+    let run = session.run();
+    let (passed, failed, skipped, planned) = session.progress();
+    let phase = match run.phase {
+        RunPhase::Idle => "idle",
+        RunPhase::Launching => "launching",
+        RunPhase::Running => "running",
+    };
+    let viewed = session.viewed();
+    json!({
+        "phase": phase,
+        "active": run.active(),
+        "verdict": verdict_name(session.viewed_verdict()),
+        "liveVerdict": verdict_name(run.verdict()),
+        "passed": passed,
+        "failed": failed,
+        "skipped": skipped,
+        "planned": planned,
+        // While active the browser ticks from `startedAtMs`.
+        "elapsedMs": session.elapsed(now).as_millis() as u64,
+        "startedAtMs": run.active().then_some(extra.run_started_ms).flatten(),
+        "exitCode": run.exit_code,
+        "resultError": run.result_error,
+        "label": extra.run_label,
+        "viewingActive": session.viewing_active(),
+        "viewedId": viewed.map(|entry| entry.id.clone()),
+        "resultsReset": session.results_reset(),
+        "refreshing": session.refreshing(),
+        "command": run.last_plan.as_ref().map(command_line),
+        "artifacts": artifacts(session),
+    })
+}
+
+/// The run whose `log.html`/`report.html` the dashboard links: the viewed
+/// history run, else the session's last run; nothing while a run is active
+/// or after a reset.
+fn artifacts(session: &Session) -> Option<Value> {
+    if session.run().active() || session.results_reset() {
+        return None;
+    }
+    let dir = match session.viewed() {
+        Some(entry) => entry.dir.clone(),
+        None => session.run().last_plan.as_ref()?.output_dir.clone(),
+    };
+    let id = dir.file_name()?.to_str()?.to_string();
+    Some(json!({
+        "id": id,
+        "dir": dir.display().to_string(),
+        "log": dir.join("log.html").is_file(),
+        "report": dir.join("report.html").is_file(),
+    }))
+}
+
+fn command_line(plan: &robotrun_core::execution::ExecutionPlan) -> String {
+    let quote = |arg: &str| {
+        if arg.is_empty() || arg.contains(|c: char| c.is_whitespace() || "'\"$`\\".contains(c)) {
+            format!("'{}'", arg.replace('\'', r"'\''"))
+        } else {
+            arg.to_string()
+        }
+    };
+    std::iter::once(plan.program.as_str())
+        .chain(plan.args.iter().map(String::as_str))
+        .map(quote)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn dialogs(session: &Session) -> Value {
+    let review = session.review().map(|review| {
+        let target = review.target.as_ref().map(|target| target.label.clone());
+        match &review.plan {
+            Ok(plan) => {
+                let (kind, sources) = match &plan.kind {
+                    PlanKind::Run => ("run", vec![]),
+                    PlanKind::Merge { sources } => ("merge", sources.clone()),
+                };
+                json!({
+                    "ok": true,
+                    "target": target,
+                    "kind": kind,
+                    "sources": sources,
+                    "tests": plan.test_ids.len(),
+                    "scope": scope_name(plan.scope),
+                    "scopeLabel": plan.scope.to_string(),
+                    "filterExpression": plan.filter_expression,
+                    "selectedSuites": plan.selected_suites,
+                    "command": command_line(plan),
+                    "cwd": plan.cwd.display().to_string(),
+                    "outputDir": plan.output_dir.display().to_string(),
+                    "virtualEnv": plan.virtual_env.as_ref().map(|p| p.display().to_string()),
+                })
+            }
+            Err(blocked) => {
+                let error = match blocked {
+                    ReviewBlocked::InvalidFilter(error) | ReviewBlocked::Plan(error) => error,
+                };
+                json!({ "ok": false, "target": target, "error": error })
+            }
+        }
+    });
+    json!({
+        "review": review,
+        "cancelPrompt": session.cancel_prompt().map(|prompt| json!({ "quit": prompt.quit })),
+        "pendingDelete": session.pending_delete(),
+    })
+}
+
+pub fn unix_ms(time: SystemTime) -> Option<u64> {
+    time.duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as u64)
+}
+
+fn history_entry(entry: &HistoryEntry) -> Value {
+    let meta = entry.meta.as_ref();
+    let loaded = match &entry.results {
+        Loaded::NotLoaded => "no",
+        Loaded::Loading => "loading",
+        Loaded::Ready(_) => "ready",
+        Loaded::Failed(_) => "failed",
+    };
+    json!({
+        "id": entry.id,
+        "dir": entry.dir.display().to_string(),
+        "startedMs": entry.started.and_then(unix_ms),
+        "counts": entry.counts.map(|c| json!({
+            "passed": c.passed, "failed": c.failed, "skipped": c.skipped
+        })),
+        "verdict": meta.map(|m| m.verdict.clone()),
+        "scope": meta.map(|m| m.scope.clone()),
+        "elapsedMs": meta.and_then(|m| m.elapsed_ms),
+        "exitCode": meta.and_then(|m| m.exit_code),
+        "planned": meta.map(|m| m.planned.len()),
+        "command": meta.map(|m| m.command.clone()),
+        "environment": meta.and_then(|m| m.environment.as_ref()).map(|env| json!({
+            "name": env.name, "python": env.python, "robot": env.robot,
+        })),
+        "pinned": entry.pinned(),
+        "mergedFrom": entry.merged_from(),
+        "missingSources": entry.missing_sources,
+        "broken": entry.broken,
+        "loaded": loaded,
+        "loadError": match &entry.results { Loaded::Failed(error) => Some(error.clone()), _ => None },
+        "hasLog": entry.log().is_file(),
+        "hasReport": entry.report().is_file(),
+    })
+}
+
+fn history(session: &Session) -> Value {
+    json!({
+        "entries": session.history().iter().map(history_entry).collect::<Vec<_>>(),
+    })
+}
+
+fn source_name(source: EnvSource) -> &'static str {
+    match source {
+        EnvSource::Project => "project",
+        EnvSource::Active => "active",
+        EnvSource::Virtualenvwrapper => "virtualenvwrapper",
+        EnvSource::Pyenv => "pyenv",
+        EnvSource::Poetry => "poetry",
+        EnvSource::Pipenv => "pipenv",
+        EnvSource::Conda => "conda",
+        EnvSource::Hatch => "hatch",
+        EnvSource::Configured => "configured",
+    }
+}
+
+fn reason_name(reason: EnvReason) -> &'static str {
+    match reason {
+        EnvReason::Cli => "command line",
+        EnvReason::Remembered => "remembered",
+        EnvReason::Default => "configured default",
+        EnvReason::Project => "project environment",
+        EnvReason::Active => "active environment",
+        EnvReason::Path => "PATH",
+        EnvReason::Picked => "picked",
+    }
+}
+
+fn environment(env: &Environment, active: bool) -> Value {
+    let (state, python, robot, error) = match &env.probe {
+        Probe::Pending => ("pending", None, None, None),
+        Probe::Ready { python, robot } => ("ready", Some(python.clone()), robot.clone(), None),
+        Probe::Failed(error) => ("failed", None, None, Some(error.clone())),
+    };
+    json!({
+        "name": env.name,
+        "source": source_name(env.source),
+        "root": env.root.display().to_string(),
+        "interpreter": env.interpreter.display().to_string(),
+        "probe": state,
+        "python": python,
+        "robot": robot,
+        "error": error,
+        "active": active,
+    })
+}
+
+fn environments(session: &Session) -> Value {
+    let active_interpreter = match session.environment() {
+        ActiveEnvironment::Environment { interpreter, .. } => Some(interpreter.clone()),
+        _ => None,
+    };
+    let current = match session.environment() {
+        ActiveEnvironment::Resolving => json!({ "kind": "resolving" }),
+        ActiveEnvironment::Environment {
+            interpreter,
+            reason,
+        } => {
+            let env = session.active_environment();
+            json!({
+                "kind": "environment",
+                "interpreter": interpreter.display().to_string(),
+                "name": env.map(|env| env.name.clone()),
+                "robot": env.and_then(|env| match &env.probe {
+                    Probe::Ready { robot, .. } => robot.clone(),
+                    _ => None,
+                }),
+                "python": env.and_then(|env| match &env.probe {
+                    Probe::Ready { python, .. } => Some(python.clone()),
+                    _ => None,
+                }),
+                "reason": reason_name(*reason),
+            })
+        }
+        ActiveEnvironment::Command {
+            program,
+            python,
+            reason,
+        } => json!({
+            "kind": "command",
+            "program": program,
+            "python": python,
+            "reason": reason_name(*reason),
+        }),
+    };
+    json!({
+        "list": (session.environments().iter())
+            .map(|env| environment(env, Some(&env.interpreter) == active_interpreter.as_ref()))
+            .collect::<Vec<_>>(),
+        "current": current,
+        "warning": session.environment_warning(),
+        "scanning": session.environments_scanning(),
+    })
+}
+
+/// A test's source with syntax tokens, highlighted by core's tokenizer.
+pub fn source(session: &Session, test: usize) -> Option<Value> {
+    let test = session.project().tests.get(test)?;
+    let mut state = LineState::in_section(Section::Settings);
+    if test.template.is_some() && !has_template(&test.source) {
+        tokenize("Test Template    Inherited", &mut state);
+    }
+    tokenize("*** Test Cases ***", &mut state);
+    let lines: Vec<Value> = (test.source.lines())
+        .map(|line| {
+            let tokens: Vec<Value> = tokenize(line, &mut state)
+                .into_iter()
+                .map(|token| {
+                    // The browser slices by UTF-16 code units.
+                    let start = line[..token.range.start].encode_utf16().count();
+                    let len = line[token.range.clone()].encode_utf16().count();
+                    json!([start, len, token_name(token.kind)])
+                })
+                .collect();
+            json!({ "text": line, "tokens": tokens })
+        })
+        .collect();
+    Some(json!({
+        "test": session.project().tests.iter().position(|t| t.id == test.id),
+        "startLine": test.start_line,
+        "lines": lines,
+    }))
+}
+
+fn has_template(source: &str) -> bool {
+    source.lines().any(|line| {
+        let cell = line
+            .trim_start_matches([' ', '\t', '|'])
+            .to_ascii_lowercase();
+        cell.starts_with("[template]")
+    })
+}
+
+fn token_name(kind: TokenKind) -> &'static str {
+    match kind {
+        TokenKind::SectionHeader => "header",
+        TokenKind::Setting => "setting",
+        TokenKind::Name => "name",
+        TokenKind::Keyword => "keyword",
+        TokenKind::Argument => "argument",
+        TokenKind::Variable => "variable",
+        TokenKind::Comment => "comment",
+        TokenKind::Continuation => "continuation",
+        TokenKind::Control => "control",
+        TokenKind::Tag => "tag",
+        TokenKind::Separator => "separator",
+    }
+}
