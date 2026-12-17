@@ -120,7 +120,6 @@ deb and dmg packages without changing the UI.
   whose `Host` or `Origin` is not its own. A page on another site cannot
   drive it, even through DNS rebinding.
 - **Artifacts** are served by run id from that run's directory only.
-- **Profiles** use the GPUI front-end's file
-  (`<config_home>/robotrun/gui-profiles.toml`), so both list the same suites.
-- **Theme.** The GUI's light and dark tokens as CSS custom properties
+- **Profiles** are stored in `<config_home>/robotrun/gui-profiles.toml`.
+- **Theme.** The base light and dark tokens are CSS custom properties
   (`ui/src/theme.css`). The default theme follows the system.

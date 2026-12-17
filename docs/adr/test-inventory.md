@@ -321,6 +321,8 @@ New tests:
 
 ## Gate 5 — robotrun-gui: 25 tests (23 at the GUI merge + 2 parity), 0 skipped
 
+> Removed: the GPUI crate and these tests were deleted with the GPUI front-end.
+
 The 253 tests outside the GUI are unchanged. The GUI crate is outside `default-members`;
 run it with `cargo test -p robotrun-gui`. Every GUI test:
 

@@ -1,7 +1,7 @@
-//! Core must stay free of terminal and GUI toolkits (ADR 0001 §2 D1).
+//! Core must stay free of terminal, web and desktop toolkits (ADR 0001 §2 D1).
 use std::{path::Path, process::Command};
 
-const FORBIDDEN: [&str; 3] = ["ratatui", "crossterm", "clap"];
+const FORBIDDEN: [&str; 5] = ["ratatui", "crossterm", "clap", "axum", "tauri"];
 
 #[test]
 fn core_has_no_ui_dependencies() {
@@ -34,7 +34,7 @@ fn core_has_no_ui_dependencies() {
     let offenders: Vec<&str> = names
         .iter()
         .copied()
-        .filter(|name| FORBIDDEN.contains(name) || name.starts_with("gpui"))
+        .filter(|name| FORBIDDEN.contains(name))
         .collect();
     assert!(
         offenders.is_empty(),

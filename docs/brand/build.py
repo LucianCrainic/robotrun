@@ -10,11 +10,11 @@ drawn from it:
   crates/robotrun-web/ui/public/robotrun.svg   the web favicon
   crates/robotrun-web/ui/src/logo.ts      the path the UI draws in its brand mark
 
-With `--icons` it also renders the bitmap icons from robotrun-icon.svg
-(needs rsvg-convert and ImageMagick; the .icns needs macOS's iconutil):
+With `--icons` it also renders the desktop app's bitmap icons from
+robotrun-icon.svg (needs rsvg-convert and ImageMagick; the .icns needs
+macOS's iconutil):
 
   crates/robotrun-desktop/icons/   32x32, 128x128, 128x128@2x, icon.png, icon.icns, icon.ico
-  packaging/icons/                 robotrun.png (512 px), robotrun.icns
 
 Each size is rendered from the SVG rather than scaled down from a large
 PNG, so the pixel edges stay sharp.
@@ -129,7 +129,6 @@ def logo_ts():
 def icons():
     svg = ROOT / "docs/brand/robotrun-icon.svg"
     desktop = ROOT / "crates/robotrun-desktop/icons"
-    packaging = ROOT / "packaging/icons"
 
     def render(size, out):
         subprocess.run(["rsvg-convert", "-w", str(size), "-h", str(size), str(svg), "-o", str(out)], check=True)
@@ -148,11 +147,9 @@ def icons():
             ico.append(str(tmp / f"ico-{size}.png"))
         subprocess.run(["magick", *ico, str(desktop / "icon.ico")], check=True)
         shutil.copy(tmp / "icon.icns", desktop / "icon.icns")
-        shutil.copy(tmp / "icon.icns", packaging / "robotrun.icns")
     for size, name in ((32, "32x32.png"), (128, "128x128.png"), (256, "128x128@2x.png"), (512, "icon.png")):
         render(size, desktop / name)
-    render(512, packaging / "robotrun.png")
-    print("wrote the desktop and packaging icons")
+    print("wrote the desktop icons")
 
 
 def main():

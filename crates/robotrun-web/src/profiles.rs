@@ -1,7 +1,7 @@
 //! Test-suite profiles: a named suite folder and the Python that runs it.
 //!
-//! Same file and format as the GPUI front-end
-//! (`<config_home>/robotrun/gui-profiles.toml`), so both list the same suites:
+//! Stored in `<config_home>/robotrun/gui-profiles.toml` (the name it had
+//! when the earlier desktop front-end introduced it):
 //!
 //! ```toml
 //! last = "API"
@@ -241,7 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn the_file_format_matches_the_gpui_front_end() {
+    fn reads_the_documented_file_format() {
         let text = "last = \"API\"\n\n[[profile]]\nname = \"API\"\nroot = \"/work/api\"\npython = \"/work/api/.venv/bin/python\"\n";
         let all: Profiles = toml::from_str(text).unwrap();
         assert_eq!(

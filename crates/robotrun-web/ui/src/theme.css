@@ -1,5 +1,4 @@
-/* Design tokens: the GPUI front-end's palette (crates/robotrun-gui/src/theme.rs
-   on feature/gui-gpui-kit), as CSS custom properties. `data-theme` on <html>
+/* Design tokens: RobotRun's base palette, as CSS custom properties. `data-theme` on <html>
    is `light` or `dark`; "system" resolves in App.tsx from prefers-color-scheme. */
 
 :root,

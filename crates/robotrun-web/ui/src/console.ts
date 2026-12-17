@@ -1,5 +1,5 @@
-// Classifies Robot Framework console lines for display (the GPUI front-end's
-// console.rs). The text itself is never changed; only how a line is drawn.
+// Classifies Robot Framework console lines for display. The text itself is
+// never changed; only how a line is drawn.
 import type { Role } from "./store";
 
 export type Row =
