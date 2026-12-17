@@ -1,8 +1,9 @@
 name: CI
+# Automatic triggers are disabled for now. To re-enable, restore:
+#   push: {branches: ['**']}   (release tags run CI through the release workflows)
+#   pull_request:
 on:
-  push:
-    branches: ['**']  # Release tags run CI through the release workflows instead.
-  pull_request:
+  workflow_dispatch:
   workflow_call:  # Gate for release-tui.yml and release-gui.yml.
 jobs:
   check:

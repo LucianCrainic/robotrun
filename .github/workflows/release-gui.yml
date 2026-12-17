@@ -12,10 +12,9 @@
 # Ubuntu 22.04 so it runs on glibc 2.35 and newer.
 name: Release GUI
 
+# Automatic triggers are disabled for now. To re-enable, restore:
+#   push: {tags: ['gui-v*'], branches: ['release/**']}
 on:
-  push:
-    tags: ['gui-v*']
-    branches: ['release/**']
   workflow_dispatch:
 
 permissions:
