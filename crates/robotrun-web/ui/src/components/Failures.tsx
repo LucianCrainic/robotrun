@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { CircleCheck, CircleX, RotateCcw } from "lucide-react";
 import { failures } from "../derive";
 import { command, revealTest, useStore } from "../store";
+import { PaneGrip } from "./Workspace";
 
 export function Failures() {
   const project = useStore((s) => s.project)!;
@@ -23,6 +24,7 @@ export function Failures() {
         >
           <RotateCcw size={15} />
         </button>
+        <PaneGrip />
       </div>
       {list.length === 0 ? (
         <div className="empty">

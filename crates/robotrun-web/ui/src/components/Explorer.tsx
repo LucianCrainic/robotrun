@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import type { NodeView, Scope } from "../protocol";
 import { command, focusNode, groupRole, send, testRole, useStore } from "../store";
+import { PaneGrip } from "./Workspace";
 
 const ROW = 28;
 const SCOPES: { value: Scope; label: string }[] = [
@@ -156,6 +157,7 @@ export function Explorer() {
         <button className="icon-btn" title="Collapse every group" onClick={() => command({ kind: "collapseAll" })}>
           <ChevronsDownUp size={15} />
         </button>
+        <PaneGrip />
       </div>
       <div className="subbar">
         <span>

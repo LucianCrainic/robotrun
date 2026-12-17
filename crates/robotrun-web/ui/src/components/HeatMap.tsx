@@ -10,6 +10,7 @@
 //   blocks  suite files packed side by side like a city map (the monitor)
 // With `fit`, the cell size shrinks until everything fits the box (no scroll).
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { usePrefs } from "../prefs";
 
 export interface HeatGroup {
   key: string;
@@ -168,7 +169,7 @@ function usePalette() {
   const [palette, setPalette] = useState(read);
   useEffect(() => {
     const observer = new MutationObserver(() => setPalette(read()));
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-theme-rev"] });
     return () => observer.disconnect();
   }, []);
   return palette;
@@ -229,7 +230,7 @@ export function HeatMap(props: Props) {
   useEffect(() => {
     const before = previous.current;
     previous.current = codes;
-    if (before === null || before.length !== codes.length) return;
+    if (before === null || before.length !== codes.length || usePrefs.getState().reduceMotion) return;
     const now = performance.now();
     let changed = 0;
     for (let test = 0; test < codes.length; test++) {

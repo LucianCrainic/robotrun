@@ -78,7 +78,10 @@ ws.onopen = async () => {
       const epoch = log.epoch;
       send({ type: "openProject", path: other });
       await until("the other project", () => project.root !== home);
-      check(log.lines.length === 0 || log.epoch !== epoch, `${project.name}: no output carried over`);
+      // The new project's (empty) console follows the project message.
+      const emptied = () => log.lines.length === 0 || log.epoch !== epoch;
+      const clean = await until("the other project's console", emptied, 3000).then(() => true, () => false);
+      check(clean, `${project.name}: no output carried over`);
       send({ type: "openProject", path: home });
       await until("the first project again", () => project.root === home);
       await runAll();

@@ -42,6 +42,30 @@ time, and the latest results. `F` toggles full screen and `Esc` closes it.
 While it is open it keeps the screen awake (Screen Wake Lock) and hides an
 idle pointer.
 
+### Settings, themes and layout
+
+The title bar's gear, `⌘,` or `#settings` opens the settings page:
+
+- **Themes.** One light and one dark theme, shown by mode (System, Light,
+  Dark). Built in: RobotRun, Gruvbox, Catppuccin, Tokyo Night, Solarized,
+  Rosé Pine, Everforest, One (dark and light), Nord and Dracula. **Import**
+  a scheme from a file (or paste it, or drop it on the page): a RobotRun or
+  VS Code theme, Base16/Base24, Alacritty, kitty, Ghostty, foot, WezTerm,
+  Xresources, iTerm2 or Windows Terminal. The import opens in the theme
+  editor, which previews the colors across the window, flags hard-to-read
+  ones, and exports a theme as JSON. A theme is 24 colors; the translucent
+  tokens are derived (`ui/src/themes/`).
+- **Layout.** The explorer, dashboard and failures feed each dock left,
+  right, above or below the tabs, or hide. Move them by dragging the grip
+  in a pane's header onto a side of the window, from the grip's menu, or on
+  the Layout page. The title bar's panes button shows and hides them.
+- Test map, console, run and monitor options, and a shortcut list.
+
+Settings are stored by the server in
+`<config_home>/robotrun/web-settings.json`: the desktop app gets a new port
+each launch, so the browser's `localStorage` (per origin) would forget them.
+Every open window follows a change made in another.
+
 ### UI development with hot reload
 
 ```bash

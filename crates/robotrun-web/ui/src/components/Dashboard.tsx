@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import {
   ArrowUpNarrowWide,
   CircleCheck,
@@ -15,7 +15,9 @@ import {
 } from "lucide-react";
 import type { ProjectView } from "../protocol";
 import { artifactUrl, countRoles, elapsedMs, estimate, familiesOf, phase, useNow, useTiles, viewingOlder } from "../derive";
-import { ago, clock, coarse, command, duration, persist, plural, revealTest, saved, setView, timestamp, useStore } from "../store";
+import { ago, clock, coarse, command, duration, plural, revealTest, setView, timestamp, useStore } from "../store";
+import { setPrefs, usePrefs } from "../prefs";
+import { PaneGrip } from "./Workspace";
 import { HeatMap } from "./HeatMap";
 import { TestTip } from "./TestTip";
 
@@ -23,6 +25,11 @@ export function Dashboard() {
   const project = useStore((s) => s.project)!;
   const s = useStore((s) => s.s)!;
   const run = s.run;
+  const failuresHint = usePrefs((p) => {
+    if (p.layout.hidden.includes("failures")) return "see the Results tab";
+    const arrows = { left: "←", right: "→", top: "↑", bottom: "↓" };
+    return `see Failures ${arrows[p.layout.dock.failures]}`;
+  });
   const now = useNow(run.active);
   const elapsed = elapsedMs(s, now);
   const older = viewingOlder(s);
@@ -96,12 +103,12 @@ export function Dashboard() {
           <div className={`hero-icon role-${role} role-bg`}>
             <hero.Icon size={22} />
           </div>
-          <div style={{ flex: 1, minWidth: 0 }}>
+          <div className="hero-text">
             <h1>{hero.title}</h1>
             <p>{subtitle}</p>
           </div>
           {artifacts && (
-            <div style={{ display: "flex", gap: 6 }}>
+            <div style={{ display: "flex", gap: 6, alignSelf: "center" }}>
               {artifacts.log && (
                 <button className="btn primary" onClick={() => setView({ tab: "log" })}>
                   <Eye size={14} /> View log
@@ -114,6 +121,7 @@ export function Dashboard() {
               )}
             </div>
           )}
+          <PaneGrip />
         </div>
         <div className="kpis">
           <Kpi role="pass" label="Passed" value={run.passed} caption={rate === null ? "—" : `${rate}% pass rate`} />
@@ -121,7 +129,7 @@ export function Dashboard() {
             role="fail"
             label="Failed"
             value={run.failed}
-            caption={run.failed === 0 ? "none so far" : "see Failures →"}
+            caption={run.failed === 0 ? "none so far" : failuresHint}
           />
           <Kpi role="skip" label="Skipped" value={run.skipped} caption="" />
           <Kpi role="idle" label="Remaining" value={remaining} caption={`of ${total} planned`} />
@@ -179,9 +187,9 @@ function Kpi(props: { role: string; label: string; value: number | string; capti
 function TestMap({ now }: { now: number }) {
   const project = useStore((s) => s.project)!;
   const s = useStore((s) => s.s)!;
-  const mapView = useStore((s) => s.mapView);
+  const mapView = usePrefs((p) => p.mapView);
   const focused = useStore((s) => s.focused);
-  const [failedFirst, setFailedFirst] = useState(() => saved("mapFailedFirst", false));
+  const failedFirst = usePrefs((p) => p.mapFailedFirst);
   const shown = useTiles(project, s);
   const codes = s.statuses.codes;
   const running = s.run.active ? s.statuses.running : null;
@@ -216,10 +224,7 @@ function TestMap({ now }: { now: number }) {
             <button
               key={value}
               className={mapView === value ? "on" : ""}
-              onClick={() => {
-                persist("mapView", value);
-                setView({ mapView: value });
-              }}
+              onClick={() => setPrefs({ mapView: value })}
             >
               {label}
             </button>
@@ -229,10 +234,7 @@ function TestMap({ now }: { now: number }) {
           <button
             className={`chip-toggle ${failedFirst ? "on" : ""}`}
             title="Put suites with failures at the top"
-            onClick={() => {
-              persist("mapFailedFirst", !failedFirst);
-              setFailedFirst(!failedFirst);
-            }}
+            onClick={() => setPrefs({ mapFailedFirst: !failedFirst })}
           >
             <ArrowUpNarrowWide size={12} /> Failed first
           </button>

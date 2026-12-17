@@ -26,6 +26,7 @@ mod host;
 mod notice;
 mod profiles;
 mod server;
+mod settings;
 mod view;
 mod wire;
 

@@ -210,6 +210,7 @@ export type ServerMessage =
   | { type: "profiles"; profiles: { last: string | null; list: ProfileView[] } | null; error?: string }
   | { type: "suiteEnvironments"; path: string; list: SuiteEnvironment[] }
   | { type: "opening"; name: string }
+  | { type: "settings"; settings: unknown; from?: string | null; error?: string }
   | { type: "runStarted" }
   | { type: "runEnded" }
   | { type: "showOutput" }
@@ -266,4 +267,6 @@ export type ClientMessage =
   | { type: "profiles" }
   | { type: "saveProfile"; editing: string | null; profile: { name: string; root: string; python?: string } }
   | { type: "removeProfile"; name: string }
-  | { type: "discoverEnvironments"; path: string };
+  | { type: "discoverEnvironments"; path: string }
+  | { type: "settings" }
+  | { type: "saveSettings"; settings: unknown; from: string };

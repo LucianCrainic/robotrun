@@ -29,7 +29,6 @@ import {
   command,
   duration,
   groupRole,
-  persist,
   plural,
   revealTest,
   send,
@@ -40,10 +39,11 @@ import {
   useStore,
 } from "../store";
 import { Console } from "./Console";
+import { setPrefs, usePrefs } from "../prefs";
 
 export function Tabs() {
   const tab = useStore((s) => s.tab);
-  const pane = useStore((s) => s.pane);
+  const pane = usePrefs((p) => p.pane);
   const s = useStore((s) => s.s)!;
   const lines = useStore((s) => s.log.lines.length);
   const resultCount = Object.keys(s.results).length;
@@ -57,9 +57,7 @@ export function Tabs() {
   if (artifacts?.log) tabs.push(["log", "Log", ScrollText, null]);
   const current = tab === "log" && !artifacts?.log ? "results" : tab;
   const togglePane = (size: "tall" | "full") => {
-    const next = pane === size ? "split" : size;
-    persist("pane", next);
-    setView({ pane: next });
+    setPrefs({ pane: pane === size ? "split" : size });
   };
 
   return (
@@ -81,7 +79,7 @@ export function Tabs() {
         <div className="tools">
           <button
             className="icon-btn"
-            title={pane === "tall" ? "Show the dashboard again" : "Fold the dashboard away (⌘⇧↩ cycles sizes)"}
+            title={pane === "tall" ? "Show the panes above and below again" : "Fold the panes above and below away (⌘⇧↩ cycles sizes)"}
             onClick={() => togglePane("tall")}
           >
             {pane === "tall" ? <PanelBottom size={15} /> : <PanelBottomOpen size={15} />}

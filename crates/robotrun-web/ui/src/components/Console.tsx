@@ -3,6 +3,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, Copy, Folder, Terminal, TriangleAlert } from "lucide-react";
 import { classify, type Row } from "../console";
 import { toast, useStore } from "../store";
+import { usePrefs } from "../prefs";
 
 export function Console() {
   const log = useStore((s) => s.log);
@@ -10,6 +11,7 @@ export function Console() {
   const rows = useMemo(() => classify(log.lines, log.pending), [log.lines, log.pending]);
   const scroller = useRef<HTMLDivElement>(null);
   const [follow, setFollow] = useState(true);
+  const wrap = usePrefs((p) => p.consoleWrap);
 
   const virtual = useVirtualizer({
     count: rows.length,
@@ -37,7 +39,7 @@ export function Console() {
   return (
     <>
       <div
-        className="console"
+        className={`console ${wrap ? "wrap" : ""}`}
         ref={scroller}
         onScroll={(event) => {
           const el = event.currentTarget;

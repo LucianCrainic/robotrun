@@ -40,6 +40,15 @@ pub enum ClientMessage {
     SetScope {
         scope: String,
     },
+    /// Answered by a `settings` message.
+    Settings,
+    /// Store the UI's preferences and pass them to every other browser;
+    /// `from` lets the sender skip its own echo.
+    SaveSettings {
+        settings: serde_json::Value,
+        #[serde(default)]
+        from: Option<String>,
+    },
 }
 
 #[derive(Debug, Deserialize)]

@@ -5,7 +5,7 @@
 //! session and broadcasts what changed. The session stays single-owner and
 //! synchronous, exactly as the TUI drives it; the browser is only a view.
 use crate::{
-    notice, profiles,
+    notice, profiles, settings,
     view::{self, Extra},
     wire::ClientMessage,
 };
@@ -283,6 +283,22 @@ impl Host {
                 }
                 self.profiles();
             }
+            ClientMessage::Settings => {
+                let message = match settings::load(&Dirs::from_env()) {
+                    Ok(value) => json!({ "type": "settings", "settings": value }),
+                    Err(error) => {
+                        json!({ "type": "settings", "settings": null, "error": format!("{error:#}") })
+                    }
+                };
+                self.send(message);
+            }
+            ClientMessage::SaveSettings {
+                settings: value,
+                from,
+            } => match settings::save(&Dirs::from_env(), &value) {
+                Ok(()) => self.send(json!({ "type": "settings", "settings": value, "from": from })),
+                Err(error) => self.toast(format!("{error:#}"), true),
+            },
             ClientMessage::DiscoverEnvironments { path } => {
                 let out = self.out.clone();
                 let config = self.session.config().environments.clone();

@@ -11,10 +11,9 @@ import type {
   SuiteEnvironment,
 } from "./protocol";
 
+import { onDisconnect, receiveSettings, usePrefs } from "./prefs";
+
 export type Tab = "details" | "console" | "results" | "history" | "log";
-export type PaneSize = "split" | "tall" | "full";
-export type MapView = "family" | "whole";
-export type ThemePref = "system" | "light" | "dark";
 
 export interface Toast {
   id: number;
@@ -54,33 +53,18 @@ interface Store {
   // View state: the browser's own, never sent to the session.
   focused: string | null;
   tab: Tab;
-  pane: PaneSize;
-  mapView: MapView;
   runMarks: string[];
-  theme: ThemePref;
   envPicker: boolean;
-  /** Monitor mode (the wall dashboard); mirrored in the URL as `#monitor`. */
+  /** Monitor mode (the wall dashboard) and the settings page; mirrored in
+   * the URL as `#monitor` and `#settings`. */
   monitor: boolean;
+  settings: boolean;
+  /** Settings section shown (`#settings/layout`). */
+  settingsSection: string;
   suitesSheet: boolean;
   /** Bumped to ask the explorer to scroll the focused row into view. */
   reveal: number;
 }
-
-export const saved = <T,>(key: string, fallback: T): T => {
-  try {
-    const value = localStorage.getItem(`robotrun.${key}`);
-    return value === null ? fallback : (JSON.parse(value) as T);
-  } catch {
-    return fallback;
-  }
-};
-export const persist = (key: string, value: unknown) => {
-  try {
-    localStorage.setItem(`robotrun.${key}`, JSON.stringify(value));
-  } catch {
-    /* private mode */
-  }
-};
 
 export const useStore = create<Store>(() => ({
   connected: false,
@@ -99,12 +83,9 @@ export const useStore = create<Store>(() => ({
   opening: null,
   focused: null,
   tab: "details",
-  pane: saved<PaneSize>("pane", "split"),
-  mapView: saved<MapView>("mapView", "family"),
   runMarks: [],
-  theme: saved<ThemePref>("theme", "system"),
   envPicker: false,
-  monitor: location.hash === "#monitor",
+  ...fromHash(),
   suitesSheet: false,
   reveal: 0,
 }));
@@ -140,12 +121,14 @@ export function connect() {
     retry = 0;
     set({ connected: true, everConnected: true });
     send({ type: "profiles" });
+    send({ type: "settings" });
   };
   ws.onmessage = (event) => receive(JSON.parse(event.data as string) as ServerMessage);
   ws.onclose = () => {
     if (socket !== ws) return;
     socket = null;
     pendingProject = null;
+    onDisconnect();
     set({ connected: false, seq: -1 });
     // Back off up to 3 s; the server may be restarting.
     setTimeout(connect, Math.min(3000, 250 * 2 ** retry++));
@@ -217,11 +200,16 @@ function receive(message: ServerMessage) {
     case "opening":
       set({ opening: message.name });
       break;
+    case "settings":
+      receiveSettings(message.settings, message.from ?? undefined, message.error);
+      break;
     case "runStarted":
-      set({ tab: "console", runMarks: [] });
+      set((state) => ({ tab: usePrefs.getState().autoConsole ? "console" : state.tab, runMarks: [] }));
       break;
     case "runEnded":
-      set((state) => ({ tab: state.tab === "console" ? "results" : state.tab }));
+      set((state) => ({
+        tab: state.tab === "console" && usePrefs.getState().autoResults ? "results" : state.tab,
+      }));
       break;
     case "showOutput":
       set({ tab: "console" });
@@ -264,21 +252,25 @@ function receiveLog(
 
 // ---- helpers ----
 
+/** The full-page views the URL names: `#monitor`, `#settings[/section]`. */
+function fromHash() {
+  const [page, section] = location.hash.slice(1).split("/");
+  return { monitor: page === "monitor", settings: page === "settings", settingsSection: section || "appearance" };
+}
+
 export function setView(partial: Partial<Store>) {
+  // Monitor and settings are pages of their own: one at a time.
+  if (partial.monitor) partial = { ...partial, settings: false };
+  if (partial.settings) partial = { ...partial, monitor: false };
   set(partial);
-  if (partial.monitor !== undefined) {
-    const hash = partial.monitor ? "#monitor" : "";
+  if (partial.monitor !== undefined || partial.settings !== undefined || partial.settingsSection !== undefined) {
+    const { monitor, settings, settingsSection } = get();
+    const hash = monitor ? "#monitor" : settings ? `#settings/${settingsSection}` : "";
     if (location.hash !== hash) history.replaceState(null, "", `${location.pathname}${location.search}${hash}`);
   }
-  if (partial.mapView) persist("mapView", partial.mapView);
 }
 
-window.addEventListener("hashchange", () => set({ monitor: location.hash === "#monitor" }));
-
-export function setTheme(theme: ThemePref) {
-  persist("theme", theme);
-  set({ theme });
-}
+window.addEventListener("hashchange", () => set(fromHash()));
 
 export function focusNode(key: string | null, reveal = false) {
   set((state) => ({ focused: key, reveal: reveal ? state.reveal + 1 : state.reveal }));

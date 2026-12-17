@@ -11,13 +11,16 @@ import { Bot, Expand, Minimize, X } from "lucide-react";
 import type { ProjectView, Sections } from "../protocol";
 import { elapsedMs, estimate, familiesOf, finishes, phase, type Finish, useNow, useTiles } from "../derive";
 import { clock, coarse, plural, setView, useStore } from "../store";
+import { setPrefs, usePrefs } from "../prefs";
 import { type HeatGroup, HeatMap } from "./HeatMap";
 import { TestTip } from "./TestTip";
 
 export function Monitor() {
   const project = useStore((s) => s.project)!;
   const s = useStore((s) => s.s)!;
-  const mapView = useStore((s) => s.mapView);
+  const mapView = usePrefs((p) => p.mapView);
+  const cards = usePrefs((p) => p.monitorCards);
+  const wakeLock = usePrefs((p) => p.monitorWakeLock);
   const now = useNow(true, 1000);
   const run = s.run;
   const elapsed = elapsedMs(s, now);
@@ -34,7 +37,7 @@ export function Monitor() {
   const timeline = useMemo(() => finishes(s), [s.timeline, s.results, s.run.viewedId, s.run.active, s.run.viewingActive]); // eslint-disable-line react-hooks/exhaustive-deps
   const [fullscreen, setFullscreen] = useState(!!document.fullscreenElement);
   const idleCursor = useIdleCursor();
-  useWakeLock();
+  useWakeLock(wakeLock);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -132,13 +135,13 @@ export function Monitor() {
         </div>
       </section>
 
-      <main className="mon-body">
+      <main className={`mon-body ${Object.values(cards).some(Boolean) ? "" : "solo"}`}>
         <div className="mon-map">
           <div className="mon-label">
             {mapView === "whole" ? "Whole suite" : `${plural(groups.length, "suite file")}`}
             <span className="mon-switch">
               {(["family", "whole"] as const).map((value) => (
-                <button key={value} className={mapView === value ? "on" : ""} onClick={() => setView({ mapView: value })}>
+                <button key={value} className={mapView === value ? "on" : ""} onClick={() => setPrefs({ mapView: value })}>
                   {value === "family" ? "By family" : "Whole suite"}
                 </button>
               ))}
@@ -158,12 +161,14 @@ export function Monitor() {
             />
           )}
         </div>
-        <aside className="mon-side">
-          <NowRunning project={project} s={s} test={runningTest} now={now} />
-          <Failures project={project} s={s} timeline={timeline} now={now} />
-          <Pace timeline={timeline} now={now} active={run.active} startedAt={run.startedAtMs} />
-          <Latest project={project} timeline={timeline} now={now} />
-        </aside>
+        {Object.values(cards).some(Boolean) && (
+          <aside className="mon-side">
+            {cards.now && <NowRunning project={project} s={s} test={runningTest} now={now} />}
+            {cards.failures && <Failures project={project} s={s} timeline={timeline} now={now} />}
+            {cards.pace && <Pace timeline={timeline} now={now} active={run.active} startedAt={run.startedAtMs} />}
+            {cards.latest && <Latest project={project} timeline={timeline} now={now} />}
+          </aside>
+        )}
       </main>
     </div>
   );
@@ -363,8 +368,9 @@ function useIdleCursor() {
 }
 
 /** Keep the display on while the monitor is open (Screen Wake Lock API). */
-function useWakeLock() {
+function useWakeLock(enabled: boolean) {
   useEffect(() => {
+    if (!enabled) return;
     let lock: { release: () => Promise<void> } | null = null;
     let gone = false;
     const take = async () => {
@@ -388,5 +394,5 @@ function useWakeLock() {
       document.removeEventListener("visibilitychange", onVisible);
       void lock?.release().catch(() => {});
     };
-  }, []);
+  }, [enabled]);
 }

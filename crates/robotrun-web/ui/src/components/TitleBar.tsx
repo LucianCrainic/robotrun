@@ -1,6 +1,25 @@
-import { Bot, ChevronsUpDown, Loader2, Monitor, MonitorPlay, Moon, Package, Sun, TriangleAlert } from "lucide-react";
+import { useRef, useState } from "react";
+import {
+  Bot,
+  ChevronsUpDown,
+  Eye,
+  EyeOff,
+  LayoutDashboard,
+  Loader2,
+  Monitor,
+  MonitorPlay,
+  Moon,
+  Package,
+  RotateCcw,
+  Settings,
+  Settings2,
+  Sun,
+  TriangleAlert,
+} from "lucide-react";
 import { phase } from "../derive";
-import { send, setTheme, setView, type ThemePref, useStore } from "../store";
+import { send, setView, useStore } from "../store";
+import { DEFAULT_LAYOUT, PANE_NAMES, PANES, setPrefs, type ThemePref, usePrefs } from "../prefs";
+import { DOCK_ICONS, DOCK_NAMES, Menu, setPaneHidden } from "./Workspace";
 
 /** `/work/.env/bin/python` → `.env`; a bare program stays as it is. */
 function pythonLabel(program: string) {
@@ -12,7 +31,7 @@ function pythonLabel(program: string) {
 export function TitleBar() {
   const project = useStore((s) => s.project)!;
   const s = useStore((s) => s.s)!;
-  const theme = useStore((s) => s.theme);
+  const theme = usePrefs((p) => p.mode);
   const opening = useStore((s) => s.opening);
   const profiles = useStore((s) => s.profiles);
   const open = profiles?.list.find((p) => p.open);
@@ -91,12 +110,71 @@ export function TitleBar() {
             className={theme === value ? "on" : ""}
             title={label}
             aria-label={label}
-            onClick={() => setTheme(value)}
+            onClick={() => setPrefs({ mode: value })}
           >
             <Icon size={13} />
           </button>
         ))}
       </div>
+      <PanesButton />
+      <button className="icon-btn" title="Settings (⌘,)" aria-label="Settings" onClick={() => setView({ settings: true })}>
+        <Settings size={16} />
+      </button>
     </div>
+  );
+}
+
+/** Show or hide panes, reset the layout. */
+function PanesButton() {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const layout = usePrefs((p) => p.layout);
+  const pane = usePrefs((p) => p.pane);
+  return (
+    <>
+      <button
+        ref={anchor}
+        className={`icon-btn ${open ? "on" : ""}`}
+        title="Panes: show, hide and reset the layout"
+        aria-label="Panes"
+        aria-haspopup="menu"
+        onClick={() => setOpen(!open)}
+      >
+        <LayoutDashboard size={16} />
+      </button>
+      {open && (
+        <Menu anchor={anchor} onClose={() => setOpen(false)}>
+          <div className="menu-label">Panes</div>
+          {PANES.map((id) => {
+            const hidden = layout.hidden.includes(id);
+            const Icon = DOCK_ICONS[layout.dock[id]];
+            return (
+              <button key={id} role="menuitemcheckbox" aria-checked={!hidden} onClick={() => setPaneHidden(id, !hidden)}>
+                {hidden ? <EyeOff size={14} /> : <Eye size={14} />}
+                <span style={{ opacity: hidden ? 0.6 : 1 }}>{PANE_NAMES[id]}</span>
+                <span className="end hint">
+                  <Icon size={12} /> {DOCK_NAMES[layout.dock[id]]}
+                </span>
+              </button>
+            );
+          })}
+          <div className="menu-sep" />
+          {pane !== "split" && (
+            <button role="menuitem" onClick={() => setPrefs({ pane: "split" })}>
+              <Eye size={14} /> Leave focus mode
+            </button>
+          )}
+          <button
+            role="menuitem"
+            onClick={() => setPrefs((p) => ({ layout: DEFAULT_LAYOUT, pane: "split", sizes: { ...p.sizes, left: 380, right: 320, top: 470, bottom: 300 } }))}
+          >
+            <RotateCcw size={14} /> Reset layout
+          </button>
+          <button role="menuitem" onClick={() => setView({ settings: true, settingsSection: "layout" })}>
+            <Settings2 size={14} /> Layout settings…
+          </button>
+        </Menu>
+      )}
+    </>
   );
 }
