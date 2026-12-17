@@ -1,0 +1,36 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "RobotRun",
+  "mainBinaryName": "robotrun-desktop",
+  "identifier": "io.github.luciancrainic.robotrun",
+  "build": {
+    "frontendDist": "../robotrun-web/ui/dist"
+  },
+  "app": {
+    "windows": [],
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg", "rpm", "deb", "appimage"],
+    "category": "DeveloperTool",
+    "shortDescription": "Explore, filter and run Robot Framework tests",
+    "longDescription": "RobotRun discovers Robot Framework suites, filters them by name and tag expressions, runs them in the Python environment you pick and keeps every run's results, log and report.",
+    "copyright": "MIT License",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "linux": {
+      "deb": { "depends": [] },
+      "rpm": { "depends": [] },
+      "appimage": { "bundleMediaFramework": false }
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    }
+  }
+}

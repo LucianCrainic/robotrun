@@ -9,7 +9,7 @@ use crate::{
     view::{self, Extra},
     wire::ClientMessage,
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 use robotrun_core::{
     config::{Config, ConfigOverrides},
     dirs::Dirs,
@@ -22,7 +22,10 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant, SystemTime},
 };
 use tokio::{
@@ -86,6 +89,22 @@ pub async fn open(path: &Path, python: Option<PathBuf>, options: &OpenOptions) -
     })
 }
 
+/// When each test of the live run finished, recorded as statuses change.
+/// The browser draws throughput and the latest results from it, also when
+/// it connects hours into a run (its own clock would start empty).
+#[derive(Default)]
+struct Timeline {
+    /// Bumped by every run; the browser replaces its copy when it changes.
+    run: u64,
+    /// (test, status code, unix ms), in finishing order.
+    events: Vec<(usize, char, u64)>,
+    /// Events already broadcast.
+    sent: usize,
+    /// Status codes at the last check.
+    codes: String,
+    running: Option<usize>,
+}
+
 /// Tracks console lines so browsers receive only new ones.
 #[derive(Default)]
 struct LogTrack {
@@ -107,6 +126,9 @@ pub struct Host {
     options: OpenOptions,
     /// Last broadcast JSON per state section.
     sent: HashMap<&'static str, String>,
+    /// Each test's result JSON as last broadcast (results go out as patches).
+    sent_results: HashMap<usize, String>,
+    timeline: Timeline,
     seq: u64,
     log: LogTrack,
     extra: Extra,
@@ -117,10 +139,12 @@ pub struct Host {
     last_flush: Instant,
     /// A project being opened in the background.
     opening: Option<(String, oneshot::Receiver<Result<Opened>>)>,
+    /// Shared with the embedder (`Running::run_active`).
+    active: Arc<AtomicBool>,
 }
 
 impl Host {
-    pub fn new(opened: Opened, options: OpenOptions) -> Self {
+    pub fn new(opened: Opened, options: OpenOptions, active: Arc<AtomicBool>) -> Self {
         let (engine, events) = Engine::spawn();
         let (out, _) = broadcast::channel(1024);
         let mut host = Self {
@@ -130,17 +154,17 @@ impl Host {
             out,
             options,
             sent: HashMap::new(),
+            sent_results: HashMap::new(),
+            timeline: Timeline::default(),
             seq: 0,
             log: LogTrack::default(),
-            extra: Extra {
-                run_started_ms: None,
-                run_label: String::new(),
-            },
+            extra: Extra::default(),
             project_version: 1,
             project_dirty: false,
             dirty: true,
             last_flush: Instant::now(),
             opening: None,
+            active,
         };
         let effects = host.session.restore(opened.restore, Instant::now());
         host.route(effects);
@@ -327,10 +351,7 @@ impl Host {
             epoch: self.log.epoch + 1,
             ..LogTrack::default()
         };
-        self.extra = Extra {
-            run_started_ms: None,
-            run_label: String::new(),
-        };
+        self.extra = Extra::default();
         self.project_version += 1;
         self.project_dirty = true;
         self.sent.clear();
@@ -382,6 +403,8 @@ impl Host {
     }
 
     fn route(&mut self, effects: Vec<Effect>) {
+        self.active
+            .store(self.session.run().active(), Ordering::Relaxed);
         for effect in effects {
             if effect.is_engine() {
                 self.engine.execute(effect);
@@ -411,6 +434,12 @@ impl Host {
                         pending_sent: None,
                     };
                     self.extra.run_started_ms = view::unix_ms(SystemTime::now());
+                    self.extra.running_since_ms = None;
+                    self.timeline = Timeline {
+                        run: self.timeline.run + 1,
+                        codes: view::status_codes(&self.session),
+                        ..Timeline::default()
+                    };
                     self.extra.run_label = (self.session.run().last_plan.as_ref())
                         .map(|plan| plan.scope.to_string())
                         .unwrap_or_default();
@@ -439,11 +468,16 @@ impl Host {
     fn full(&mut self) -> Vec<Outgoing> {
         let now = Instant::now();
         let mut messages = vec![self.project_message()];
-        let sections: serde_json::Map<String, Value> =
+        let mut sections: serde_json::Map<String, Value> =
             view::sections(&self.session, &self.extra, now)
                 .into_iter()
                 .map(|(name, value)| (name.to_string(), value))
                 .collect();
+        let results = view::result_entries(&self.session)
+            .into_iter()
+            .map(|(test, value)| (test.to_string(), value));
+        sections.insert("results".into(), Value::Object(results.collect()));
+        sections.insert("timeline".into(), self.timeline_section(0));
         messages.push(
             json!({ "type": "state", "seq": self.seq, "full": true, "sections": sections })
                 .to_string()
@@ -500,6 +534,7 @@ impl Host {
         let full = std::mem::take(&mut self.project_dirty);
         if full {
             self.sent.clear();
+            self.sent_results.clear();
             let message = self.project_message();
             let _ = self.out.send(message);
         }
@@ -515,6 +550,13 @@ impl Host {
                 self.sent.insert(name, text);
                 changed.insert(name.to_string(), value);
             }
+        }
+        self.diff_results(full, &mut changed);
+        self.track_timeline();
+        if full || self.timeline.sent < self.timeline.events.len() {
+            let from = if full { 0 } else { self.timeline.sent };
+            changed.insert("timeline".into(), self.timeline_section(from));
+            self.timeline.sent = self.timeline.events.len();
         }
         if !changed.is_empty() {
             self.seq += 1;
@@ -534,16 +576,89 @@ impl Host {
     }
 }
 
-/// Start the host on the current runtime; returns its request channel.
-pub fn spawn(opened: Opened, options: OpenOptions) -> mpsc::Sender<Request> {
-    let (requests, inbox) = mpsc::channel(256);
-    let host = Host::new(opened, options);
-    tokio::spawn(host.run(inbox));
-    requests
+impl Host {
+    /// Record the tests that finished, and when the running one started.
+    fn track_timeline(&mut self) {
+        if !self.session.run().active() {
+            return;
+        }
+        let now = view::unix_ms(SystemTime::now()).unwrap_or_default();
+        let codes = view::status_codes(&self.session);
+        if codes != self.timeline.codes {
+            let before = self.timeline.codes.as_bytes();
+            for (test, code) in codes.bytes().enumerate() {
+                if code != b'.' && before.get(test) != Some(&code) {
+                    self.timeline.events.push((test, code as char, now));
+                }
+            }
+            self.timeline.codes = codes;
+        }
+        let running = self.session.running_test();
+        if running != self.timeline.running {
+            self.timeline.running = running;
+            self.extra.running_since_ms = running.map(|_| now);
+        }
+    }
+
+    fn timeline_section(&self, from: usize) -> Value {
+        let events: Vec<Value> = self.timeline.events[from.min(self.timeline.events.len())..]
+            .iter()
+            .map(|&(test, code, at)| json!([test, code.to_string(), at]))
+            .collect();
+        json!({ "run": self.timeline.run, "from": from, "events": events })
+    }
+
+    /// `results` whole when `full`, else `resultsPatch`: the tests whose
+    /// result changed (`set`) or went away (`remove`) since the last flush.
+    /// Both operations are idempotent, so a client that joined in between
+    /// (and got the current results whole) can apply the patch too.
+    fn diff_results(&mut self, full: bool, changed: &mut serde_json::Map<String, Value>) {
+        let entries = view::result_entries(&self.session);
+        if full {
+            self.sent_results.clear();
+            let mut all = serde_json::Map::new();
+            for (test, value) in entries {
+                self.sent_results.insert(test, value.to_string());
+                all.insert(test.to_string(), value);
+            }
+            changed.insert("results".into(), Value::Object(all));
+            return;
+        }
+        let mut set = serde_json::Map::new();
+        let mut seen = std::collections::HashSet::with_capacity(entries.len());
+        for (test, value) in entries {
+            seen.insert(test);
+            let text = value.to_string();
+            if self.sent_results.get(&test) != Some(&text) {
+                self.sent_results.insert(test, text);
+                set.insert(test.to_string(), value);
+            }
+        }
+        let mut remove: Vec<usize> = (self.sent_results.keys())
+            .filter(|test| !seen.contains(test))
+            .copied()
+            .collect();
+        remove.sort_unstable();
+        for test in &remove {
+            self.sent_results.remove(test);
+        }
+        if !set.is_empty() || !remove.is_empty() {
+            changed.insert(
+                "resultsPatch".into(),
+                json!({ "set": set, "remove": remove }),
+            );
+        }
+    }
 }
 
-/// Resolve `path` for opening, with a readable error.
-pub fn resolve(path: &Path) -> Result<PathBuf> {
-    path.canonicalize()
-        .with_context(|| format!("Cannot open {}", path.display()))
+/// Start the host on the current runtime; returns its request channel.
+pub fn spawn(
+    opened: Opened,
+    options: OpenOptions,
+    active: Arc<AtomicBool>,
+) -> mpsc::Sender<Request> {
+    let (requests, inbox) = mpsc::channel(256);
+    let host = Host::new(opened, options, active);
+    tokio::spawn(host.run(inbox));
+    requests
 }

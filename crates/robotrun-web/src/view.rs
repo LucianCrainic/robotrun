@@ -13,7 +13,7 @@ use robotrun_core::{
     tree::NodeKind,
 };
 use serde::Serialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::{
     path::Path,
     time::{Instant, SystemTime, UNIX_EPOCH},
@@ -140,11 +140,14 @@ pub fn project_name(project: &Project) -> String {
 }
 
 /// What the host adds to the session's own state.
+#[derive(Default)]
 pub struct Extra {
     /// Wall-clock start of the active run, for the browser's ticking clock.
     pub run_started_ms: Option<u64>,
     /// The scope or target label of the run that is active or ran last.
     pub run_label: String,
+    /// Wall-clock time the test now running started.
+    pub running_since_ms: Option<u64>,
 }
 
 /// Every dynamic section, keyed by name. Sections are independent JSON values;
@@ -155,7 +158,7 @@ pub fn sections(session: &Session, extra: &Extra, now: Instant) -> Vec<(&'static
         ("selection", selection(session)),
         ("filter", filter(session)),
         ("statuses", statuses(session)),
-        ("results", results(session)),
+        ("plan", plan(session)),
         ("run", run(session, extra, now)),
         ("dialogs", dialogs(session)),
         ("history", history(session)),
@@ -233,39 +236,50 @@ pub fn status_name(status: Status) -> &'static str {
 /// One character per project test (`P`, `F`, `S`, `.`), plus the running test
 /// and which tests the active or last run planned.
 fn statuses(session: &Session) -> Value {
-    let project = session.project();
-    let codes: String = (0..project.tests.len())
+    let codes = status_codes(session);
+    json!({
+        "codes": codes,
+        "running": session.running_test(),
+    })
+}
+
+/// One character per test: `P`, `F`, `S` or `.` (no status).
+pub fn status_codes(session: &Session) -> String {
+    (0..session.project().tests.len())
         .map(|test| status_char(session.status_of(test)))
-        .collect();
+        .collect()
+}
+
+/// The tests the run planned, in project order: changes once per run, so it
+/// is its own section and not resent with every status change.
+fn plan(session: &Session) -> Value {
+    let project = session.project();
     let planned: Vec<usize> = (project.tests.iter().enumerate())
         .filter(|(_, test)| session.run().planned.contains(&test.id))
         .map(|(index, _)| index)
         .collect();
-    json!({
-        "codes": codes,
-        "running": session.running_test(),
-        "planned": planned,
-    })
+    json!({ "planned": planned })
 }
 
-/// Result details of the viewed run, for tests that have one.
-fn results(session: &Session) -> Value {
+/// Result details of the viewed run, for tests that have one. The host sends
+/// them whole to a new client and as per-test patches after that: a long run
+/// would otherwise resend every earlier result each time a test finishes.
+pub fn result_entries(session: &Session) -> Vec<(usize, Value)> {
     let project = session.project();
-    let mut out = Map::new();
-    for test in 0..project.tests.len() {
-        if let Some(result) = session.test_result(test) {
-            out.insert(
-                test.to_string(),
+    (0..project.tests.len())
+        .filter_map(|test| {
+            let result = session.test_result(test)?;
+            Some((
+                test,
                 json!({
                     "status": status_name(result.status),
                     "message": result.message,
                     "elapsedMs": result.elapsed.map(|e| e.as_millis() as u64),
                     "start": result.start,
                 }),
-            );
-        }
-    }
-    Value::Object(out)
+            ))
+        })
+        .collect()
 }
 
 fn verdict_name(verdict: Verdict) -> &'static str {
@@ -300,6 +314,7 @@ fn run(session: &Session, extra: &Extra, now: Instant) -> Value {
         // While active the browser ticks from `startedAtMs`.
         "elapsedMs": session.elapsed(now).as_millis() as u64,
         "startedAtMs": run.active().then_some(extra.run_started_ms).flatten(),
+        "runningSinceMs": run.active().then_some(extra.running_since_ms).flatten(),
         "exitCode": run.exit_code,
         "resultError": run.result_error,
         "label": extra.run_label,

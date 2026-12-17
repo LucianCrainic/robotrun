@@ -1,4 +1,4 @@
-import { Bot, ChevronsUpDown, Loader2, Monitor, Moon, Package, Sun, TriangleAlert } from "lucide-react";
+import { Bot, ChevronsUpDown, Loader2, Monitor, MonitorPlay, Moon, Package, Sun, TriangleAlert } from "lucide-react";
 import { phase } from "../derive";
 import { send, setTheme, setView, type ThemePref, useStore } from "../store";
 
@@ -71,6 +71,13 @@ export function TitleBar() {
           </span>
         )}
       </div>
+      <button
+        className="btn sm monitor-btn"
+        title="Monitor mode: a full-screen live dashboard for long runs (M)"
+        onClick={() => setView({ monitor: true })}
+      >
+        <MonitorPlay size={14} /> Monitor
+      </button>
       <div className="segmented" role="radiogroup" aria-label="Theme">
         {(
           [

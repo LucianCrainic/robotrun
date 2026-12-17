@@ -61,8 +61,12 @@ export interface Sections {
     editing: boolean;
   };
   /** `codes[i]`: `P`, `F`, `S` or `.` for project test `i`. */
-  statuses: { codes: string; running: number | null; planned: number[] };
-  results: Record<string, { status: ResultStatus; message: string; elapsedMs: number | null; start: string | null }>;
+  statuses: { codes: string; running: number | null };
+  /** The tests the active or last run planned, in project order. */
+  plan: { planned: number[] };
+  results: Record<string, TestResultView>;
+  /** When each test of the live run finished: `[test, code, unix ms]`. */
+  timeline: { run: number; from: number; events: TimelineEvent[] };
   run: {
     phase: "idle" | "launching" | "running";
     active: boolean;
@@ -74,6 +78,8 @@ export interface Sections {
     planned: number;
     elapsedMs: number;
     startedAtMs: number | null;
+    /** Wall-clock start of the test now running. */
+    runningSinceMs: number | null;
     exitCode: number | null;
     resultError: string | null;
     label: string;
@@ -99,6 +105,21 @@ export interface Sections {
     warning: string | null;
     scanning: boolean;
   };
+}
+
+export interface TestResultView {
+  status: ResultStatus;
+  message: string;
+  elapsedMs: number | null;
+  start: string | null;
+}
+
+export type TimelineEvent = [test: number, code: "P" | "F" | "S", at: number];
+
+/** Per-test result changes since the previous state message. */
+export interface ResultsPatch {
+  set: Record<string, TestResultView>;
+  remove: number[];
 }
 
 export type Review =
@@ -182,7 +203,7 @@ export interface SuiteEnvironment {
 
 export type ServerMessage =
   | { type: "project"; version: number; project: ProjectView }
-  | { type: "state"; seq: number; full?: boolean; sections: Partial<Sections> }
+  | { type: "state"; seq: number; full?: boolean; sections: Partial<Sections> & { resultsPatch?: ResultsPatch } }
   | { type: "log"; epoch: number; from: number; lines: [boolean, string][]; pending: [boolean, string] | null }
   | { type: "toast"; text: string; error: boolean }
   | { type: "source"; source: SourceView | null }

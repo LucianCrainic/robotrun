@@ -1,21 +1,8 @@
-//! `robotrun-web`: RobotRun's engine behind a local web UI.
-//!
-//! The Rust core (discovery, planning, the Robot process, results, history)
-//! runs natively in this process; the browser renders the session and sends
-//! commands over a WebSocket. The same server can later sit inside a desktop
-//! shell (a system webview pointed at it), unchanged.
-use anyhow::{Context, Result};
+//! `robotrun-web`: RobotRun in the browser (see the library for the server).
+use anyhow::Result;
 use clap::Parser;
-use robotrun_core::{config::ConfigOverrides, dirs::Dirs};
-use std::{net::SocketAddr, path::PathBuf, time::Duration};
-use tokio::sync::oneshot;
-
-mod host;
-mod notice;
-mod profiles;
-mod server;
-mod view;
-mod wire;
+use robotrun_web::{ConfigOverrides, OpenOptions};
+use std::{path::PathBuf, time::Duration};
 
 #[derive(Debug, Parser)]
 #[command(name = "robotrun-web", version, about = "RobotRun in the browser")]
@@ -45,16 +32,6 @@ struct Cli {
     output_dir: Option<PathBuf>,
 }
 
-/// `~` and `~/…` against the home directory.
-pub fn expand_home(path: &str) -> String {
-    let home = Dirs::from_env().home;
-    match path.strip_prefix('~') {
-        Some("") => home.display().to_string(),
-        Some(rest) if rest.starts_with('/') => format!("{}{rest}", home.display()),
-        _ => path.to_string(),
-    }
-}
-
 fn main() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -66,7 +43,7 @@ fn main() -> Result<()> {
 
 async fn run() -> Result<()> {
     let cli = Cli::parse();
-    let options = host::OpenOptions {
+    let options = OpenOptions {
         config: cli.config.clone(),
         no_gitignore: cli.no_gitignore,
         overrides: ConfigOverrides {
@@ -76,51 +53,24 @@ async fn run() -> Result<()> {
             ..Default::default()
         },
     };
-    // Without a path: the test suite opened last, as the desktop GUI does.
-    let (path, python) = match &cli.path {
-        Some(path) => (path.clone(), None),
-        None => match profiles::Profiles::load(&Dirs::from_env()) {
-            Ok(all) => (all.last.as_ref())
-                .and_then(|last| all.profiles.iter().find(|p| &p.name == last))
-                .filter(|profile| profile.problem().is_none())
-                .map_or((PathBuf::from("."), None), |p| {
-                    (p.root.clone(), p.python.clone())
-                }),
-            Err(_) => (PathBuf::from("."), None),
-        },
+    // Without a path: the test suite opened last, as the desktop app does.
+    let (path, python) = match cli.path {
+        Some(path) => (path, None),
+        None => robotrun_web::last_suite().unwrap_or((PathBuf::from("."), None)),
     };
-    let path = host::resolve(&path)?;
     eprintln!("robotrun-web: discovering {}", path.display());
-    let opened = host::open(&path, python, &options).await?;
+    let running = robotrun_web::start(&path, python, cli.port, options).await?;
     eprintln!(
-        "robotrun-web: {} tests in {} suites",
-        opened.session.project().tests.len(),
-        opened.session.project().suites.len()
+        "robotrun-web: {} · {} tests · serving {}  (Ctrl-C stops the server and any run)",
+        running.project, running.tests, running.url
     );
-    let requests = host::spawn(opened, options);
-
-    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], cli.port)))
-        .await
-        .with_context(|| format!("Cannot listen on 127.0.0.1:{}", cli.port))?;
-    let port = listener.local_addr()?.port();
-    let state = server::AppState {
-        host: requests.clone(),
-        allowed_hosts: vec![format!("127.0.0.1:{port}"), format!("localhost:{port}")],
-    };
-    let url = format!("http://127.0.0.1:{port}/");
-    eprintln!("robotrun-web: serving {url}  (Ctrl-C stops the server and any run)");
     if cli.open {
-        let _ = open::that_detached(&url);
+        let _ = open::that_detached(&running.url);
     }
-    axum::serve(listener, server::router(state))
-        .with_graceful_shutdown(async {
+    running
+        .serve_until(async {
             let _ = tokio::signal::ctrl_c().await;
         })
-        .await?;
-    // Reap the run and let the state save land before exiting.
-    let (done, wait) = oneshot::channel();
-    if requests.send(host::Request::Shutdown(done)).await.is_ok() {
-        let _ = tokio::time::timeout(Duration::from_secs(12), wait).await;
-    }
+        .await;
     Ok(())
 }

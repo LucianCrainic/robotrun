@@ -12,6 +12,7 @@ import { Sheets } from "./components/Sheets";
 import { Toasts } from "./components/Toasts";
 import { Gutter } from "./components/Gutter";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { Monitor } from "./components/Monitor";
 
 /** Resolve "system" from the OS and follow it live. */
 function useTheme() {
@@ -29,6 +30,38 @@ function useTheme() {
   useEffect(() => {
     document.documentElement.dataset.theme = resolved;
   }, [resolved]);
+}
+
+/** The browser tab's title follows the run, so a long run can be watched
+ * from another tab. */
+function useDocumentTitle() {
+  const title = useStore((state) => {
+    const { project, s } = state;
+    if (!project || !s) return "RobotRun";
+    const run = s.run;
+    const done = run.passed + run.failed + run.skipped;
+    const failed = run.failed > 0 ? ` · ${run.failed} failed` : "";
+    if (run.phase === "launching") return `Starting… — ${project.name}`;
+    if (run.active) {
+      const pct = run.planned > 0 ? Math.floor((done / run.planned) * 100) : 0;
+      return `▶ ${pct}%${failed} — ${project.name}`;
+    }
+    switch (run.verdict) {
+      case "passed":
+        return `✓ Passed — ${project.name}`;
+      case "failed":
+        return `✗ ${run.failed} failed — ${project.name}`;
+      case "cancelled":
+        return `■ Cancelled — ${project.name}`;
+      case "error":
+        return `! Error — ${project.name}`;
+      default:
+        return `${project.name} — RobotRun`;
+    }
+  });
+  useEffect(() => {
+    document.title = title;
+  }, [title]);
 }
 
 /** A size kept across reloads, clamped to `[min, max]`. */
@@ -55,6 +88,12 @@ function useWindowWidth() {
   return width;
 }
 
+/** Whether a key press goes to a text field (single-letter shortcuts skip it). */
+function typing(event: KeyboardEvent) {
+  const target = event.target as HTMLElement | null;
+  return !!target && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+}
+
 /** Global shortcuts, as the desktop GUI binds them. */
 function useShortcuts() {
   useEffect(() => {
@@ -78,6 +117,8 @@ function useShortcuts() {
         // ⌥R: ⌘R stays the browser's reload.
         event.preventDefault();
         if (!s.run.active && !s.run.refreshing) command({ kind: "refresh" });
+      } else if (!mod && !event.altKey && event.key.toLowerCase() === "m" && !typing(event)) {
+        setView({ monitor: !useStore.getState().monitor });
       } else if (mod && event.key.toLowerCase() === "k") {
         event.preventDefault();
         document.getElementById("search-input")?.focus();
@@ -91,10 +132,12 @@ function useShortcuts() {
 export function App() {
   useTheme();
   useShortcuts();
+  useDocumentTitle();
   const ready = useStore((s) => s.project !== null && s.s !== null);
   const connected = useStore((s) => s.connected);
   const everConnected = useStore((s) => s.everConnected);
   const pane = useStore((s) => s.pane);
+  const monitor = useStore((s) => s.monitor);
   const [explorer, setExplorer] = useSize("explorer", 380, 260, 720);
   const [failures, setFailures] = useSize("failures", 320, 220, 640);
   const [dashboard, setDashboard] = useSize("dashboard", 470, 120, 1400);
@@ -116,6 +159,15 @@ export function App() {
           </span>
         </div>
       </div>
+    );
+  }
+
+  if (monitor) {
+    return (
+      <ErrorBoundary name="monitor">
+        <Monitor />
+        <Toasts />
+      </ErrorBoundary>
     );
   }
 

@@ -197,8 +197,10 @@ pub(crate) fn is_run_dir_name(name: &str) -> bool {
 /// How `HistoryEntry::broken` starts when the sidecar exists but cannot be
 /// read: not a regular file, too large, unreadable, or not a valid record.
 const UNREADABLE_RECORD: &str = "Unreadable run record";
-/// A larger sidecar is not read: its run is listed as broken.
-pub(crate) const SIDECAR_MAX_BYTES: u64 = 64 * 1024;
+/// A larger sidecar is not read: its run is listed as broken. The sidecar
+/// lists every planned test id (each with its absolute path, ~150 bytes), so
+/// the limit leaves room for ~100,000 tests while still refusing a runaway file.
+pub(crate) const SIDECAR_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Whether `entry`'s sidecar exists but could not be read. Such a run is
 /// never pruned, and a pin never replaces its sidecar.
@@ -306,7 +308,7 @@ fn read_sidecar(dir: &Path) -> Result<Option<String>> {
         let mut bytes = vec![];
         file.take(SIDECAR_MAX_BYTES + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > SIDECAR_MAX_BYTES {
-            bail!("larger than {} KiB", SIDECAR_MAX_BYTES / 1024);
+            bail!("larger than {} MiB", SIDECAR_MAX_BYTES / (1024 * 1024));
         }
         Ok(String::from_utf8(bytes)?)
     };

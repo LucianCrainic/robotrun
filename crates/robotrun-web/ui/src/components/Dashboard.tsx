@@ -1,5 +1,6 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
+  ArrowUpNarrowWide,
   CircleCheck,
   CircleX,
   ExternalLink,
@@ -12,8 +13,11 @@ import {
   Square,
   TriangleAlert,
 } from "lucide-react";
-import { artifactUrl, countRoles, elapsedMs, phase, shortSuite, tiles, useNow, viewingOlder } from "../derive";
-import { ago, command, duration, persist, plural, revealTest, setView, testRole, timestamp, useStore } from "../store";
+import type { ProjectView } from "../protocol";
+import { artifactUrl, countRoles, elapsedMs, estimate, familiesOf, phase, useNow, useTiles, viewingOlder } from "../derive";
+import { ago, clock, coarse, command, duration, persist, plural, revealTest, saved, setView, timestamp, useStore } from "../store";
+import { HeatMap } from "./HeatMap";
+import { TestTip } from "./TestTip";
 
 export function Dashboard() {
   const project = useStore((s) => s.project)!;
@@ -48,9 +52,11 @@ export function Dashboard() {
   const subtitle = (() => {
     if (runningTest !== null) {
       const test = project.tests[runningTest];
+      const since = run.runningSinceMs;
       return (
         <>
           Now running <b>{test.name}</b> · {test.suite}
+          {since !== null && <span className="since"> · {coarse(Math.max(0, now - since))}</span>}
         </>
       );
     }
@@ -60,7 +66,7 @@ export function Dashboard() {
   })();
 
   const rate = done > 0 ? Math.round((run.passed / done) * 100) : null;
-  const eta = run.active && done > 0 && remaining > 0 ? (elapsed / done) * remaining : null;
+  const eta = estimate(s, elapsed, now);
   const pct = total > 0 ? Math.round((done / total) * 100) : 0;
   const artifacts = run.artifacts;
 
@@ -123,7 +129,13 @@ export function Dashboard() {
             role="running"
             label="Duration"
             value={duration(elapsed)}
-            caption={run.active ? (eta === null ? "estimating…" : `≈ ${duration(Math.round(eta))} left`) : "last run"}
+            caption={
+              run.active
+                ? eta === null
+                  ? "estimating…"
+                  : `≈ ${coarse(eta.left)} left · ends ${clock(eta.at)}`
+                : "last run"
+            }
           />
         </div>
         <div>
@@ -144,7 +156,7 @@ export function Dashboard() {
             <span>{pct}%</span>
           </div>
         </div>
-        <TestMap />
+        <TestMap now={now} />
       </div>
     </div>
   );
@@ -164,47 +176,31 @@ function Kpi(props: { role: string; label: string; value: number | string; capti
   );
 }
 
-const MAX_TILES = 1500;
-
-function TestMap() {
+function TestMap({ now }: { now: number }) {
   const project = useStore((s) => s.project)!;
   const s = useStore((s) => s.s)!;
   const mapView = useStore((s) => s.mapView);
   const focused = useStore((s) => s.focused);
-  const shown = useMemo(() => tiles(project, s), [project, s]);
-  const size = shown.length <= 60 ? 22 : shown.length <= 300 ? 16 : 12;
-  const gap = shown.length <= 60 ? 5 : shown.length <= 300 ? 4 : 3;
+  const [failedFirst, setFailedFirst] = useState(() => saved("mapFailedFirst", false));
+  const shown = useTiles(project, s);
+  const codes = s.statuses.codes;
+  const running = s.run.active ? s.statuses.running : null;
   const focusedTest = useMemo(() => {
     const node = project.nodes.find((n) => n.key === focused);
     return node?.kind === "test" ? node.tests[0] : null;
   }, [focused, project.nodes]);
-  const rootName = project.suites[0]?.longName.split(".")[0] ?? "";
 
-  const families = useMemo(() => {
-    const bySuite = new Map<string, number[]>();
-    for (const test of shown.slice(0, MAX_TILES)) {
-      const suite = project.tests[test].suite;
-      const list = bySuite.get(suite) ?? [];
-      list.push(test);
-      bySuite.set(suite, list);
-    }
-    return [...bySuite.entries()];
-  }, [shown, project.tests]);
+  // Failures-first only reorders when the set of failing suites changes.
+  const failingKey = failedFirst ? familiesWithFailures(project, shown, codes) : "";
+  const groups = useMemo(() => {
+    if (mapView === "whole") return [{ key: "all", label: "", tests: shown }];
+    const families = familiesOf(project, shown);
+    if (!failingKey) return families;
+    const failing = new Set(failingKey.split("\n"));
+    return [...families.filter((f) => failing.has(f.key)), ...families.filter((f) => !failing.has(f.key))];
+  }, [mapView, project, shown, failingKey]);
 
-  const tile = (test: number) => {
-    const role = testRole(s, test);
-    const t = project.tests[test];
-    return (
-      <button
-        key={test}
-        className={`tile role-${role} ${role === "running" ? "pulse" : ""} ${focusedTest === test ? "focused" : ""}`}
-        style={{ width: size, height: size, borderRadius: size / 4 }}
-        title={`${t.suite} · ${t.name}`}
-        onClick={() => revealTest(test)}
-      />
-    );
-  };
-
+  const c = useMemo(() => countRoles(s, shown), [s, shown]);
   return (
     <div className="map">
       <div className="map-head">
@@ -229,67 +225,63 @@ function TestMap() {
             </button>
           ))}
         </div>
+        {mapView === "family" && (
+          <button
+            className={`chip-toggle ${failedFirst ? "on" : ""}`}
+            title="Put suites with failures at the top"
+            onClick={() => {
+              persist("mapFailedFirst", !failedFirst);
+              setFailedFirst(!failedFirst);
+            }}
+          >
+            <ArrowUpNarrowWide size={12} /> Failed first
+          </button>
+        )}
         <div className="spacer" />
         <div className="legend">
           <span>
-            <i className="role-pass role-dot" /> passed
+            <i className="role-pass role-dot" /> {c.pass} passed
           </span>
           <span>
-            <i className="role-fail role-dot" /> failed
+            <i className="role-fail role-dot" /> {c.fail} failed
           </span>
           <span>
-            <i className="role-skip role-dot" /> skipped
+            <i className="role-skip role-dot" /> {c.skip} skipped
           </span>
+          {c.running > 0 && (
+            <span>
+              <i className="role-running role-dot" /> running
+            </span>
+          )}
           <span>
-            <i className="role-running role-dot" /> running
-          </span>
-          <span>
-            <i style={{ background: "var(--idle-soft)" }} /> pending
+            <i style={{ background: "var(--idle-soft)" }} /> {c.idle} pending
           </span>
         </div>
       </div>
       {shown.length === 0 ? (
-        <div style={{ color: "var(--muted)", padding: "8px 0" }}>
+        <div className="map-empty">
           {mapView === "family"
             ? "Run tests to see each suite file's results here."
             : "Run tests to see every result in execution order."}
         </div>
-      ) : mapView === "whole" ? (
-        <div className="tiles" style={{ gap }}>
-          {shown.slice(0, MAX_TILES).map(tile)}
-        </div>
       ) : (
-        families.map(([suite, tests]) => {
-          const c = countRoles(s, tests);
-          const finished = c.pass + c.fail + c.skip;
-          const familyRole = c.running ? "running" : c.fail ? "fail" : c.idle ? "idle" : c.pass ? "pass" : "skip";
-          const path = project.suites.find((x) => x.longName === suite)?.path;
-          return (
-            <div className="family" key={suite}>
-              <div className="family-info" title={path}>
-                <div className="family-name">
-                  <span className={`dot sm role-${familyRole} role-dot`} />
-                  <span>{shortSuite(suite, rootName)}</span>
-                </div>
-                <div className="family-meta" style={c.fail ? { color: "var(--fail)" } : undefined}>
-                  {finished}/{tests.length} · {c.fail} failed · {c.skip} skipped
-                </div>
-                <div className="minibar">
-                  <div className="role-pass role-dot" style={{ width: `${(c.pass / tests.length) * 100}%` }} />
-                  <div className="role-fail role-dot" style={{ width: `${(c.fail / tests.length) * 100}%` }} />
-                  <div className="role-skip role-dot" style={{ width: `${(c.skip / tests.length) * 100}%` }} />
-                </div>
-              </div>
-              <div className="tiles" style={{ gap, alignContent: "flex-start", flex: 1 }}>
-                {tests.map(tile)}
-              </div>
-            </div>
-          );
-        })
-      )}
-      {shown.length > MAX_TILES && (
-        <div style={{ color: "var(--muted)", marginTop: 8 }}>+{shown.length - MAX_TILES} more</div>
+        <HeatMap
+          groups={groups}
+          layout={mapView === "whole" ? "grid" : "rows"}
+          codes={codes}
+          running={running}
+          focused={focusedTest}
+          onPick={revealTest}
+          describe={(test) => <TestTip project={project} s={s} test={test} now={now} />}
+        />
       )}
     </div>
   );
+}
+
+/** The suites (newline-joined) with a failed test among `tests`. */
+function familiesWithFailures(project: ProjectView, tests: number[], codes: string) {
+  const failing = new Set<string>();
+  for (const test of tests) if (codes[test] === "F") failing.add(project.tests[test].suite);
+  return [...failing].join("\n");
 }

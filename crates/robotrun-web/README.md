@@ -26,6 +26,22 @@ else `.`), `--port` (default 7878, `0` picks one), `--open`, `--config`,
 `--no-gitignore`, `--python <interpreter>`, `--robot <command>`,
 `--output-dir`.
 
+### Desktop app (macOS .app, Linux RPM / deb / AppImage)
+
+The same server and UI in a native window:
+[`crates/robotrun-desktop`](../robotrun-desktop/README.md). Build and install it
+with `packaging/desktop/build.sh install`.
+
+### Monitor mode
+
+For long runs left on a screen: the title bar's **Monitor** button, `M`, or
+`http://127.0.0.1:<port>/#monitor` in a second browser window. It shows the
+whole suite as a heat map sized to fit the screen, progress and the expected
+end time, the test running now, the failures as they land, the pace over
+time, and the latest results. `F` toggles full screen and `Esc` closes it.
+While it is open it keeps the screen awake (Screen Wake Lock) and hides an
+idle pointer.
+
 ### UI development with hot reload
 
 ```bash
@@ -61,9 +77,16 @@ deb and dmg packages without changing the UI.
   core `protocol::Command`) plus a few host requests: source text, opening a
   project, profiles. It never changes state itself.
 - **Section diffs.** `src/view.rs` serializes the session into independent
-  sections (`tree`, `selection`, `filter`, `statuses`, `results`, `run`,
+  sections (`tree`, `selection`, `filter`, `statuses`, `plan`, `run`,
   `dialogs`, `history`, `environments`). The host re-sends only the sections
   whose JSON changed, at most every 60 ms.
+- **Increments for what grows.** Results go out as per-test patches
+  (`resultsPatch`). The `timeline` (when each test of the live run finished)
+  is appended. A long run never re-sends what the browser already has. With
+  4,000 tests running, an update is about 5 KB.
+- **Canvas heat map.** The test map is drawn on a canvas, not one DOM node
+  per test. Only the visible part is painted, and the animation loop runs
+  only while a test is running or a cell is fading in.
 - **Console cursor.** Console lines go out as `(epoch, from, lines)`, so a
   full 5,000-line buffer never has to be re-sent. The epoch changes with
   every run and every project.

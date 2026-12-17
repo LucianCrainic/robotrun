@@ -1,0 +1,141 @@
+//! RobotRun's engine behind a local web UI.
+//!
+//! The Rust core (discovery, planning, the Robot process, results, history)
+//! runs natively in this process; a browser, or the desktop shell's webview,
+//! renders the session and sends commands over a WebSocket.
+//!
+//! `start` is everything `robotrun-web` and `robotrun-desktop` share: open a
+//! project, start the host and serve the UI on loopback.
+use anyhow::{Context, Result};
+use robotrun_core::dirs::Dirs;
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::JoinHandle,
+};
+
+mod host;
+mod notice;
+mod profiles;
+mod server;
+mod view;
+mod wire;
+
+pub use host::OpenOptions;
+pub use robotrun_core::config::ConfigOverrides;
+
+/// `~` and `~/…` against the home directory.
+pub fn expand_home(path: &str) -> String {
+    let home = Dirs::from_env().home;
+    match path.strip_prefix('~') {
+        Some("") => home.display().to_string(),
+        Some(rest) if rest.starts_with('/') => format!("{}{rest}", home.display()),
+        _ => path.to_string(),
+    }
+}
+
+/// The test suite opened last (`gui-profiles.toml`), with its interpreter,
+/// when it can still be opened.
+pub fn last_suite() -> Option<(PathBuf, Option<PathBuf>)> {
+    let all = profiles::Profiles::load(&Dirs::from_env()).ok()?;
+    let last = all.last.as_ref()?;
+    let profile = all.profiles.iter().find(|p| &p.name == last)?;
+    profile
+        .problem()
+        .is_none()
+        .then(|| (profile.root.clone(), profile.python.clone()))
+}
+
+/// A running server.
+pub struct Running {
+    pub url: String,
+    pub port: u16,
+    pub project: String,
+    pub tests: usize,
+    requests: mpsc::Sender<host::Request>,
+    stop: oneshot::Sender<()>,
+    server: JoinHandle<std::io::Result<()>>,
+    active: Arc<AtomicBool>,
+}
+
+impl Running {
+    /// Whether a run (or its launch) is under way.
+    pub fn run_active(&self) -> bool {
+        self.active.load(Ordering::Relaxed)
+    }
+
+    /// Stop serving, cancel and reap any run, and let the project state save
+    /// land (at most ~12 s).
+    pub async fn shutdown(self) {
+        let _ = self.stop.send(());
+        let _ = tokio::time::timeout(Duration::from_secs(2), self.server).await;
+        let (done, wait) = oneshot::channel();
+        if self
+            .requests
+            .send(host::Request::Shutdown(done))
+            .await
+            .is_ok()
+        {
+            let _ = tokio::time::timeout(Duration::from_secs(12), wait).await;
+        }
+    }
+
+    /// Serve until `signal` completes, then shut down.
+    pub async fn serve_until(self, signal: impl std::future::Future<Output = ()>) {
+        signal.await;
+        self.shutdown().await;
+    }
+}
+
+/// Discover `path`, start the host and serve on `127.0.0.1:port` (0 picks a
+/// free port). Must run inside a multi-threaded Tokio runtime.
+pub async fn start(
+    path: &Path,
+    python: Option<PathBuf>,
+    port: u16,
+    options: OpenOptions,
+) -> Result<Running> {
+    let path = path
+        .canonicalize()
+        .with_context(|| format!("Cannot open {}", path.display()))?;
+    let opened = host::open(&path, python, &options).await?;
+    let project = view::project_name(opened.session.project());
+    let tests = opened.session.project().tests.len();
+    let active = Arc::new(AtomicBool::new(false));
+    let requests = host::spawn(opened, options, active.clone());
+
+    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port)))
+        .await
+        .with_context(|| format!("Cannot listen on 127.0.0.1:{port}"))?;
+    let port = listener.local_addr()?.port();
+    let state = server::AppState {
+        host: requests.clone(),
+        allowed_hosts: vec![format!("127.0.0.1:{port}"), format!("localhost:{port}")],
+    };
+    let (stop, stopped) = oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, server::router(state))
+            .with_graceful_shutdown(async {
+                let _ = stopped.await;
+            })
+            .await
+    });
+    Ok(Running {
+        url: format!("http://127.0.0.1:{port}/"),
+        port,
+        project,
+        tests,
+        requests,
+        stop,
+        server,
+        active,
+    })
+}

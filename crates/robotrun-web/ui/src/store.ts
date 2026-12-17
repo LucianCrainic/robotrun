@@ -4,6 +4,7 @@ import type {
   Command,
   ProfileView,
   ProjectView,
+  ResultsPatch,
   Sections,
   ServerMessage,
   SourceView,
@@ -58,12 +59,14 @@ interface Store {
   runMarks: string[];
   theme: ThemePref;
   envPicker: boolean;
+  /** Monitor mode (the wall dashboard); mirrored in the URL as `#monitor`. */
+  monitor: boolean;
   suitesSheet: boolean;
   /** Bumped to ask the explorer to scroll the focused row into view. */
   reveal: number;
 }
 
-const saved = <T,>(key: string, fallback: T): T => {
+export const saved = <T,>(key: string, fallback: T): T => {
   try {
     const value = localStorage.getItem(`robotrun.${key}`);
     return value === null ? fallback : (JSON.parse(value) as T);
@@ -101,6 +104,7 @@ export const useStore = create<Store>(() => ({
   runMarks: [],
   theme: saved<ThemePref>("theme", "system"),
   envPicker: false,
+  monitor: location.hash === "#monitor",
   suitesSheet: false,
   reveal: 0,
 }));
@@ -188,7 +192,7 @@ function receive(message: ServerMessage) {
             : {}),
         });
       } else if (message.seq > state.seq && state.s) {
-        set({ s: { ...state.s, ...message.sections }, seq: message.seq });
+        set({ s: merge(state.s, message.sections), seq: message.seq });
       }
       break;
     }
@@ -262,7 +266,14 @@ function receiveLog(
 
 export function setView(partial: Partial<Store>) {
   set(partial);
+  if (partial.monitor !== undefined) {
+    const hash = partial.monitor ? "#monitor" : "";
+    if (location.hash !== hash) history.replaceState(null, "", `${location.pathname}${location.search}${hash}`);
+  }
+  if (partial.mapView) persist("mapView", partial.mapView);
 }
+
+window.addEventListener("hashchange", () => set({ monitor: location.hash === "#monitor" }));
 
 export function setTheme(theme: ThemePref) {
   persist("theme", theme);
@@ -295,6 +306,34 @@ export function revealTest(test: number) {
 }
 
 export type Role = "pass" | "fail" | "skip" | "running" | "idle";
+
+/** Apply a non-full state message: whole sections replace, results and the
+ * timeline arrive as increments. */
+function merge(
+  current: Sections,
+  incoming: Partial<Sections> & { resultsPatch?: ResultsPatch },
+): Sections {
+  const { resultsPatch, timeline, ...sections } = incoming;
+  const next: Sections = { ...current, ...sections };
+  if (resultsPatch) {
+    const results = { ...current.results, ...resultsPatch.set };
+    for (const test of resultsPatch.remove) delete results[test];
+    next.results = results;
+  }
+  if (timeline) {
+    const have = current.timeline;
+    if (timeline.from === 0 || timeline.run !== have.run) next.timeline = timeline;
+    else if (timeline.from <= have.events.length) {
+      // Idempotent: a repeated range replaces what it covers.
+      next.timeline = {
+        run: timeline.run,
+        from: 0,
+        events: [...have.events.slice(0, timeline.from), ...timeline.events],
+      };
+    }
+  }
+  return next;
+}
 
 export function testRole(s: Sections | null, test: number): Role {
   if (!s) return "idle";
@@ -360,4 +399,23 @@ export function ago(ms: number | null | undefined, now = Date.now()): string {
   const hours = Math.round(minutes / 60);
   if (hours < 24) return `${hours} h ago`;
   return `${Math.round(hours / 24)} d ago`;
+}
+
+/** Whole seconds, for clocks that tick (no jittering decimals). */
+export function coarse(ms: number): string {
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ${(seconds % 60).toString().padStart(2, "0")}s`;
+  return `${Math.floor(minutes / 60)}h ${(minutes % 60).toString().padStart(2, "0")}m`;
+}
+
+/** `HH:MM` local time, with the day when it is not today. */
+export function clock(ms: number, seconds = false): string {
+  const d = new Date(ms);
+  const p = (n: number) => n.toString().padStart(2, "0");
+  const time = `${p(d.getHours())}:${p(d.getMinutes())}${seconds ? `:${p(d.getSeconds())}` : ""}`;
+  const today = new Date();
+  if (d.toDateString() === today.toDateString()) return time;
+  return `${d.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
 }
