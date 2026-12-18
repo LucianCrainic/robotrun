@@ -21,41 +21,59 @@ Started from Finder, the Dock or a desktop launcher, an app gets a minimal
 shell's `PATH` at start, so `robot` and Python resolve as in a terminal. To
 pick a different interpreter, use the environment chip in the title bar.
 
-## Build and install
+## Install
+
+Released builds, for the current user (no sudo):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh -s -- --desktop
+```
+
+On Linux this installs the app with its own WebKitGTK, GTK and libstdc++:
+it works on any distribution with glibc 2.34+, including **RHEL / Rocky /
+Alma 9**, which lack the WebKitGTK 4.1 Tauri 2 needs (how:
+[releasing.md](../../docs/releasing.md#how-the-desktop-app-runs-on-rhel-9)). Fedora / RHEL 10 can
+also `dnf install` the release's `robotrun-desktop-*.rpm`, and Debian /
+Ubuntu its `.deb`. On macOS it installs `~/Applications/RobotRun.app`. See
+[releasing.md](../../docs/releasing.md) for every package.
+
+## Build from source
 
 One script does it on either OS:
-[`packaging/desktop/build.sh`](../../packaging/desktop/build.sh).
+[`packaging/desktop/build.sh`](../../packaging/desktop/build.sh). You need
+[Rust](https://rustup.rs) and [pnpm](https://pnpm.io/installation) with
+Node 20+.
 
 ### Linux (RPM, deb, AppImage)
 
 ```bash
-packaging/desktop/build.sh deps      # once: WebKitGTK, GTK, librsvg, rpm-build … (sudo)
+packaging/desktop/build.sh deps      # once: WebKitGTK 4.1, GTK, librsvg, rpm-build … (sudo)
 packaging/desktop/build.sh install   # build, then install
 ```
 
-You also need [Rust](https://rustup.rs) and
-[pnpm](https://pnpm.io/installation) with Node 20+.
-
-`install` uses the RPM on Fedora/RHEL/openSUSE (`dnf`/`zypper`) and the .deb
-on Debian/Ubuntu. Anywhere else it puts the AppImage in `~/.local/bin` and
-adds a menu entry. Plain `build` only builds; the packages land in
-`target/release/bundle/{rpm,deb,appimage}/`. `BUNDLES=rpm` builds only the
-RPM.
+Building needs WebKitGTK 4.1, so not on RHEL 9 (the script says so and
+points to the installer above). `install` uses the RPM on Fedora/openSUSE
+(`dnf`/`zypper`) and the .deb on Debian/Ubuntu. Anywhere else it puts the
+AppImage in `~/.local/bin` and adds a menu entry. Plain `build` only builds;
+the packages land in `target/release/bundle/{rpm,deb,appimage}/`.
+`BUNDLES=rpm` builds only the RPM.
 
 | Installed | Where |
 | --- | --- |
 | RPM / deb | `/usr/bin/robotrun-desktop`, a `RobotRun` menu entry and icons; remove with `sudo dnf remove robot-run` or `sudo apt remove robot-run` |
-| AppImage | `~/.local/bin/RobotRun.AppImage` and `~/.local/share/applications/robotrun-desktop.desktop` |
+| AppImage (build.sh) | `~/.local/bin/RobotRun.AppImage` and `~/.local/share/applications/robotrun-desktop.desktop` |
+| install.sh | `~/.local/share/robotrun-desktop/`, `~/.local/bin/robotrun-desktop` and the same menu entry; remove with `install.sh --uninstall --desktop` |
 
 ### macOS (.app, .dmg)
 
 ```bash
-packaging/desktop/build.sh install   # RobotRun.app → ~/Applications
+packaging/desktop/build.sh install                                 # RobotRun.app → ~/Applications
+TARGET=universal-apple-darwin packaging/desktop/build.sh build     # Apple silicon + Intel
 ```
 
-The `.dmg` is in `target/release/bundle/dmg/`. The app is not signed with a
-Developer ID, so a copy downloaded from elsewhere gets a Gatekeeper warning.
-One built on your own Mac opens normally.
+The `.dmg` is in `target/[<TARGET>/]release/bundle/dmg/`. Builds are signed
+ad hoc; the release workflow signs and notarizes with a Developer ID when its
+Apple secrets are set.
 
 ## Develop
 
@@ -69,10 +87,9 @@ The window shows the server's own pages, so UI work is the same as for
 
 ## Not done yet
 
-- Signing and notarization (macOS), and repository metadata for publishing
-  the RPM/deb.
-- CI jobs to build the packages. Each package is built on its own OS and CPU
-  architecture: the script builds for the machine it runs on.
+- A Developer ID for signing and notarizing on macOS (the workflow is ready
+  for the secrets).
+- A dnf/apt repository, so `dnf upgrade` picks up new releases.
 
 ## Icons
 

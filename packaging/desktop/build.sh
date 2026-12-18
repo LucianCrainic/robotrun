@@ -9,21 +9,39 @@
 # Linux → .rpm, .deb and .AppImage     (install: dnf/zypper for the rpm, apt for the deb,
 #                                       else the AppImage into ~/.local/bin with a menu entry)
 # BUNDLES=rpm (or deb, appimage, …) builds only those on Linux.
-# Packages land in target/release/bundle/<kind>/.
+# TARGET=universal-apple-darwin (or another Rust target) cross-builds for it.
+# Packages land in target/[<TARGET>/]release/bundle/<kind>/.
+#
+# RHEL / Rocky / Alma 9 cannot build or run the rpm: they have no WebKitGTK 4.1.
+# Install the released app there instead: install.sh --desktop (see docs/releasing.md).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 ui=$root/crates/robotrun-web/ui
 desktop=$root/crates/robotrun-desktop
-bundle=$root/target/release/bundle
+target=${TARGET:-}
+bundle=$root/target/${target:+$target/}release/bundle
 os=$(uname -s)
 
 say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 has() { command -v "$1" >/dev/null 2>&1; }
 
+# RHEL 9 and its rebuilds: WebKitGTK 4.0 only, and no libsoup 3 to build 4.1 on.
+el9() {
+    [ -r /etc/os-release ] || return 1
+    # shellcheck disable=SC1091
+    (. /etc/os-release && case " ${ID:-} ${ID_LIKE:-} " in *" rhel "*) [ "${VERSION_ID%%.*}" = 9 ] ;; *) false ;; esac)
+}
+el9_note() {
+    die "RHEL 9 and its rebuilds have no WebKitGTK 4.1, which the desktop app needs to build or run.
+Install the released app instead (it brings its own WebKitGTK):
+  curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh -s -- --desktop"
+}
+
 deps() {
     [ "$os" = Linux ] || die "deps is for Linux; on macOS install Xcode command line tools, Rust and pnpm"
+    el9 && el9_note
     if has dnf; then
         sudo dnf install -y webkit2gtk4.1-devel gtk3-devel libsoup3-devel openssl-devel \
             librsvg2-devel libappindicator-gtk3-devel gcc gcc-c++ make pkgconf-pkg-config \
@@ -47,6 +65,7 @@ build() {
     has cargo || die "cargo not found: install Rust from https://rustup.rs"
     has pnpm || die "pnpm not found: https://pnpm.io/installation"
     if [ "$os" = Linux ] && ! pkg-config --exists webkit2gtk-4.1 2>/dev/null; then
+        el9 && el9_note
         die "WebKitGTK 4.1 development files are missing: run '$0 deps' first"
     fi
     case $os in
@@ -59,7 +78,21 @@ build() {
     say "Building RobotRun ($bundles)"
     (cd "$desktop" && pnpm install --frozen-lockfile)
     # linuxdeploy (the AppImage tool) is itself an AppImage: run it without FUSE.
-    (cd "$desktop" && APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=${NO_STRIP:-} pnpm tauri build --bundles "$bundles")
+    if ! (cd "$desktop" && APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=${NO_STRIP:-} \
+        pnpm tauri build --bundles "$bundles" ${target:+--target "$target"}); then
+        [ "$os" = Darwin ] || die "the build failed"
+        # hdiutil sometimes cannot unmount the dmg it is writing ("Resource
+        # busy"). Bundle again from the built app; naming `app` too keeps
+        # RobotRun.app, which a dmg-only bundle run deletes.
+        for attempt in 2 3; do
+            say "Bundling again (attempt $attempt)"
+            sleep 5
+            if (cd "$desktop" && pnpm tauri bundle --bundles "$bundles" ${target:+--target "$target"}); then
+                break
+            fi
+            [ "$attempt" = 3 ] && die "bundling failed three times"
+        done
+    fi
     say "Packages"
     find "$bundle" -maxdepth 2 \( -name '*.app' -o -name '*.dmg' -o -name '*.rpm' -o -name '*.deb' -o -name '*.AppImage' \) -print
 }

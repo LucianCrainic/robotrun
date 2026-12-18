@@ -11,10 +11,9 @@ drawn from it:
   crates/robotrun-web/ui/src/logo.ts      the path the UI draws in its brand mark
 
 With `--icons` it also renders the desktop app's bitmap icons from
-robotrun-icon.svg (needs rsvg-convert and ImageMagick; the .icns needs
-macOS's iconutil):
+robotrun-icon.svg (needs rsvg-convert; the .icns needs macOS's iconutil):
 
-  crates/robotrun-desktop/icons/   32x32, 128x128, 128x128@2x, icon.png, icon.icns, icon.ico
+  crates/robotrun-desktop/icons/   32x32, 128x128, 128x128@2x, icon.png, icon.icns
 
 Each size is rendered from the SVG rather than scaled down from a large
 PNG, so the pixel edges stay sharp.
@@ -141,11 +140,6 @@ def icons():
             render(size, iconset / f"icon_{size}x{size}.png")
             render(size * 2, iconset / f"icon_{size}x{size}@2x.png")
         subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(tmp / "icon.icns")], check=True)
-        ico = []
-        for size in (16, 24, 32, 48, 64, 256):
-            render(size, tmp / f"ico-{size}.png")
-            ico.append(str(tmp / f"ico-{size}.png"))
-        subprocess.run(["magick", *ico, str(desktop / "icon.ico")], check=True)
         shutil.copy(tmp / "icon.icns", desktop / "icon.icns")
     for size, name in ((32, "32x32.png"), (128, "128x128.png"), (256, "128x128@2x.png"), (512, "icon.png")):
         render(size, desktop / name)

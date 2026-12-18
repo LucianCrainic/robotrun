@@ -21,8 +21,20 @@ serde.workspace = true
 toml.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time", "signal"] }
 
-[target.'cfg(unix)'.dev-dependencies]
-libc.workspace = true
-
 [dev-dependencies]
+libc.workspace = true
 tempfile.workspace = true
+
+# `cargo generate-rpm -p crates/robotrun-cli --target <musl triple>` (release
+# workflow). The binary is static, so the RPM requires nothing and installs on
+# any RPM distribution (RHEL/Rocky/Alma 8+, Fedora, openSUSE).
+[package.metadata.generate-rpm]
+summary = "Terminal UI to explore, filter and run Robot Framework tests"
+license = "MIT"
+url = "https://github.com/LucianCrainic/robotrun"
+release = "1"
+auto-req = "no"
+assets = [
+    { source = "target/release/robotrun", dest = "/usr/bin/robotrun", mode = "755" },
+    { source = "LICENSE", dest = "/usr/share/licenses/robotrun/LICENSE", mode = "644", doc = true },
+]
