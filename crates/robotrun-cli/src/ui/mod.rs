@@ -116,8 +116,8 @@ fn init_terminal(mouse: bool) -> Result<DefaultTerminal> {
     enable_raw_mode().context("initializing the terminal")?;
     let mut out = std::io::stdout();
     execute!(out, EnterAlternateScreen).context("initializing the terminal")?;
-    // A terminal without bracketed paste (legacy Windows console) still works;
-    // a paste then arrives as keys, and the delete dialog's pause guards it.
+    // A terminal without bracketed paste still works; a paste then arrives
+    // as keys, and the delete dialog's pause guards it.
     let _ = execute!(out, EnableBracketedPaste);
     if mouse {
         execute!(out, EnableMouseCapture).context("enabling mouse capture")?;
@@ -160,46 +160,34 @@ pub fn dispatch(
     Ok(exit)
 }
 
-/// The terminating signals that end the session like a confirmed quit
-/// (Unix); elsewhere nothing arrives.
+/// The terminating signals that end the session like a confirmed quit.
 struct Signals {
-    #[cfg(unix)]
     listeners: Vec<(i32, tokio::signal::unix::Signal)>,
 }
 impl Signals {
     fn new() -> Result<Self> {
-        #[cfg(unix)]
-        {
-            use tokio::signal::unix::{SignalKind, signal};
-            let mut listeners = vec![];
-            for kind in [
-                SignalKind::terminate(),
-                SignalKind::hangup(),
-                SignalKind::quit(),
-            ] {
-                let listener = signal(kind).context("listening for signals")?;
-                listeners.push((kind.as_raw_value(), listener));
-            }
-            Ok(Self { listeners })
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut listeners = vec![];
+        for kind in [
+            SignalKind::terminate(),
+            SignalKind::hangup(),
+            SignalKind::quit(),
+        ] {
+            let listener = signal(kind).context("listening for signals")?;
+            listeners.push((kind.as_raw_value(), listener));
         }
-        #[cfg(not(unix))]
-        Ok(Self {})
+        Ok(Self { listeners })
     }
     /// The next signal's number.
     async fn recv(&mut self) -> i32 {
-        #[cfg(unix)]
-        {
-            let next = (self.listeners.iter_mut()).map(|(number, listener)| {
-                let number = *number;
-                Box::pin(async move {
-                    listener.recv().await;
-                    number
-                })
-            });
-            futures_util::future::select_all(next).await.0
-        }
-        #[cfg(not(unix))]
-        std::future::pending().await
+        let next = (self.listeners.iter_mut()).map(|(number, listener)| {
+            let number = *number;
+            Box::pin(async move {
+                listener.recv().await;
+                number
+            })
+        });
+        futures_util::future::select_all(next).await.0
     }
 }
 

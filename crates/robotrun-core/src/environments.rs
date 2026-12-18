@@ -175,7 +175,7 @@ pub fn discover(input: &DiscoveryInput) -> Vec<Environment> {
         let mut candidates = candidates(source, input);
         candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         for (name, root) in candidates {
-            let interpreter = env_interpreter(&root);
+            let interpreter = interpreter(&root);
             if !interpreter.is_file() {
                 continue;
             }
@@ -354,20 +354,7 @@ fn hatch_environments(root: &Path, dir: &Path, depth: usize, found: &mut Vec<(St
 fn is_environment(root: &Path) -> bool {
     root.join("pyvenv.cfg").is_file()
         || root.join("conda-meta").is_dir()
-        || env_interpreter(root).is_file()
-}
-
-/// The interpreter of a venv, conda environment or Python installation:
-/// `bin/python` on Unix; on Windows `Scripts\python.exe` for venvs and
-/// `python.exe` at the root for the others.
-fn env_interpreter(root: &Path) -> PathBuf {
-    if cfg!(windows) && !root.join("pyvenv.cfg").is_file() {
-        let base = root.join("python.exe");
-        if base.is_file() {
-            return base;
-        }
-    }
-    interpreter(root)
+        || interpreter(root).is_file()
 }
 
 /// `(name, path)` of each readable subdirectory of `dir`.
@@ -396,13 +383,10 @@ fn dir_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// The interpreter of an environment rooted at `root`.
+/// The interpreter of a venv, conda environment or Python installation
+/// rooted at `root`: `bin/python`.
 pub fn interpreter(root: &Path) -> PathBuf {
-    if cfg!(windows) {
-        root.join("Scripts").join("python.exe")
-    } else {
-        root.join("bin").join("python")
-    }
+    root.join("bin").join("python")
 }
 
 /// Prints the Python version, then the Robot Framework version; when
@@ -445,7 +429,6 @@ pub async fn probe(interpreter: &Path, timeout: Duration) -> Probe {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(unix)]
     command.process_group(0);
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -552,21 +535,10 @@ impl GroupGuard {
         let Some(pid) = self.0.take() else {
             return;
         };
-        #[cfg(unix)]
         // SAFETY: a plain syscall; the negative pid addresses the probe's own group.
         unsafe {
             libc::kill(-(pid as i32), libc::SIGKILL);
         }
-        #[cfg(windows)]
-        {
-            let _ = std::process::Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
-        #[cfg(not(any(unix, windows)))]
-        let _ = pid;
     }
 }
 impl Drop for GroupGuard {
@@ -580,14 +552,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn interpreters_live_in_the_platform_scripts_directory() {
+    fn interpreters_live_in_the_bin_directory() {
         let root = Path::new("venv");
-        let expected = if cfg!(windows) {
-            root.join("Scripts").join("python.exe")
-        } else {
-            root.join("bin").join("python")
-        };
-        assert_eq!(interpreter(root), expected);
+        assert_eq!(interpreter(root), root.join("bin").join("python"));
     }
 
     #[test]
@@ -627,11 +594,7 @@ mod tests {
             config_home: PathBuf::from("/home/me/.config"),
             state_home: PathBuf::from("/home/me/.local/state"),
         };
-        let absolute = if cfg!(windows) {
-            "C:\\envs"
-        } else {
-            "/opt/envs"
-        };
+        let absolute = "/opt/envs";
         let config = EnvironmentsConfig {
             search_paths: vec!["envs".into(), "./more/../venvs".into(), absolute.into()],
             ..EnvironmentsConfig::default()
@@ -648,7 +611,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn home_sources_are_not_searched_without_a_known_home() {
         let temp = tempfile::tempdir().unwrap();

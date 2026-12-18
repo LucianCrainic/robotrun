@@ -1,5 +1,10 @@
 //! RobotRun's engine: discovery, filters, planning, execution, results, and the
 //! UI-agnostic `Session` state machine with its `Engine` (ADR 0001).
+//!
+//! RobotRun runs on macOS and Linux only: process groups, signals and the
+//! password database are used directly.
+#[cfg(not(unix))]
+compile_error!("RobotRun supports macOS and Linux only");
 pub mod config;
 pub mod dirs;
 pub mod discovery;

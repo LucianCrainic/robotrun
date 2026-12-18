@@ -1,5 +1,5 @@
 //! What the tests that start the real binary share: an isolated home, the
-//! demo project, the Robot Framework Python, and (Unix) the pseudo-terminal.
+//! demo project, the Robot Framework Python, and the pseudo-terminal.
 // Each test binary compiles its own copy and uses a part of it.
 #![allow(dead_code)]
 use std::{
@@ -8,9 +8,7 @@ use std::{
     sync::OnceLock,
 };
 
-#[cfg(unix)]
 mod pty;
-#[cfg(unix)]
 pub use pty::*;
 
 /// Kills and reaps the child however the test ends.
@@ -28,7 +26,6 @@ impl Drop for ChildGuard {
 pub fn isolate(command: &mut Command, home: &Path) {
     command
         .env("HOME", home)
-        .env("USERPROFILE", home)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_STATE_HOME", home.join("state"))
         .env_remove("VIRTUAL_ENV")

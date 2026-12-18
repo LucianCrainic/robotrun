@@ -1,6 +1,5 @@
 //! `tui.mouse` on a real terminal: capture is on only when configured, a
 //! click reaches the TUI, and quitting releases the mouse.
-#![cfg(unix)]
 mod common;
 use common::{Pty, assert_restored, demo};
 use std::{

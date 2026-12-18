@@ -7,10 +7,7 @@ fn manifest() -> &'static Path {
 }
 fn fixture(name: &str) -> String {
     let path = manifest().join("tests/fixtures").join(name);
-    // A Windows checkout may convert line endings; the binary prints `\n`.
-    std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-        .replace("\r\n", "\n")
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 /// Replace the timing in `N tests in M suites; discovery 1.23 ms` with `{MS}`.
 fn mask_discovery_time(stderr: &str) -> String {
@@ -46,15 +43,9 @@ fn list(args: &[&str], stdout_fixture: &str, stderr_fixture: &str) {
     let output = command.output().unwrap();
     assert!(output.status.success(), "{output:?}");
     let root = root.to_string_lossy();
-    let mut stdout = String::from_utf8(output.stdout)
+    let stdout = String::from_utf8(output.stdout)
         .unwrap()
         .replace(&*root, "{ROOT}");
-    if cfg!(windows) {
-        // Tolerate a verbatim `\\?\` prefix on either side, and `\` separators.
-        stdout = stdout
-            .replace(root.trim_start_matches(r"\\?\"), "{ROOT}")
-            .replace('\\', "/");
-    }
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(stdout, fixture(stdout_fixture));
     assert_eq!(mask_discovery_time(&stderr), fixture(stderr_fixture));
@@ -98,7 +89,6 @@ fn piped_list_output_keeps_the_bytes_of_names_and_tags() {
     assert!(stdout.ends_with("\tt\x1b[2J\n"), "{stdout:?}");
 }
 
-#[cfg(unix)]
 #[test]
 fn list_output_on_a_terminal_escapes_control_characters() {
     let project = tempfile::tempdir().unwrap();

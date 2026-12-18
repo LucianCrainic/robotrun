@@ -151,7 +151,7 @@ impl Profiles {
 }
 
 /// The interpreter for what the user picked: a Python executable as it is,
-/// a virtual environment's folder as its `bin/python` (`Scripts\python.exe`).
+/// a virtual environment's folder as its `bin/python`.
 pub fn interpreter_for(picked: &Path) -> PathBuf {
     if picked.is_dir() {
         environments::interpreter(picked)
@@ -165,12 +165,7 @@ pub fn interpreter_for(picked: &Path) -> PathBuf {
 pub fn interpreter_label(python: &Path) -> String {
     let env_root = python
         .parent()
-        .filter(|bin| {
-            matches!(
-                bin.file_name().and_then(|n| n.to_str()),
-                Some("bin" | "Scripts")
-            )
-        })
+        .filter(|bin| matches!(bin.file_name().and_then(|n| n.to_str()), Some("bin")))
         .and_then(Path::parent)
         .filter(|root| root.join("pyvenv.cfg").is_file() || root.join("conda-meta").is_dir());
     env_root

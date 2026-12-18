@@ -1,7 +1,6 @@
 //! Environment discovery, probing, selection and runs in an environment
 //! (ADR 0002 D4), against fake home trees. Probes and runs use `/bin/sh`
 //! interpreters on Unix; the real probe needs ROBOTRUN_TEST_PYTHON.
-#[cfg(unix)]
 use robotrun_core::engine::Engine;
 use robotrun_core::{
     config::Config,
@@ -78,7 +77,6 @@ impl Fixture {
 fn write_executable(path: &Path, content: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, content).unwrap();
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
@@ -278,7 +276,6 @@ fn the_same_environment_reached_twice_is_listed_once_by_its_first_source() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn venvs_sharing_a_base_interpreter_stay_distinct_and_symlinked_roots_merge() {
     use std::os::unix::fs::symlink;
@@ -314,7 +311,6 @@ fn venvs_sharing_a_base_interpreter_stay_distinct_and_symlinked_roots_merge() {
 
 // ---- probing ----
 
-#[cfg(unix)]
 mod probing {
     use super::*;
 
@@ -505,7 +501,6 @@ async fn the_test_python_reports_robot_framework() {
     }
 }
 
-#[cfg(unix)]
 async fn next(events: &mut tokio::sync::mpsc::Receiver<CoreEvent>) -> CoreEvent {
     tokio::time::timeout(std::time::Duration::from_secs(30), events.recv())
         .await
@@ -1116,7 +1111,6 @@ fn refreshing_keeps_probes_and_reports_what_was_found() {
 
 // ---- runs ----
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_run_in_an_environment_sees_its_virtual_env_and_scripts_first_on_path() {
     let fixture = Fixture::new();

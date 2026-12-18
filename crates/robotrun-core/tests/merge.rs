@@ -328,16 +328,10 @@ async fn a_later_failure_wins_with_rebot_beside_the_robot_command() {
     let fixture = fixture();
     let first = fixture.run(&python, &[], "pass", 1_000_000).await;
     let second = fixture.run(&python, &["Flaky"], "fail", 2_000_000).await;
-    // `robot` beside the test Python (in `Scripts` on Windows): the merge
-    // runs the `rebot` beside it.
+    // `robot` beside the test Python: the merge runs the `rebot` beside it.
     let interpreter = absolute_python(&python);
-    let robot_name = if cfg!(windows) { "robot.exe" } else { "robot" };
-    let beside = interpreter.parent().unwrap();
-    let scripts = [beside.to_path_buf(), beside.join("Scripts")]
-        .into_iter()
-        .find(|dir| dir.join(robot_name).is_file())
-        .unwrap_or_else(|| beside.to_path_buf());
-    let robot = scripts.join(robot_name);
+    let scripts = interpreter.parent().unwrap().to_path_buf();
+    let robot = scripts.join("robot");
     let config = if robot.is_file() {
         Config {
             robot: robot.to_string_lossy().into_owned(),
@@ -352,7 +346,7 @@ async fn a_later_failure_wins_with_rebot_beside_the_robot_command() {
     merge(&mut session, &engine, &mut events, &[&first, &second]).await;
     let plan = session.run().last_plan.clone().unwrap();
     if config.python.is_none() {
-        let rebot = scripts.join(if cfg!(windows) { "rebot.exe" } else { "rebot" });
+        let rebot = scripts.join("rebot");
         assert_eq!(Path::new(&plan.program), rebot);
         assert_eq!(plan.args[0], "--merge");
     }

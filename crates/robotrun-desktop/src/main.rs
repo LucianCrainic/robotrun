@@ -5,8 +5,6 @@
 //!
 //! The project comes from the command line, else the test suite opened last,
 //! else a folder picker.
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
 use robotrun_web::{OpenOptions, Running};
 use std::{
     path::PathBuf,
@@ -20,7 +18,6 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 struct Server(Arc<Mutex<Option<Running>>>);
 
 fn main() {
-    #[cfg(unix)]
     if let Some(path) = login_shell_path() {
         // Started from Finder, the Dock or a desktop launcher, the app gets a
         // minimal PATH without pyenv, Homebrew or ~/.local/bin: take the
@@ -156,7 +153,6 @@ fn pick_folder(handle: &tauri::AppHandle) -> Option<(PathBuf, Option<PathBuf>)> 
 
 /// The `PATH` of the user's login shell, when the app was not started from a
 /// terminal (which already has it).
-#[cfg(unix)]
 fn login_shell_path() -> Option<String> {
     use std::io::IsTerminal;
     use std::process::{Command, Stdio};
@@ -183,7 +179,6 @@ fn login_shell_path() -> Option<String> {
 
 /// The `PATH=` line `env` printed after `marker`; shell startup noise before
 /// the marker is ignored.
-#[cfg(unix)]
 fn path_from_env_dump(dump: &str, marker: &str) -> Option<String> {
     let (_, env) = dump.split_once(marker)?;
     env.lines()
@@ -192,7 +187,7 @@ fn path_from_env_dump(dump: &str, marker: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

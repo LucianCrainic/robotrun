@@ -16,16 +16,11 @@ describes all three.
 
 ### Location
 
-| Platform | File |
-|---|---|
-| Linux, macOS | `$XDG_CONFIG_HOME/robotrun/config.toml`, else `~/.config/robotrun/config.toml` |
-| Windows | `%XDG_CONFIG_HOME%\robotrun\config.toml`, else `%USERPROFILE%\.config\robotrun\config.toml` |
-
-macOS uses `~/.config` too, not `~/Library`. On Windows RobotRun does not use `%APPDATA%`:
-the home directory is `%USERPROFILE%` (`%HOME%` if that is unset). `XDG_CONFIG_HOME` counts
+`$XDG_CONFIG_HOME/robotrun/config.toml`, else `~/.config/robotrun/config.toml`, on Linux
+and macOS alike (macOS uses `~/.config` too, not `~/Library`). `XDG_CONFIG_HOME` counts
 only when it is set to an absolute path; an empty or relative value is ignored. When `HOME`
-is unset or relative, RobotRun uses your account's home directory (on Linux and macOS, from
-the password database). If no absolute home directory is known at all, RobotRun reads no
+is unset or relative, RobotRun uses your account's home directory from the password
+database. If no absolute home directory is known at all, RobotRun reads no
 default configuration file and remembers no project state, and says so when it starts; it
 never looks for them relative to the current directory.
 
@@ -115,8 +110,7 @@ Sources for `include` (the picker always lists them in this order, whatever orde
 | `hatch` | `~/.local/share/hatch/env/virtual`, up to 4 levels down; on macOS also `~/Library/Application Support/hatch/env/virtual` |
 | `configured` | `search_paths`; accepted in `include`, and added automatically when `search_paths` is not empty |
 
-An environment is listed only when its interpreter exists (`bin/python`; on Windows
-`Scripts\python.exe`, or `python.exe` at the root for conda and plain installations). The
+An environment is listed only when its interpreter exists (`bin/python`). The
 same environment found by two sources is listed once, under the first. Each interpreter is
 then checked in the background, at most 8 at a time with a 3 s limit each, for its Python
 and Robot Framework versions.
@@ -137,7 +131,7 @@ project and replaces `--python`/`--robot` for the rest of the session. Picking t
 again from step 3. The environment cannot be changed while a run is active.
 
 A run in an environment starts `<interpreter> -m robot` with `VIRTUAL_ENV` set to the
-environment and its `bin` (`Scripts` on Windows) directory first on `PATH`.
+environment and its `bin` directory first on `PATH`.
 
 ## `[history]`
 
@@ -247,8 +241,7 @@ What RobotRun remembers about a project is not configuration: it is written auto
 and you never need to edit it.
 
 **Location:** `$XDG_STATE_HOME/robotrun/projects/<name>-<hash>.toml`, else
-`~/.local/state/robotrun/projects/<name>-<hash>.toml` (on Windows, under `%USERPROFILE%`
-the same way). `<name>` is the project directory's name with characters other than ASCII
+`~/.local/state/robotrun/projects/<name>-<hash>.toml`. `<name>` is the project directory's name with characters other than ASCII
 letters, digits, `-`, `_` and `.` replaced by `_`; `<hash>` is 8 hex digits derived from
 the project's full path, so two projects with the same name do not collide.
 

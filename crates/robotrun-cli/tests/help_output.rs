@@ -5,10 +5,7 @@ fn fixture(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(name);
-    // A Windows checkout may convert line endings; the binary prints `\n`.
-    std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-        .replace("\r\n", "\n")
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 /// Run the binary without a terminal (so without colors).
 fn run(args: &[&str]) -> (Option<i32>, String, String) {
@@ -17,12 +14,7 @@ fn run(args: &[&str]) -> (Option<i32>, String, String) {
         .env_remove("CLICOLOR_FORCE")
         .output()
         .unwrap();
-    // clap names the binary after argv[0], which carries `.exe` on Windows.
-    let text = |bytes: Vec<u8>| {
-        String::from_utf8(bytes)
-            .unwrap()
-            .replace("robotrun.exe", "robotrun")
-    };
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
     (
         output.status.code(),
         text(output.stdout),

@@ -75,7 +75,7 @@ pub fn clipboard_text(text: &str, multiline: bool) -> String {
 }
 
 /// `ESC ] 9 ; <text> BEL`: a desktop notification (iTerm2, WezTerm, kitty,
-/// Windows Terminal, ...), its text sanitized and at most 200 bytes.
+/// ...), its text sanitized and at most 200 bytes.
 pub fn notification(text: &str) -> String {
     let text = sanitize(text);
     format!("\x1b]9;{}\x07", cut(&text, 200))

@@ -358,10 +358,9 @@ fn path_argument(path: &Path) -> Result<String> {
             path.display()
         );
     }
-    #[cfg(unix)]
     if path.to_string_lossy().contains('\\') {
         bail!(
-            "Backslashes in Unix paths cannot be represented safely by Robot path patterns: {}",
+            "Backslashes in paths cannot be represented safely by Robot path patterns: {}",
             path.display()
         );
     }
@@ -529,9 +528,6 @@ fn compact_selection(
     args: &mut Vec<String>,
     output_dir: &Path,
 ) -> Result<Option<(PathBuf, String)>> {
-    #[cfg(windows)]
-    const DIRECT_LIMIT: usize = 12 * 1024;
-    #[cfg(not(windows))]
     const DIRECT_LIMIT: usize = 48 * 1024;
     if args.iter().map(|arg| arg.len() + 1).sum::<usize>() <= DIRECT_LIMIT {
         return Ok(None);

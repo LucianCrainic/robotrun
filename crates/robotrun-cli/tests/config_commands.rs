@@ -39,7 +39,6 @@ impl User {
             .args(args)
             .current_dir(&self.root)
             .env("HOME", self.home())
-            .env("USERPROFILE", self.home())
             .env("XDG_CONFIG_HOME", self.config_home())
             .env("XDG_STATE_HOME", self.root.join("xdg-state"))
             .env_remove("CLICOLOR_FORCE");
@@ -254,7 +253,6 @@ fn a_project_robotrun_toml_is_ignored() {
 
 /// A configuration error under a real terminal exits before the terminal is
 /// set up: no alternate screen, no raw mode left behind.
-#[cfg(unix)]
 #[test]
 fn a_bad_tui_key_fails_before_any_terminal_setup() {
     use std::{

@@ -149,7 +149,7 @@ fn modified(interpreter: &Path) -> Option<SystemTime> {
         .ok()
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::environments::DiscoveryInput;

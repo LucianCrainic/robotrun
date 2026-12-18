@@ -259,7 +259,6 @@ mod tests {
             "missing"
         );
         assert!(deletable("", temp.path()).is_err());
-        #[cfg(unix)]
         {
             let link = temp.path().join("run-link");
             std::os::unix::fs::symlink(&run, &link).unwrap();
