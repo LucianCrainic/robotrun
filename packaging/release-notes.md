@@ -21,14 +21,15 @@ Remove either with `--uninstall` (add `--tui` or `--desktop` for just one).
 
 | System | Terminal UI | Desktop app |
 | --- | --- | --- |
-| RHEL / Rocky / Alma 9 | `sudo dnf install @DOWNLOAD@/robotrun-@VERSION@-1.x86_64.rpm` | install.sh `--desktop` (above) |
-| Fedora, RHEL 10 | `sudo dnf install @DOWNLOAD@/robotrun-@VERSION@-1.x86_64.rpm` | `sudo dnf install @DOWNLOAD@/robotrun-desktop-@VERSION@-1.x86_64.rpm` |
+| RHEL / Rocky / Alma 9 | `sudo dnf install @DOWNLOAD@/robotrun-@VERSION@-1.x86_64.rpm` | `sudo dnf install @DOWNLOAD@/robotrun-desktop-@VERSION@-1.el9.x86_64.rpm`, or install.sh `--desktop` (above) |
+| Fedora, RHEL 10 | `sudo dnf install @DOWNLOAD@/robotrun-@VERSION@-1.x86_64.rpm` | `sudo dnf install @DOWNLOAD@/robotrun-desktop-@VERSION@-1.x86_64.rpm` (not on RHEL 9: use the `.el9` one) |
 | Debian, Ubuntu | install.sh, or the `.tar.gz` below | `robotrun-desktop_@VERSION@_amd64.deb` (`sudo apt install ./…deb`), or install.sh |
 | Other Linux (glibc 2.34+) | install.sh, or the `.tar.gz` below | install.sh `--desktop` |
 | macOS 11+ | install.sh, or the `.tar.gz` below | install.sh `--desktop`, or `RobotRun-@VERSION@-universal.dmg` |
 
 ARM64 Linux builds are named `aarch64` (`arm64` for the .deb). The desktop
-RPM's package is `robot-run` (`sudo dnf remove robot-run`). Check downloads
+RPM's package is `robot-run` (`sudo dnf remove robot-run`); the RHEL 9 one is
+`robotrun-desktop` (`sudo dnf remove robotrun-desktop`). Check downloads
 against `SHA256SUMS`.
 
 The macOS app is not notarized: a copy from the `.dmg` opens with

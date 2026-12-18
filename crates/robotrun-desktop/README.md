@@ -32,9 +32,16 @@ curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/inst
 On Linux this installs the app with its own WebKitGTK, GTK and libstdc++:
 it works on any distribution with glibc 2.34+, including **RHEL / Rocky /
 Alma 9**, which lack the WebKitGTK 4.1 Tauri 2 needs (how:
-[releasing.md](../../docs/releasing.md#how-the-desktop-app-runs-on-rhel-9)). Fedora / RHEL 10 can
-also `dnf install` the release's `robotrun-desktop-*.rpm`, and Debian /
-Ubuntu its `.deb`. On macOS it installs `~/Applications/RobotRun.app`. See
+[releasing.md](../../docs/releasing.md#how-the-desktop-app-runs-on-rhel-9)).
+
+With dnf instead:
+
+- RHEL / Rocky / Alma 9: the release's `robotrun-desktop-*.el9.<arch>.rpm`,
+  the same app in `/opt/robotrun-desktop`, system-wide.
+- Fedora / RHEL 10: the release's `robotrun-desktop-*-1.<arch>.rpm` (system
+  WebKitGTK 4.1; refused on RHEL 9).
+
+Debian / Ubuntu can also install the release's `.deb`. On macOS it installs `~/Applications/RobotRun.app`. See
 [releasing.md](../../docs/releasing.md) for every package.
 
 ## Build from source
@@ -63,6 +70,7 @@ the packages land in `target/release/bundle/{rpm,deb,appimage}/`.
 | RPM / deb | `/usr/bin/robotrun-desktop`, a `RobotRun` menu entry and icons; remove with `sudo dnf remove robot-run` or `sudo apt remove robot-run` |
 | AppImage (build.sh) | `~/.local/bin/RobotRun.AppImage` and `~/.local/share/applications/robotrun-desktop.desktop` |
 | install.sh | `~/.local/share/robotrun-desktop/`, `~/.local/bin/robotrun-desktop` and the same menu entry; remove with `install.sh --uninstall --desktop` |
+| EL9 RPM (release) | `/opt/robotrun-desktop/`, `/usr/bin/robotrun-desktop`, a `RobotRun` menu entry; remove with `sudo dnf remove robotrun-desktop` |
 
 ### macOS (.app, .dmg)
 

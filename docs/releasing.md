@@ -14,7 +14,8 @@ products at the workspace version (`[workspace.package]` in `Cargo.toml`):
 | `robotrun-X.Y.Z-1.{x86_64,aarch64}.rpm` | TUI, any RPM distribution (static binary, no dependencies) |
 | `robotrun-{aarch64,x86_64}-apple-darwin.tar.gz` | TUI, macOS 11+ |
 | `robotrun-desktop-{x86_64,aarch64}-linux.tar.gz` | desktop, any Linux with glibc 2.34+, **RHEL 9 included** (what `install.sh --desktop` installs) |
-| `robotrun-desktop-X.Y.Z-1.{x86_64,aarch64}.rpm` | desktop, Fedora and RHEL 10 (system WebKitGTK 4.1; package name `robot-run`) |
+| `robotrun-desktop-X.Y.Z-1.el9.{x86_64,aarch64}.rpm` | desktop, **RHEL / Rocky / Alma 9** with dnf: the same app directory under `/opt/robotrun-desktop` |
+| `robotrun-desktop-X.Y.Z-1.{x86_64,aarch64}.rpm` | desktop, Fedora and RHEL 10 (system WebKitGTK 4.1; package name `robot-run`; refused on RHEL 9) |
 | `robotrun-desktop_X.Y.Z_{amd64,arm64}.deb` | desktop, Debian 12+ and Ubuntu 22.04+ |
 | `robotrun-desktop-universal-macos.app.tar.gz` | desktop, macOS (what `install.sh --desktop` installs) |
 | `RobotRun-X.Y.Z-universal.dmg` | desktop, macOS, by hand |
@@ -45,8 +46,18 @@ Ubuntu's current WebKitGTK still needs a little more than RHEL 9 has, so
 
 On Rocky Linux 9 the workflow then checks that every library and symbol
 resolves (`check-symbols.sh`) and that the app starts and loads its UI.
-`install.sh --desktop` unpacks it into `~/.local/share/robotrun-desktop` (no
-FUSE needed) with a menu entry and a `robotrun-desktop` command.
+It installs two ways on RHEL 9:
+
+- **System-wide, with dnf**: `robotrun-desktop-X.Y.Z-1.el9.<arch>.rpm`
+  (`packaging/linux/robotrun-desktop-el9.spec`, built on Rocky 9 by
+  `el9-rpm.sh`) puts it in `/opt/robotrun-desktop` with
+  `/usr/bin/robotrun-desktop` and a menu entry. Automatic dependencies are
+  off because the libraries are bundled; it requires only what an AppImage
+  leaves to the system (GTK 3's stack, Mesa), so dnf never looks for
+  WebKitGTK 4.1. It conflicts with the native `robot-run` package.
+- **Per user, no sudo**: `install.sh --desktop` unpacks it into
+  `~/.local/share/robotrun-desktop` (no FUSE needed) with a menu entry and a
+  `robotrun-desktop` command.
 
 ## The pipeline
 
@@ -65,24 +76,28 @@ and by hand:
 4. **desktop-linux**: builds the AppImage, rpm and deb on Ubuntu 22.04
    (x86_64 and aarch64) and turns the AppImage into the glibc 2.34
    `linux.tar.gz` (`appdir.sh`).
-5. **desktop-macos**: builds one universal `RobotRun.app` and `.dmg`,
+5. **desktop-el9**: builds the RHEL 9 RPM from that `linux.tar.gz` in a
+   Rocky Linux 9 container (x86_64 and aarch64).
+6. **desktop-macos**: builds one universal `RobotRun.app` and `.dmg`,
    checks both architectures and the signature, and starts the app until its
    window has loaded the UI.
-6. **verify-linux**: in **Rocky Linux 9** (x86_64 and aarch64) containers,
+7. **verify-linux**: in **Rocky Linux 9** (x86_64 and aarch64) containers,
    installs the TUI and the desktop app with `install.sh` from the built
    files, checks that every library and symbol of the desktop app resolves,
    starts it on a virtual display until its window loads the UI
    (`packaging/linux/smoke-desktop.sh`), uninstalls, installs the TUI
-   RPM with dnf, and checks that dnf refuses the desktop RPM. In **Fedora**
-   it installs the desktop RPM with dnf and starts it.
-7. **publish** (tags only): uploads everything with `SHA256SUMS` and
+   RPM with dnf, checks that dnf refuses the native desktop RPM, then
+   installs the EL9 desktop RPM with dnf, checks and starts it the same way
+   and removes it. In **Fedora** it installs the native desktop RPM with dnf
+   and starts it.
+8. **publish** (tags only): uploads everything with `SHA256SUMS` and
    `install.sh` to a GitHub release whose notes
    (`packaging/release-notes.md`) give the install commands. A tag with a `-`
    (`v0.3.0-rc.1`) is a pre-release, which `install.sh` skips unless asked
    for with `--version`.
-8. **crates** (optional): publishes `robotrun-core` and `robotrun`.
+9. **crates** (optional): publishes `robotrun-core` and `robotrun`.
 
-A pushed `release/**` branch runs steps 2–6 as a dry run: download the
+A pushed `release/**` branch runs steps 2–7 as a dry run: download the
 packages from the run's artifacts to try them.
 
 ## Cutting a release
@@ -115,8 +130,12 @@ sh install.sh --tui --desktop --version X.Y.Z
 sh install.sh --uninstall
 ```
 
-On an RPM system the TUI also installs system-wide with
-`sudo dnf install https://github.com/LucianCrainic/robotrun/releases/download/vX.Y.Z/robotrun-X.Y.Z-1.x86_64.rpm`.
+System-wide on RHEL 9 with dnf (TUI, then desktop app):
+
+```sh
+sudo dnf install https://github.com/LucianCrainic/robotrun/releases/download/vX.Y.Z/robotrun-X.Y.Z-1.x86_64.rpm
+sudo dnf install https://github.com/LucianCrainic/robotrun/releases/download/vX.Y.Z/robotrun-desktop-X.Y.Z-1.el9.x86_64.rpm
+```
 
 ## Optional settings
 

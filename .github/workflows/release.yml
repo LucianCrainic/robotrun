@@ -241,11 +241,41 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # The desktop app as an RPM for RHEL / Rocky / Alma 9: the app directory
+  # under /opt (packaging/linux/robotrun-desktop-el9.spec), built on Rocky 9
+  # so it carries the .el9 tag.
+  desktop-el9:
+    needs: [version, desktop-linux]
+    if: ${{ !failure() && !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-latest }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    container: rockylinux:9
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-linux-${{ matrix.arch }}
+          path: linux
+      - name: Build the RPM
+        run: |
+          packaging/linux/el9-rpm.sh "linux/robotrun-desktop-${{ matrix.arch }}-linux.tar.gz" \
+            "${{ needs.version.outputs.version }}" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-el9-${{ matrix.arch }}
+          path: dist/*.rpm
+          if-no-files-found: error
+
   # Install every Linux package the way a user would, on the systems we
-  # support, and start it: install.sh (TUI and desktop) and the TUI RPM on
-  # Rocky Linux 9, the native desktop RPM on Fedora.
+  # support, and start it: install.sh (TUI and desktop), the TUI RPM and the
+  # EL9 desktop RPM on Rocky Linux 9, the native desktop RPM on Fedora.
   verify-linux:
-    needs: [tui, desktop-linux]
+    needs: [tui, desktop-linux, desktop-el9]
     if: ${{ !failure() && !cancelled() }}
     strategy:
       fail-fast: false
@@ -267,7 +297,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: '{tui-${{ matrix.arch }}-unknown-linux-musl,desktop-linux-${{ matrix.arch }}}'
+          pattern: '{tui-${{ matrix.arch }}-unknown-linux-musl,desktop-linux-${{ matrix.arch }},desktop-el9-${{ matrix.arch }}}'
           path: dist
           merge-multiple: true
       - name: SHA256SUMS
@@ -291,23 +321,34 @@ jobs:
           dnf install -y ./dist/robotrun-[0-9]*.${{ matrix.arch }}.rpm
           robotrun --version
           dnf remove -y robotrun
-      - name: The desktop RPM installs with dnf and starts
+      # robotrun-desktop-X.Y.Z-1.<arch>.rpm is the native package;
+      # robotrun-desktop-X.Y.Z-1.el9.<arch>.rpm the RHEL 9 one.
+      - name: The native desktop RPM installs with dnf and starts
         if: matrix.native-rpm
         run: |
-          dnf install -y ./dist/robotrun-desktop-*.rpm
+          dnf install -y ./dist/robotrun-desktop-*-1.${{ matrix.arch }}.rpm
           packaging/linux/smoke-desktop.sh "$(command -v robotrun-desktop)"
-      - name: On RHEL 9 the desktop RPM is refused, not broken
+      - name: On RHEL 9 the native desktop RPM is refused, not broken
         if: ${{ !matrix.native-rpm }}
         run: |
-          if out=$(dnf install -y ./dist/robotrun-desktop-*.rpm 2>&1); then
+          if out=$(dnf install -y ./dist/robotrun-desktop-*-1.${{ matrix.arch }}.rpm 2>&1); then
             echo "::error::the desktop RPM installed on ${{ matrix.system }}, which has no WebKitGTK 4.1"
             exit 1
           fi
           echo "$out"
           grep -q 'webkit2gtk4.1' <<< "$out"
+      - name: The EL9 desktop RPM installs with dnf, resolves and starts
+        if: ${{ !matrix.native-rpm }}
+        run: |
+          dnf install -y ./dist/robotrun-desktop-*-1.el9.${{ matrix.arch }}.rpm
+          packaging/linux/check-symbols.sh /opt/robotrun-desktop
+          grep -q '^Exec=robotrun-desktop' /usr/share/applications/robotrun-desktop.desktop
+          packaging/linux/smoke-desktop.sh /usr/bin/robotrun-desktop
+          dnf remove -y robotrun-desktop
+          test ! -e /opt/robotrun-desktop && test ! -e /usr/bin/robotrun-desktop
 
   publish:
-    needs: [version, tui, desktop-linux, desktop-macos, verify-linux]
+    needs: [version, tui, desktop-linux, desktop-el9, desktop-macos, verify-linux]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
