@@ -21,9 +21,19 @@ React UI (window or browser)  ──WebSocket /ws──▶  server (axum, 127.0.
 ```
 
 The desktop app takes its project from the command line
-(`robotrun-desktop <folder>`), else the test suite opened last, else a folder
-picker. Closing the window during a run asks first; quitting cancels the
-run, reaps Robot and saves state.
+(`robotrun-desktop <folder>`), else the test suite opened last. With neither
+(the first launch), it opens on a welcome page where you add a test suite:
+its folder, a name, and the Python environment its runs use (auto-detected,
+one the app found, or a virtual environment or interpreter you browse to).
+Saved suites are listed there and in the title bar's suite menu, which
+switches between them and adds or manages suites at any time. Closing the
+window during a run asks first; quitting cancels the run, reaps Robot and
+saves state.
+
+On Linux the app turns off WebKitGTK's DMABUF renderer
+(`WEBKIT_DISABLE_DMABUF_RENDERER=1`) unless the variable is already set: with
+a bundled WebKitGTK and the host's Mesa (the RHEL 9 packages), a GL failure
+in that renderer aborts the whole window. Set it to `0` to keep the renderer.
 
 Started from Finder, the Dock or a desktop launcher, an app gets a minimal
 `PATH` without pyenv, Homebrew or `~/.local/bin`. The app reads your login
@@ -139,9 +149,25 @@ For long runs left on a screen: the title bar's **Monitor** button, `M`, or
 `http://127.0.0.1:<port>/#monitor` in a second browser window. It shows the
 whole suite as a heat map sized to fit the screen, progress and the expected
 end time, the test running now, the failures as they land, the pace over
-time, and the latest results. `F` toggles full screen and `Esc` closes it.
+time, and the latest results. Under the heat map, a strip adds statistics
+(pass rate, throughput, median and 90th-percentile test time, the longest
+test, the share of the run spent in tests, and a histogram of test
+durations), the slowest tests, progress per suite file with the failing
+suites first, and the pass/fail trend of recent runs. The header shows the
+automatic-rerun setting, and which rerun is running. Each card can be hidden
+in Settings → Monitor. `F` toggles full screen and `Esc` closes it.
 While it is open it keeps the screen awake (Screen Wake Lock) and hides an
 idle pointer.
+
+### Rerunning failures automatically
+
+The toolbar's rerun button has a menu (also in the run review) to rerun a
+run's failures automatically: off, once, twice or three times. When a run
+ends with failures, they are rerun until they pass or the attempts run out,
+and then the run and its reruns are merged with `rebot --merge` into one run
+with every test's final result, a combined log and report. The setting is
+kept per project and shared with the TUI (`A` there). **Run all** (`⌘⇧A` /
+`Ctrl+Shift+A`) reviews a run of the whole project.
 
 ### Settings, themes and layout
 

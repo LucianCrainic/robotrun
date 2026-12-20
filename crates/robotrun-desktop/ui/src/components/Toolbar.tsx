@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Play, PlayCircle, RefreshCw, RotateCcw, Search, Square, Tag, TriangleAlert, X } from "lucide-react";
+import { Check, ChevronDown, ListChecks, Play, PlayCircle, RefreshCw, RotateCcw, Search, Square, Tag, TriangleAlert, X } from "lucide-react";
 import { command, useStore } from "../store";
+import { Menu } from "./Workspace";
+import { keyLabel } from "../keys";
 
 const OPERATORS = ["AND", "OR", "NOT", "(", ")"] as const;
 
@@ -61,7 +63,7 @@ export function Toolbar() {
 
   return (
     <div className="toolbar">
-      <div className="field" style={{ width: 240 }}>
+      <div className="field search-field">
         <Search size={14} />
         <input
           id="search-input"
@@ -93,9 +95,9 @@ export function Toolbar() {
             <X size={12} />
           </button>
         )}
-        <span className="kbd">⌘K</span>
+        <span className="kbd">{keyLabel("mod+K")}</span>
       </div>
-      <div style={{ position: "relative", flex: "0 1 320px", minWidth: 160 }}>
+      <div className="tags-field">
         <div className={`field ${filter.error && filter.editing ? "invalid" : ""}`}>
           <Tag size={14} />
           <input
@@ -181,10 +183,19 @@ export function Toolbar() {
         className="btn primary"
         disabled={!idle}
         onClick={() => command({ kind: "reviewSelection" })}
-        title="Review and run the selected tests (⌘↩)"
+        title={`Review and run the selected tests (${keyLabel("mod+enter")})`}
       >
         <Play size={14} />
         Run selected{selected > 0 ? ` (${selected})` : ""}
+      </button>
+      <button
+        className="btn"
+        disabled={!idle || project.tests.length === 0}
+        onClick={() => command({ kind: "reviewProject" })}
+        title={`Review a run of every test in the project (${keyLabel("mod+shift+A")})`}
+      >
+        <ListChecks size={14} />
+        <span className="label">Run all</span>
       </button>
       <button
         className="btn"
@@ -193,35 +204,90 @@ export function Toolbar() {
         title="Run the focused test, suite or folder"
       >
         <PlayCircle size={14} />
-        Run this
+        <span className="label">Run this</span>
       </button>
-      <button
-        className={`btn ${hasFailures && idle ? "danger-outline" : ""}`}
-        disabled={!idle}
-        onClick={() => command({ kind: "reviewFailed" })}
-        title="Rerun the failed tests of the shown run"
-      >
-        <RotateCcw size={14} />
-        Rerun failed
-      </button>
+      <RerunFailed idle={idle} hasFailures={hasFailures} attempts={run.rerunFailed} />
       <button
         className={`btn ${run.active ? "danger" : ""}`}
         disabled={!run.active}
         onClick={() => command({ kind: "requestCancel" })}
-        title="Stop the active run (⌘.)"
+        title={`Stop the active run (${keyLabel("mod+.")})`}
       >
         <Square size={13} />
-        Stop
+        <span className="label">Stop</span>
       </button>
       <div className="divider" />
       <button
         className="icon-btn"
         disabled={run.active || run.refreshing}
         onClick={() => command({ kind: "refresh" })}
-        title="Rediscover the project (⌥R)"
+        title={`Rediscover the project (${keyLabel("alt+R")})`}
       >
         <RefreshCw size={15} className={run.refreshing ? "spin" : ""} />
       </button>
+    </div>
+  );
+}
+
+/** Attempts offered for automatic reruns of failures. */
+const ATTEMPTS = [0, 1, 2, 3] as const;
+
+export function attemptsLabel(attempts: number) {
+  return attempts === 0 ? "Off" : attempts === 1 ? "Once" : attempts === 2 ? "Twice" : `${attempts} times`;
+}
+
+/** "Rerun failed" now, and a menu to rerun failures automatically when a run
+ * ends (remembered per test suite, shared with the TUI). */
+function RerunFailed(props: { idle: boolean; hasFailures: boolean; attempts: number }) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const auto = props.attempts > 0;
+  return (
+    <div className="split-btn">
+      <button
+        className={`btn ${props.hasFailures && props.idle ? "danger-outline" : ""}`}
+        disabled={!props.idle}
+        onClick={() => command({ kind: "reviewFailed" })}
+        title="Rerun the failed tests of the shown run"
+      >
+        <RotateCcw size={14} />
+        <span className="label">Rerun failed</span>
+      </button>
+      <button
+        ref={anchor}
+        className={`btn split-more ${auto ? "auto-on" : ""} ${open ? "on" : ""}`}
+        aria-haspopup="menu"
+        aria-label="Rerun failures automatically"
+        title={auto ? `Failures are rerun automatically (${attemptsLabel(props.attempts).toLowerCase()})` : "Rerun failures automatically when a run ends"}
+        onClick={() => setOpen(!open)}
+      >
+        {auto && <span className="auto-badge">auto ×{props.attempts}</span>}
+        <ChevronDown size={13} />
+      </button>
+      {open && (
+        <Menu anchor={anchor} onClose={() => setOpen(false)}>
+          <div className="menu-label">Rerun failures automatically</div>
+          <div className="menu-note">
+            When a run ends with failures, run just the failed tests again, up to this many times. Tests that pass on a rerun
+            count as passed.
+          </div>
+          {ATTEMPTS.map((attempts) => (
+            <button
+              key={attempts}
+              role="menuitemradio"
+              aria-checked={props.attempts === attempts}
+              onClick={() => {
+                command({ kind: "setRerunFailed", attempts });
+                setOpen(false);
+              }}
+            >
+              {props.attempts === attempts ? <Check size={14} /> : <span style={{ width: 14 }} />}
+              {attemptsLabel(attempts)}
+              {attempts > 0 && <span className="end hint">up to {attempts}×</span>}
+            </button>
+          ))}
+        </Menu>
+      )}
     </div>
   );
 }

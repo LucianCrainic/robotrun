@@ -40,6 +40,7 @@ import {
 } from "../store";
 import { Console } from "./Console";
 import { setPrefs, usePrefs } from "../prefs";
+import { keyLabel } from "../keys";
 
 export function Tabs() {
   const tab = useStore((s) => s.tab);
@@ -79,14 +80,14 @@ export function Tabs() {
         <div className="tools">
           <button
             className="icon-btn"
-            title={pane === "tall" ? "Show the panes above and below again" : "Fold the panes above and below away (⌘⇧↩ cycles sizes)"}
+            title={pane === "tall" ? "Show the panes above and below again" : `Fold the panes above and below away (${keyLabel("mod+shift+enter")} cycles sizes)`}
             onClick={() => togglePane("tall")}
           >
             {pane === "tall" ? <PanelBottom size={15} /> : <PanelBottomOpen size={15} />}
           </button>
           <button
             className="icon-btn"
-            title={pane === "full" ? "Restore the layout" : "Fill the window (⌘⇧↩ cycles sizes)"}
+            title={pane === "full" ? "Restore the layout" : `Fill the window (${keyLabel("mod+shift+enter")} cycles sizes)`}
             onClick={() => togglePane("full")}
           >
             {pane === "full" ? <Minimize2 size={15} /> : <Maximize2 size={15} />}

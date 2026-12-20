@@ -1,6 +1,9 @@
 import { useRef, useState } from "react";
 import {
   ChevronsUpDown,
+  CircleCheck,
+  FolderOpen,
+  Plus,
   Eye,
   EyeOff,
   LayoutDashboard,
@@ -20,6 +23,8 @@ import { Logo } from "./Logo";
 import { send, setView, useStore } from "../store";
 import { DEFAULT_LAYOUT, PANE_NAMES, PANES, setPrefs, type ThemePref, usePrefs } from "../prefs";
 import { DOCK_ICONS, DOCK_NAMES, Menu, setPaneHidden } from "./Workspace";
+import { openSuite } from "./Suites";
+import { keyLabel } from "../keys";
 
 /** `/work/.env/bin/python` → `.env`; a bare program stays as it is. */
 function pythonLabel(program: string) {
@@ -54,20 +59,7 @@ export function TitleBar() {
         RobotRun
       </div>
       <span className="slash">/</span>
-      <button
-        className="profile-switch"
-        title={`${project.root}\nClick to switch test suites`}
-        onClick={() => {
-          send({ type: "profiles" });
-          setView({ suitesSheet: true });
-        }}
-      >
-        {opening && <Loader2 size={14} className="spin" />}
-        <span style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis" }}>
-          {opening ? `Opening ${opening}…` : (open?.name ?? project.name)}
-        </span>
-        <ChevronsUpDown size={14} color="var(--subtle)" />
-      </button>
+      <SuiteSwitcher label={opening ? `Opening ${opening}…` : (open?.name ?? project.name)} busy={!!opening} root={project.root} />
       <button
         className={`chip ${env.warning && env.current.kind === "command" ? "warn" : ""}`}
         title={
@@ -117,10 +109,85 @@ export function TitleBar() {
         ))}
       </div>
       <PanesButton />
-      <button className="icon-btn" title="Settings (⌘,)" aria-label="Settings" onClick={() => setView({ settings: true })}>
+      <button className="icon-btn" title={`Settings (${keyLabel("mod+,")})`} aria-label="Settings" onClick={() => setView({ settings: true })}>
         <Settings size={16} />
       </button>
     </div>
+  );
+}
+
+/** The open test suite; its menu switches to another, adds or manages them. */
+function SuiteSwitcher(props: { label: string; busy: boolean; root: string }) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const profiles = useStore((s) => s.profiles);
+  const active = useStore((s) => s.s!.run.active);
+  const list = profiles?.list ?? [];
+  return (
+    <>
+      <button
+        ref={anchor}
+        className={`profile-switch ${open ? "on" : ""}`}
+        title={`${props.root}\nSwitch test suites`}
+        aria-haspopup="menu"
+        onClick={() => {
+          send({ type: "profiles" });
+          setOpen(!open);
+        }}
+      >
+        {props.busy && <Loader2 size={14} className="spin" />}
+        <span className="truncate" style={{ fontWeight: 600 }}>
+          {props.label}
+        </span>
+        <ChevronsUpDown size={14} color="var(--subtle)" />
+      </button>
+      {open && (
+        <Menu anchor={anchor} align="left" onClose={() => setOpen(false)}>
+          <div className="menu-label">Test suites</div>
+          {list.length === 0 && <div className="menu-note">No saved test suites yet.</div>}
+          {list.map((p) => (
+            <button
+              key={p.name}
+              role="menuitemradio"
+              aria-checked={p.open}
+              disabled={!!p.problem || (active && !p.open)}
+              title={p.problem ?? (active && !p.open ? "Stop the run before switching" : p.root)}
+              onClick={() => {
+                if (!p.open) openSuite(p);
+                setOpen(false);
+              }}
+            >
+              {p.open ? <CircleCheck size={14} color="var(--accent)" /> : <FolderOpen size={14} />}
+              <span className="truncate" style={{ maxWidth: 220 }}>
+                {p.name}
+              </span>
+              <span className="end hint truncate" style={{ maxWidth: 140 }}>
+                {p.pythonLabel ?? "auto"}
+              </span>
+            </button>
+          ))}
+          <div className="menu-sep" />
+          <button
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              setView({ suitesSheet: true, suitesSheetNew: true });
+            }}
+          >
+            <Plus size={14} /> Add a test suite…
+          </button>
+          <button
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              setView({ suitesSheet: true, suitesSheetNew: false });
+            }}
+          >
+            <Settings2 size={14} /> Manage test suites…
+          </button>
+        </Menu>
+      )}
+    </>
   );
 }
 

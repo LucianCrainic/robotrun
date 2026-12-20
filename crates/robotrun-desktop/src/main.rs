@@ -3,9 +3,10 @@
 //! (WKWebView on macOS, WebKitGTK on Linux) shows its UI. Tauri's bundler turns it into a `.app`
 //! and `.dmg`, or an `.rpm`, `.deb` and AppImage.
 //!
-//! The project comes from the command line, else the test suite opened last,
-//! else a folder picker.
-use robotrun_desktop::{OpenOptions, Running};
+//! The project comes from the command line, else the test suite opened last;
+//! without either the window opens on a welcome page where a test suite is
+//! added (no dialog at launch).
+use robotrun_desktop::{Initial, OpenOptions, PickRequest, Picker, Running};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -24,6 +25,16 @@ fn main() {
         // user's login shell PATH so `robot` and Python resolve as in a terminal.
         // SAFETY: no other thread exists yet.
         unsafe { std::env::set_var("PATH", path) };
+    }
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        // WebKitGTK's DMABUF renderer aborts the whole app on a GL or GBM
+        // failure of the host's Mesa stack, which is likely when a bundled
+        // WebKitGTK meets another distribution's Mesa (the RHEL 9 packages)
+        // and was reported as an instant crash on RHEL 9. Software
+        // compositing is plenty for this UI. Set the variable to 0 to opt out.
+        // SAFETY: no other thread exists yet.
+        unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
     }
     let server = Server::default();
     let app = tauri::Builder::default()
@@ -74,59 +85,47 @@ fn main() {
     });
 }
 
-/// Pick the project, start the server and open the window; on a project
-/// that cannot be opened, say why and ask again.
+/// Start the server and open the window. The initial test suite opens in
+/// the background, so the window shows at once; a suite that cannot be
+/// opened is reported in the window, which then offers the saved suites.
 fn launch(handle: tauri::AppHandle) {
-    let mut choice = initial_project();
-    loop {
-        let Some((path, python)) = choice.take().or_else(|| pick_folder(&handle)) else {
-            handle.exit(0);
+    let initial = match initial_project() {
+        Some((path, python)) => Initial::Background { path, python },
+        None => Initial::Empty,
+    };
+    let options = OpenOptions {
+        picker: Some(native_picker(handle.clone())),
+        ..OpenOptions::default()
+    };
+    let started = tauri::async_runtime::block_on(robotrun_desktop::start(initial, 0, options));
+    let running = match started {
+        Ok(running) => running,
+        Err(error) => {
+            handle
+                .dialog()
+                .message(format!("{error:#}"))
+                .title("Cannot start RobotRun")
+                .kind(MessageDialogKind::Error)
+                .blocking_show();
+            handle.exit(1);
             return;
-        };
-        let started = tauri::async_runtime::block_on(robotrun_desktop::start(
-            &path,
-            python,
-            0,
-            OpenOptions::default(),
-        ));
-        match started {
-            Ok(running) => {
-                let url = running.url.parse().expect("server URL");
-                let title = format!("RobotRun — {}", running.project);
-                handle.state::<Server>().0.lock().unwrap().replace(running);
-                let window = WebviewWindowBuilder::new(&handle, "main", WebviewUrl::External(url))
-                    .title(title)
-                    .inner_size(1480.0, 920.0)
-                    .min_inner_size(1040.0, 640.0)
-                    .center()
-                    .build();
-                if let Err(error) = window {
-                    handle
-                        .dialog()
-                        .message(format!("Cannot open a window: {error}"))
-                        .kind(MessageDialogKind::Error)
-                        .blocking_show();
-                    handle.exit(1);
-                }
-                return;
-            }
-            Err(error) => {
-                let retry = handle
-                    .dialog()
-                    .message(format!("{error:#}"))
-                    .title(format!("Cannot open {}", path.display()))
-                    .kind(MessageDialogKind::Error)
-                    .buttons(MessageDialogButtons::OkCancelCustom(
-                        "Choose another folder…".into(),
-                        "Quit".into(),
-                    ))
-                    .blocking_show();
-                if !retry {
-                    handle.exit(1);
-                    return;
-                }
-            }
         }
+    };
+    let url = running.url.parse().expect("server URL");
+    handle.state::<Server>().0.lock().unwrap().replace(running);
+    let window = WebviewWindowBuilder::new(&handle, "main", WebviewUrl::External(url))
+        .title("RobotRun")
+        .inner_size(1480.0, 920.0)
+        .min_inner_size(1040.0, 640.0)
+        .center()
+        .build();
+    if let Err(error) = window {
+        handle
+            .dialog()
+            .message(format!("Cannot open a window: {error}"))
+            .kind(MessageDialogKind::Error)
+            .blocking_show();
+        handle.exit(1);
     }
 }
 
@@ -142,13 +141,22 @@ fn initial_project() -> Option<(PathBuf, Option<PathBuf>)> {
     }
 }
 
-fn pick_folder(handle: &tauri::AppHandle) -> Option<(PathBuf, Option<PathBuf>)> {
-    let folder = handle
-        .dialog()
-        .file()
-        .set_title("Open a Robot Framework test folder")
-        .blocking_pick_folder()?;
-    Some((folder.into_path().ok()?, None))
+/// The system's file and folder chooser, for the UI's Browse buttons. The
+/// host calls it off the async runtime; the dialog itself runs on the main
+/// thread.
+fn native_picker(handle: tauri::AppHandle) -> Picker {
+    Picker::new(move |request: PickRequest| {
+        let mut dialog = handle.dialog().file().set_title(request.title);
+        if let Some(start) = request.start {
+            dialog = dialog.set_directory(start);
+        }
+        let picked = if request.directory {
+            dialog.blocking_pick_folder()
+        } else {
+            dialog.blocking_pick_file()
+        };
+        picked?.into_path().ok()
+    })
 }
 
 /// The `PATH` of the user's login shell, when the app was not started from a

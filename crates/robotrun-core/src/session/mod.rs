@@ -226,6 +226,12 @@ pub struct Session {
     history_enabled: bool,
     /// The scope or target label of the run started last (its sidecar `scope`).
     run_label: String,
+    /// Which automatic rerun of failures the run started last is: 0 for a
+    /// run the user started, 1 for its first rerun, and so on.
+    rerun_attempt: u32,
+    /// Run ids of the current chain: the user's run, then each automatic
+    /// rerun; merged into one run when the chain ends.
+    rerun_chain: Vec<String>,
     /// Entries inserted at `Finished` whose `RunRecorded` has not arrived.
     unrecorded: HashSet<String>,
     /// Run ids awaiting `ConfirmDelete`.
@@ -245,6 +251,8 @@ pub struct Session {
 
 impl Session {
     pub const MAX_LOG_LINES: usize = 5_000;
+    /// The most automatic reruns of failures a run gets.
+    pub const MAX_RERUN_FAILED: u32 = 5;
     pub const MAX_LINE_CHARS: usize = 4_096;
 
     pub fn new(project: Project, config: Config, respect_gitignore: bool) -> Self {
@@ -285,6 +293,8 @@ impl Session {
             view_live: true,
             history_enabled: false,
             run_label: String::new(),
+            rerun_attempt: 0,
+            rerun_chain: vec![],
             unrecorded: HashSet::new(),
             pending_delete: None,
             meta_updates: HashMap::new(),
@@ -407,9 +417,20 @@ impl Session {
             Command::ReviewNode { key } => return self.review_node(&key),
             Command::ReviewResult { index } => return self.review_result(index),
             Command::ReviewFailed => return self.review_failed(),
+            Command::ReviewProject => return self.review_project(),
             Command::ReviewLastRun => return self.review_last_run(),
             Command::CloseReview => self.review = None,
             Command::ConfirmRun => return self.confirm_run(now),
+            Command::SetRerunFailed { attempts } => {
+                let attempts = attempts.min(Self::MAX_RERUN_FAILED);
+                if self.state.rerun_failed == attempts {
+                    return vec![];
+                }
+                self.state.rerun_failed = attempts;
+                let mut effects = notify(Notice::RerunFailedSet { attempts });
+                effects.extend(self.save_state());
+                return effects;
+            }
             Command::RequestCancel => {
                 if self.run.active() {
                     self.cancel_prompt = Some(CancelPrompt { quit: false });
@@ -500,7 +521,7 @@ impl Session {
                 cancelled,
                 elapsed,
                 results,
-            } => self.finish(code, cancelled, elapsed, results),
+            } => self.finish(code, cancelled, elapsed, results, now),
             CoreEvent::RunLost => {
                 self.run.phase = RunPhase::Idle;
                 self.cancel_prompt = None;
@@ -576,6 +597,18 @@ impl Session {
     }
     pub fn run(&self) -> &RunState {
         &self.run
+    }
+    /// How many times a run's failures are rerun automatically (0: never).
+    pub fn rerun_failed(&self) -> u32 {
+        self.state.rerun_failed.min(Self::MAX_RERUN_FAILED)
+    }
+    /// Which automatic rerun the active or last run is (0: the user's own run).
+    pub fn rerun_attempt(&self) -> u32 {
+        self.rerun_attempt
+    }
+    /// The scope or target label of the active or last run, as History records it.
+    pub fn run_label(&self) -> &str {
+        &self.run_label
     }
     pub fn refreshing(&self) -> bool {
         self.refreshing
@@ -915,6 +948,41 @@ impl Session {
         }
         effects
     }
+    /// Review a run of every test with the project scope (no selectors), as a
+    /// target: the review's scope is fixed and the session's scope stays.
+    fn review_project(&mut self) -> Vec<Effect> {
+        if self.run.active() {
+            return vec![Effect::Notify(Notice::RunAlreadyActive), Effect::ShowOutput];
+        }
+        let ids: HashSet<String> = (self.project.tests.iter()).map(|t| t.id.clone()).collect();
+        if ids.is_empty() {
+            return notify(Notice::NothingToRun {
+                label: "the project".into(),
+            });
+        }
+        let (plan, notice) = match self.plan_for(&HashSet::new(), Scope::Project) {
+            Ok(plan) => {
+                let tests = plan.test_ids.len();
+                (Ok(plan), Notice::Review { tests })
+            }
+            Err(error) => {
+                let error = error.to_string();
+                (
+                    Err(ReviewBlocked::Plan(error.clone())),
+                    Notice::PlanFailed { error },
+                )
+            }
+        };
+        self.review = Some(Review {
+            target: Some(RunTarget {
+                label: "the whole project".into(),
+                ids,
+                record: Some(Scope::Project.to_string()),
+            }),
+            plan,
+        });
+        notify(notice)
+    }
     /// Review a fresh copy of the last plan; it keeps the current notice.
     fn review_last_run(&mut self) -> Vec<Effect> {
         if self.run.active() {
@@ -950,6 +1018,8 @@ impl Session {
                     }
                     (None, PlanKind::Run) => plan.scope.to_string(),
                 };
+                self.rerun_attempt = 0;
+                self.rerun_chain.clear();
                 self.start_state(plan.clone(), now);
                 let mut effects = vec![Effect::RunStarted, Effect::Notify(Notice::Launching)];
                 effects.extend(self.history_run_started(&plan));
@@ -1045,7 +1115,10 @@ impl Session {
         cancelled: bool,
         elapsed: Duration,
         results: Result<RunResults, String>,
+        now: Instant,
     ) -> Vec<Effect> {
+        // A pending "stop the run?" or quit question rules out a rerun.
+        let prompted = self.cancel_prompt.is_some() || self.run.quit_after_cancel;
         // A line the run never finished (a cancelled test) is still its output.
         if let Some(pending) = self.run.pending.take() {
             self.run.logs.push_back(pending);
@@ -1091,9 +1164,100 @@ impl Session {
             RunOutcome::Passed
         };
         effects.push(Effect::RunEnded);
-        effects.push(Effect::Notify(Notice::RunFinished(outcome)));
-        effects.extend(self.history_run_finished(results));
+        let plan = self.run.last_plan.as_ref();
+        let is_run = plan.is_some_and(|plan| matches!(plan.kind, PlanKind::Run));
+        let id = (plan.and_then(|plan| plan.output_dir.file_name()))
+            .map(|name| name.to_string_lossy().into_owned());
+        let rerun = (outcome == RunOutcome::Failures && !prompted)
+            .then(|| self.failures_to_rerun())
+            .flatten();
+        let failed = self.run.results.iter().filter(|r| r.status == Status::Fail);
+        let failed = failed.count();
+        // The run's history entry, which a merge of the chain reads.
+        let recorded = self.history_run_finished(results);
+        if is_run && let Some(id) = id {
+            self.rerun_chain.push(id);
+        }
+        // The last rerun of a chain: merge the chain into one run.
+        let merge = (rerun.is_none() && is_run && self.rerun_attempt > 0)
+            .then_some(())
+            .filter(|()| !cancelled && !prompted)
+            .and_then(|()| self.plan_merge(&self.rerun_chain))
+            .and_then(|(runs, plan)| Some((runs, plan.ok()?)));
+        effects.push(Effect::Notify(match (&rerun, &merge) {
+            (Some(_), _) => Notice::AutoRerun {
+                failed,
+                attempt: self.rerun_attempt + 1,
+                attempts: self.rerun_failed(),
+            },
+            (None, Some((runs, _))) => Notice::MergingReruns { runs: *runs },
+            (None, None) => Notice::RunFinished(outcome),
+        }));
+        effects.extend(recorded);
+        if let Some(ids) = rerun {
+            effects.extend(self.start_rerun(ids, now));
+        } else if let Some((runs, plan)) = merge {
+            effects.extend(self.start_merge_of_reruns(runs, plan, now));
+        }
         self.exit_after_cancel(effects)
+    }
+    /// Merge the chain's runs (`rebot --merge`: later results replace
+    /// earlier ones) into one run with every test's final result, log and
+    /// report. Its `Finished` gives the chain's verdict.
+    fn start_merge_of_reruns(
+        &mut self,
+        runs: usize,
+        plan: ExecutionPlan,
+        now: Instant,
+    ) -> Vec<Effect> {
+        self.rerun_attempt = 0;
+        self.rerun_chain.clear();
+        self.run_label = format!("run with its reruns merged · {runs} runs");
+        self.start_state(plan.clone(), now);
+        let mut effects = vec![Effect::RunStarted];
+        effects.extend(self.history_run_started(&plan));
+        effects.push(Effect::Start(Box::new(plan)));
+        effects
+    }
+    /// The finished run's failures to rerun automatically, when reruns are
+    /// on and this run has attempts left; `None` otherwise. Only the run's
+    /// own failures count, not those it carried from earlier runs.
+    fn failures_to_rerun(&self) -> Option<HashSet<String>> {
+        let plan = self.run.last_plan.as_ref()?;
+        if !matches!(plan.kind, PlanKind::Run) || self.rerun_attempt >= self.rerun_failed() {
+            return None;
+        }
+        let ids: HashSet<String> = (self.run.result_by_id.iter())
+            .filter(|(_, index)| self.run.results[**index].status == Status::Fail)
+            .map(|(id, _)| id.clone())
+            .collect();
+        (!ids.is_empty()).then_some(ids)
+    }
+    /// Start the next automatic rerun of `ids` without a review: the user
+    /// asked for it when turning reruns on. A plan that cannot be made ends
+    /// the chain with its error.
+    fn start_rerun(&mut self, ids: HashSet<String>, now: Instant) -> Vec<Effect> {
+        let plan = match self.plan_for(&ids, Scope::Selected) {
+            Ok(plan) => plan,
+            Err(error) => {
+                return notify(Notice::PlanFailed {
+                    error: error.to_string(),
+                });
+            }
+        };
+        self.rerun_attempt += 1;
+        let tests = ids.len();
+        let s = if tests == 1 { "" } else { "s" };
+        self.run_label = format!(
+            "rerun {} of {} · {tests} failed test{s}",
+            self.rerun_attempt,
+            self.rerun_failed()
+        );
+        self.start_state(plan.clone(), now);
+        let mut effects = vec![Effect::RunStarted];
+        effects.extend(self.history_run_started(&plan));
+        effects.push(Effect::Start(Box::new(plan)));
+        effects
     }
     fn exit_after_cancel(&mut self, mut effects: Vec<Effect>) -> Vec<Effect> {
         if self.run.quit_after_cancel {

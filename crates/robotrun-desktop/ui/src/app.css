@@ -375,12 +375,26 @@ button.chip:hover {
   color: var(--subtle);
 }
 .kbd {
-  font-family: var(--font-mono);
-  font-size: 10px;
+  /* A fixed box with its text centred both ways: the glyph's own font
+     metrics (⌘ often comes from a fallback font on Linux) cannot move it. */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  box-sizing: border-box;
+  height: 18px;
+  min-width: 18px;
+  padding: 0 5px;
+  flex: none;
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: middle;
   color: var(--subtle);
   border: 1px solid var(--border);
   border-radius: 4px;
-  padding: 0 4px;
 }
 
 /* ---- toolbar ---- */
@@ -2809,5 +2823,377 @@ kbd {
     border-right: none;
     border-bottom: 1px solid var(--border);
     padding: 8px;
+  }
+}
+
+/* ---- shared helpers ---- */
+.truncate {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.menu-note {
+  max-width: 300px;
+  padding: 2px 8px 6px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  white-space: normal;
+}
+.profile-switch.on {
+  background: var(--hover);
+}
+
+/* ---- toolbar: rerun failed + automatic reruns ---- */
+.split-btn {
+  display: inline-flex;
+  align-items: stretch;
+}
+.split-btn > .btn:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.split-btn > .split-more {
+  margin-left: -1px;
+  padding: 0 6px;
+  gap: 4px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.split-more.auto-on {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+.auto-badge {
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.rerun-chip {
+  gap: 5px;
+  cursor: pointer;
+}
+.rerun-chip select {
+  border: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  padding: 0;
+  cursor: pointer;
+}
+
+/* ---- welcome page and the suite form ---- */
+.welcome {
+  position: fixed;
+  inset: 0;
+  overflow: auto;
+  display: grid;
+  place-items: start center;
+  padding: max(32px, 8vh) 24px 32px;
+  background: var(--canvas);
+}
+.welcome-card {
+  width: min(720px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 26px 28px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sheet);
+  background: var(--surface);
+  box-shadow: 0 18px 48px var(--shadow);
+}
+.welcome-card > header {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+.welcome-card > header > div:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+.welcome-card h1 {
+  margin: 2px 0 6px;
+  font-size: var(--text-2xl);
+  line-height: 1.2;
+}
+.welcome-card h2 {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+.welcome-card p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.welcome-opening {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 18px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-card);
+  color: var(--muted);
+}
+.suite-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.suite-form .hint,
+.form-row > .hint {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+.field-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.field-row > .field {
+  flex: 1;
+  min-width: 0;
+}
+.field.on {
+  border-color: var(--accent);
+}
+.env-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow: auto;
+}
+.suite-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.suite-form-actions .left {
+  margin-right: auto;
+}
+.suite-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.suite-row {
+  cursor: default;
+}
+.suite-row-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  min-width: 0;
+}
+.suite-row > .sub {
+  white-space: nowrap;
+}
+
+/* ---- toolbar on narrow windows ---- */
+.toolbar {
+  container-type: inline-size;
+  container-name: toolbar;
+  min-width: 0;
+}
+.search-field {
+  flex: 0 1 240px;
+  min-width: 150px;
+}
+.tags-field {
+  position: relative;
+  flex: 0 1 320px;
+  min-width: 160px;
+}
+/* Secondary actions keep their icons and tooltips, and lose their labels
+   before the search and tag fields are squeezed. */
+@container toolbar (max-width: 1240px) {
+  .toolbar .btn .label {
+    display: none;
+  }
+  .toolbar .btn:has(> .label) {
+    padding: 0 9px;
+  }
+}
+@container toolbar (max-width: 980px) {
+  .search-field .kbd {
+    display: none;
+  }
+}
+
+/* ---- monitor: insight strip and header chip ---- */
+.mon-chip {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: clamp(11px, 0.75vw, 13px);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.mon-chip.running {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: var(--running-soft);
+}
+.mon-main {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(10px, 1.1vw, 20px);
+  min-height: 0;
+  min-width: 0;
+}
+.mon-main > .mon-map {
+  flex: 1;
+}
+.mon-strip {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: clamp(8px, 0.8vw, 14px);
+  max-height: 34vh;
+}
+.mon-card.ins {
+  overflow: hidden;
+  min-width: 0;
+}
+.mon-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 8px 12px;
+}
+.mon-stat-value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: clamp(15px, 1.15vw, 22px);
+  font-weight: 650;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+.mon-stat-label {
+  color: var(--subtle);
+  font-size: clamp(10px, 0.68vw, 12px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mon-hist {
+  display: flex;
+  gap: 4px;
+  height: clamp(52px, 7vh, 96px);
+  margin-top: 10px;
+}
+.mon-hist-col {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+}
+.mon-hist-col .mon-bar {
+  flex: 1;
+}
+.mon-hist-n,
+.mon-hist-label {
+  color: var(--subtle);
+  font-size: 10px;
+  line-height: 1.3;
+  text-align: center;
+  white-space: nowrap;
+}
+.mon-rank {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.mon-rank-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: clamp(12px, 0.8vw, 14px);
+  line-height: 1.3;
+}
+.mon-rank-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mon-rank-value {
+  flex: none;
+  color: var(--muted);
+  font-size: clamp(11px, 0.75vw, 13px);
+}
+.mon-rank-value.bad {
+  color: var(--fail);
+}
+.mon-rank-track {
+  display: flex;
+  height: 5px;
+  margin-top: 3px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--idle-soft) 55%, transparent);
+}
+.mon-rank-track > div {
+  height: 100%;
+  border-radius: 3px;
+}
+.mon-rank-track.stacked > div {
+  border-radius: 0;
+}
+.mon-pace.trend .mon-bar.current {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+.mon-delta {
+  margin-left: auto;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+.mon-delta.up {
+  color: var(--pass);
+}
+.mon-delta.down {
+  color: var(--fail);
+}
+@media (max-height: 760px) {
+  .mon-strip {
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    max-height: 40vh;
+  }
+  .mon-hist {
+    display: none;
+  }
+}
+
+.mon-main > .mon-map {
+  min-height: clamp(160px, 28vh, 420px);
+}
+@media (max-width: 1100px) {
+  /* Too narrow to fit everything: let the monitor scroll instead of
+     squeezing the heat map away. */
+  .monitor {
+    overflow-y: auto;
+    grid-template-rows: auto auto auto;
+  }
+  .mon-body {
+    grid-template-rows: auto auto;
+  }
+  .mon-main > .mon-map {
+    min-height: 46vh;
+  }
+  .mon-strip {
+    max-height: none;
   }
 }

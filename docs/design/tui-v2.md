@@ -226,3 +226,42 @@ test's name when it starts and `| PASS |` only when it ends, so the running test
 shows at the bottom with a spinner. Scrolling stops at the oldest line, as a terminal's
 scrollback does; scrolled back, the view stays put while new lines arrive (`G` follows
 again). Robot's closing `Output:/Log:/Report:` paths are drawn as links.
+
+## 11. Monitor (`M`) and automatic reruns (`A`)
+
+`M` opens monitor mode: the viewed run as a full-screen dashboard (`ui/monitor.rs`), as
+the desktop app's monitor. The header and footer stay; the footer's `MONITOR` pill offers
+`Esc`/`M`/`q` close, `c` cancel, `F` rerun failed, `A` auto-rerun and `?` help (the help
+returns to the monitor). Below the header:
+
+```
+ ▀▀█ ▀▀█ ▀ ▄   Running · 1 failure
+  ▀█  ▀█ ▄▀    6 of 11 tests · rerun 1 of 2 of the failures
+ ▀▀▀ ▀▀▀ ▀ ▄   failures rerun automatically up to 2× · A changes
+ Passed 4   Failed 1   Skipped 1   Remaining 5   Elapsed 3.2s   ETA 2.7s   Pace 112.5/min
+ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸─────────────────────────────────────
+╭─ Tests 11 ──────────────────────────╮╭─ Now running ──────────────╮
+│ T01 Authentication ■ ■ ■ ▣           ││ ⠹ T02-TC01 Required  1.2s  │
+│ T02 Data           □ □ □ □           │╰────────────────────────────╯
+╰─ ■ pass ■ fail ■ skip □ queued ▣ running ╯ Failures · Slowest · Latest results
+╭─ Pace ─╮ ╭─ Suites ─╮
+```
+
+- A big percentage (a one-line summary below 60 × 20), the verdict, the run's scope or
+  which automatic rerun it is, the reruns setting; the counts, elapsed time, an estimate
+  from the pace so far and tests per minute; a gauge across the screen.
+- The heat map has one cell per planned test (every test before a run), grouped by suite
+  file when that fits, one grid otherwise, and counts what does not fit (`+N more`). The
+  running test's cell blinks with the spinner clock.
+- From 100 columns the cards sit in two columns (map, pace, suites | now running,
+  failures, slowest, latest results); narrower, the map is on top and the cards below
+  it, as many as fit. The pace stacks the tests finished per time slice by status; the
+  times are when the TUI saw each status arrive (`app/monitor.rs`), so the monitor shows
+  them for the session's own run only.
+
+`A` (anywhere, in the review and in the monitor) cycles the automatic reruns of failures:
+off, 1, 2, 3 times (`Command::SetRerunFailed`, saved in the project state and shared with
+the desktop app). The review dialog states the setting when it is on; while a rerun runs
+the header shows `rerun 1/2` before the progress. A rerun starts in the batch that ends the
+run before it, so only the end of the chain (after the merge of the reruns) rings or
+notifies (`tui.notify`).

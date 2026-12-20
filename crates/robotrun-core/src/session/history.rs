@@ -412,6 +412,35 @@ impl Session {
         if self.run.active() {
             return vec![Effect::Notify(Notice::RunAlreadyActive), Effect::ShowOutput];
         }
+        let Some((count, plan)) = self.plan_merge(ids) else {
+            return notify(Notice::MergeNeedsTwoRuns);
+        };
+        let target = Some(RunTarget {
+            label: format!("merge of {count} runs"),
+            ids: HashSet::new(),
+            record: None,
+        });
+        let (plan, notice) = match plan {
+            Ok(plan) => (Ok(plan), Notice::Review { tests: 0 }),
+            Err(error) => {
+                let error = format!("{error:#}");
+                (
+                    Err(ReviewBlocked::Plan(error.clone())),
+                    Notice::PlanFailed { error },
+                )
+            }
+        };
+        self.review = Some(Review { target, plan });
+        notify(notice)
+    }
+
+    /// A `rebot --merge` plan of the readable runs among `ids` and how many
+    /// they are; `None` with fewer than two. Shared by `MergeRuns` and the
+    /// merge that ends a chain of automatic reruns.
+    pub(super) fn plan_merge(
+        &self,
+        ids: &[String],
+    ) -> Option<(usize, anyhow::Result<ExecutionPlan>)> {
         let mut seen = HashSet::new();
         let sources: Vec<&HistoryEntry> = (ids.iter())
             .filter(|id| seen.insert(id.as_str()))
@@ -419,13 +448,8 @@ impl Session {
             .filter(|entry| unavailable(entry).is_none())
             .collect();
         if sources.len() < 2 {
-            return notify(Notice::MergeNeedsTwoRuns);
+            return None;
         }
-        let target = Some(RunTarget {
-            label: format!("merge of {} runs", sources.len()),
-            ids: HashSet::new(),
-            record: None,
-        });
         // The program a run would use now: an environment's python, else
         // `--python`, else the robot command (`rebot` beside it).
         let (program, python, virtual_env) = self.run_program();
@@ -441,18 +465,7 @@ impl Session {
             plan.virtual_env = virtual_env;
             Ok(plan)
         });
-        let (plan, notice) = match plan {
-            Ok(plan) => (Ok(plan), Notice::Review { tests: 0 }),
-            Err(error) => {
-                let error = format!("{error:#}");
-                (
-                    Err(ReviewBlocked::Plan(error.clone())),
-                    Notice::PlanFailed { error },
-                )
-            }
-        };
-        self.review = Some(Review { target, plan });
-        notify(notice)
+        Some((sources.len(), plan))
     }
 
     fn toggle_pin(&mut self, id: &str) -> Vec<Effect> {

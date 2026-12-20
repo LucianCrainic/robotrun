@@ -27,11 +27,13 @@ use std::{
 
 pub mod history;
 pub mod layout;
+pub mod monitor;
 mod mouse;
 pub mod picker;
 
 pub use history::{HistoryFocus, HistoryView, Opener};
 pub use layout::LayoutView;
+pub use monitor::MonitorView;
 pub use picker::PickerView;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +41,8 @@ pub enum View {
     Explorer,
     Filters,
     Help,
+    /// Monitor mode (`M`): the run as a full-screen dashboard.
+    Monitor,
 }
 /// The detail pane's tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,6 +135,10 @@ pub struct App {
     /// `Some` while the environment picker is open.
     pub picker: Option<PickerView>,
     pub layout: LayoutView,
+    /// What monitor mode records of the active run.
+    pub monitor: MonitorView,
+    /// Where closing the help returns: the workspace or the monitor.
+    pub help_back: View,
     /// The text of the latest notice (a review that cannot run explains itself with it).
     pub notice: String,
     pub toast: Option<Toast>,
@@ -162,6 +170,8 @@ impl App {
     pub fn with_config(session: Session, tui: TuiConfig) -> Self {
         let mut app = Self {
             layout: LayoutView::new(&tui),
+            monitor: MonitorView::default(),
+            help_back: View::Explorer,
             tui,
             session,
             view: View::Explorer,
@@ -245,6 +255,19 @@ impl App {
         self.pane = pane;
         self.view = View::Explorer;
         self.detail_focus = true;
+    }
+    /// What `show_pane` does behind an open monitor: the workspace is ready
+    /// when the monitor closes, and the monitor stays.
+    fn show_pane_behind(&mut self, pane: Pane) {
+        let monitor = self.monitor_open();
+        self.show_pane(pane);
+        if monitor {
+            self.view = View::Monitor;
+        }
+    }
+    /// The monitor is open (or the help over it).
+    pub fn monitor_open(&self) -> bool {
+        self.view == View::Monitor || (self.view == View::Help && self.help_back == View::Monitor)
     }
     /// `path` for display: relative to the project, else with `~` for home.
     pub fn display_path(&self, path: &Path) -> String {
@@ -540,17 +563,29 @@ impl App {
         }
     }
     fn react(&mut self, effects: Vec<Effect>, now: Instant, out: &mut Vec<Effect>) {
+        // An automatic rerun of failures (or the merge after the last one)
+        // ends a run and starts the next in one batch: its toast says so and
+        // must outlive the start.
+        let mut rerun_notice = false;
         for effect in effects {
             match effect {
-                Effect::Notify(notice) => self.notify(&notice),
+                Effect::Notify(notice) => {
+                    rerun_notice |= matches!(
+                        notice,
+                        Notice::AutoRerun { .. } | Notice::MergingReruns { .. }
+                    );
+                    self.notify(&notice);
+                }
                 Effect::StatusChanged { id, status } => {
+                    self.monitor.record(&id, status, now);
                     self.flashes.insert(id, (status, now));
                 }
                 Effect::RunStarted => {
                     // What the review said is done; an error stays to be read.
-                    if self.toast.as_ref().is_some_and(|toast| !toast.error) {
+                    if !rerun_notice && self.toast.as_ref().is_some_and(|toast| !toast.error) {
                         self.toast = None;
                     }
+                    self.monitor.start();
                     self.flashes.clear();
                     self.finished_at = None;
                     self.log_scroll = 0;
@@ -559,17 +594,22 @@ impl App {
                     self.history.marks.clear();
                     self.history.cursor = 0;
                     self.history.detail_scroll = 0;
-                    self.show_pane(Pane::Output);
+                    self.show_pane_behind(Pane::Output);
                 }
                 Effect::RunEnded => {
                     self.finished_at = Some(now);
                     self.follow_running = false;
+                    self.monitor.end();
                     // The finished run is the newest entry.
                     self.history.cursor = 0;
                     self.history.detail_scroll = 0;
-                    self.notify_finished();
+                    // An automatic rerun or the merge of the reruns starts
+                    // in the same batch: only the end of the chain rings.
+                    if !self.session.run().active() {
+                        self.notify_finished();
+                    }
                 }
-                Effect::ShowOutput => self.show_pane(Pane::Output),
+                Effect::ShowOutput => self.show_pane_behind(Pane::Output),
                 // Not over a text field in edit: typing would go to the picker.
                 Effect::PromptEnvironment if self.editing_text() => self.prompt_deferred = true,
                 Effect::PromptEnvironment => self.open_picker(),
@@ -613,6 +653,7 @@ impl App {
         match self.view {
             View::Help => return vec![Context::Help],
             View::Filters => return vec![Context::Filters],
+            View::Monitor => return vec![Context::Monitor],
             View::Explorer => {}
         }
         let pane = if !self.detail_focus {
@@ -639,6 +680,7 @@ impl App {
             Context::Review => "REVIEW",
             Context::Picker => "ENVIRONMENT",
             Context::Help => "HELP",
+            Context::Monitor => "MONITOR",
             Context::Filters => "FILTERS",
             Context::Explorer | Context::Global => "EXPLORER",
             Context::Source => "SOURCE",
@@ -688,7 +730,39 @@ impl App {
             Context::Filters => self.filters(action),
             Context::FilterInput => self.filter_input(action, key),
             Context::Help => self.help(action),
+            Context::Monitor => self.monitor_action(action),
         }
+    }
+
+    /// Monitor mode's keys: the run's own actions, and the way back.
+    fn monitor_action(&mut self, action: Action) -> Vec<Command> {
+        match action {
+            Action::CloseMonitor => self.view = View::Explorer,
+            Action::OpenHelp => {
+                self.view = View::Help;
+                self.help_back = View::Monitor;
+                self.help_scroll = 0;
+            }
+            Action::Quit => return vec![Command::Quit],
+            Action::Cancel => return vec![Command::RequestCancel],
+            Action::RerunFailed => {
+                self.dialog_scroll = 0;
+                return vec![Command::ReviewFailed];
+            }
+            Action::CycleRerun => return self.cycle_rerun(),
+            _ => {}
+        }
+        vec![]
+    }
+    /// `A`: automatic reruns of failures off, then up to 1, 2 and 3 times.
+    fn cycle_rerun(&self) -> Vec<Command> {
+        let attempts = match self.session.rerun_failed() {
+            0 => 1,
+            1 => 2,
+            2 => 3,
+            _ => 0,
+        };
+        vec![Command::SetRerunFailed { attempts }]
     }
 
     fn global(&mut self, action: Action) -> Vec<Command> {
@@ -696,8 +770,11 @@ impl App {
             Action::Quit => return vec![Command::Quit],
             Action::OpenHelp => {
                 self.view = View::Help;
+                self.help_back = View::Explorer;
                 self.help_scroll = 0;
             }
+            Action::OpenMonitor => self.view = View::Monitor,
+            Action::CycleRerun => return self.cycle_rerun(),
             Action::ShowPane(pane) => {
                 self.show_pane(pane);
                 return self.persist();
@@ -952,6 +1029,7 @@ impl App {
                 return vec![Command::CycleScope { forward: true }];
             }
             Action::ConfirmRun if runnable => return vec![Command::ConfirmRun],
+            Action::CycleRerun => return self.cycle_rerun(),
             _ => {}
         }
         vec![]
@@ -1037,7 +1115,10 @@ impl App {
 
     fn help(&mut self, action: Action) -> Vec<Command> {
         match action {
-            Action::CloseHelp => self.view = View::Explorer,
+            Action::CloseHelp => {
+                self.view = self.help_back;
+                self.help_back = View::Explorer;
+            }
             Action::Down => self.help_scroll = self.help_scroll.saturating_add(1),
             Action::Up => self.help_scroll = self.help_scroll.saturating_sub(1),
             Action::PageDown => self.help_scroll = self.help_scroll.saturating_add(PAGE),
@@ -1196,6 +1277,19 @@ pub fn notice_text(notice: &Notice) -> String {
         }
         Notice::NoFailuresToRerun => "No uniquely associated failed tests to rerun".into(),
         Notice::NoPreviousRun => "No previous execution to rerun".into(),
+        Notice::RerunFailedSet { attempts: 0 } => "Failed tests are not rerun automatically".into(),
+        Notice::RerunFailedSet { attempts } => format!(
+            "Failures rerun automatically, up to {attempts} time{}",
+            plural(*attempts as usize)
+        ),
+        Notice::AutoRerun {
+            failed,
+            attempt,
+            attempts,
+        } => format!("{failed} failed · rerunning them ({attempt} of {attempts})"),
+        Notice::MergingReruns { runs } => {
+            format!("Merging the run and its reruns ({runs} runs) into one report…")
+        }
         Notice::Launching => "Checking Robot Framework environment…".into(),
         Notice::Cancelling { quit: true } => {
             "Cancelling execution; quit after the process has stopped".into()

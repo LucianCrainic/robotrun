@@ -37,8 +37,14 @@ pub enum State {
     ExplorerOnly,
     DetailOnly,
     Zoomed,
+    /// Monitor mode before any run.
+    MonitorIdle,
+    /// Monitor mode during a run with a failure, the third test running.
+    MonitorRunning,
+    /// Monitor mode after a run with a failure.
+    MonitorFinished,
 }
-pub const STATES: [State; 22] = [
+pub const STATES: [State; 25] = [
     State::Explorer,
     State::Source,
     State::Output,
@@ -61,6 +67,9 @@ pub const STATES: [State; 22] = [
     State::ExplorerOnly,
     State::DetailOnly,
     State::Zoomed,
+    State::MonitorIdle,
+    State::MonitorRunning,
+    State::MonitorFinished,
 ];
 
 fn key(app: &mut App, code: KeyCode) {
@@ -149,6 +158,24 @@ pub fn state(state: State) -> (TempDir, App) {
             key(&mut app, KeyCode::Enter);
             key(&mut app, KeyCode::Char('z'));
         }
+        State::MonitorIdle => key(&mut app, KeyCode::Char('M')),
+        State::MonitorRunning => {
+            start(&mut app, "sub/");
+            console(&mut app, false, &SUITE_HEADER);
+            console(
+                &mut app,
+                false,
+                &[
+                    "Test 0                     | PASS |",
+                    "Test 1                     | FAIL |",
+                ],
+            );
+            key(&mut app, KeyCode::Char('M'));
+        }
+        State::MonitorFinished => {
+            key(&mut app, KeyCode::Char('M'));
+            finished(&mut app);
+        }
     }
     (directory, app)
 }
@@ -192,6 +219,9 @@ fn expected(state: State, width: u16, height: u16) -> Vec<&'static str> {
         State::ExplorerOnly => &["Explorer", "Test 0", "EXPLORER"],
         State::DetailOnly => &["Source", "SOURCE"],
         State::Zoomed => &["SOURCE", "Test 0"],
+        State::MonitorIdle => &["MONITOR", "Waiting for a run", "Esc"],
+        State::MonitorRunning => &["MONITOR", "Running · 1 failure", "Tests"],
+        State::MonitorFinished => &["MONITOR", "1 test failed", "Tests"],
     });
     let (wide, whole) = (width >= 70, width >= 96 && height >= 21);
     if wide {

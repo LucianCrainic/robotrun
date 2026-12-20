@@ -90,9 +90,17 @@ pub enum Command {
         index: usize,
     },
     ReviewFailed,
+    /// Review a run of the whole project (`Scope::Project`), whatever the
+    /// selection, scope and filters; the session's scope is unchanged.
+    ReviewProject,
     ReviewLastRun,
     CloseReview,
     ConfirmRun,
+    /// Rerun a run's failures automatically, up to `attempts` times
+    /// (0: never; capped at `Session::MAX_RERUN_FAILED`). Remembered per project.
+    SetRerunFailed {
+        attempts: u32,
+    },
     RequestCancel,
     ConfirmCancel,
     DismissCancel,
@@ -347,6 +355,23 @@ pub enum Notice {
     },
     NoFailuresToRerun,
     NoPreviousRun,
+    /// `SetRerunFailed` took effect.
+    RerunFailedSet {
+        attempts: u32,
+    },
+    /// The last automatic rerun finished; its run and the runs before it are
+    /// merged now (`rebot --merge`), whose `RunFinished` gives the verdict.
+    /// It replaces the last rerun's `RunFinished`.
+    MergingReruns {
+        runs: usize,
+    },
+    /// A run finished with `failed` failures and they are rerun now:
+    /// rerun `attempt` of `attempts`. It replaces `RunFinished(Failures)`.
+    AutoRerun {
+        failed: usize,
+        attempt: u32,
+        attempts: u32,
+    },
     Launching,
     Cancelling {
         quit: bool,

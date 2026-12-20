@@ -2185,3 +2185,102 @@ fn the_delete_confirmation_answers_y_only_and_not_right_after_it_opens() {
         [Command::ConfirmDelete]
     );
 }
+
+// ---- automatic reruns of failures ----
+
+#[test]
+fn capital_a_cycles_the_automatic_reruns_off_one_two_three() {
+    let (_directory, mut app) = small();
+    assert_eq!(app.session.rerun_failed(), 0);
+    let mut seen = vec![];
+    for _ in 0..4 {
+        let commands = app.map_key(KeyEvent::from(KeyCode::Char('A')));
+        let [Command::SetRerunFailed { attempts }] = commands[..] else {
+            panic!("{commands:?}");
+        };
+        seen.push(attempts);
+        app.apply(commands, Instant::now());
+        assert_eq!(app.session.rerun_failed(), attempts);
+    }
+    assert_eq!(seen, [1, 2, 3, 0]);
+    // The toast states the setting.
+    assert_eq!(
+        app.toast.as_ref().map(|toast| toast.text.as_str()),
+        Some("Failed tests are not rerun automatically")
+    );
+    command(&mut app, Command::SetRerunFailed { attempts: 2 });
+    assert_eq!(
+        app.toast.as_ref().map(|toast| toast.text.as_str()),
+        Some("Failures rerun automatically, up to 2 times")
+    );
+    // Set from elsewhere (the desktop app allows up to 5): the next is off.
+    command(&mut app, Command::SetRerunFailed { attempts: 5 });
+    let commands = app.map_key(KeyEvent::from(KeyCode::Char('A')));
+    assert_eq!(commands, [Command::SetRerunFailed { attempts: 0 }]);
+}
+
+#[test]
+fn only_the_end_of_an_automatic_rerun_chain_rings() {
+    use crate::config::Notify;
+    let (_directory, mut app) = small();
+    app.tui.notify = Notify::Bell;
+    command(&mut app, Command::SetRerunFailed { attempts: 1 });
+    let failing = || {
+        results(
+            (NAMES.iter().zip([Status::Pass, Status::Fail, Status::Pass]))
+                .map(|(name, status)| result(&format!("Project.Suite.{name}"), status))
+                .collect(),
+        )
+    };
+    start(&mut app, "sub/");
+    let effects = finish(&mut app, failing());
+    // The failures are rerun at once, in the same batch: no bell yet.
+    assert!(app.session.run().active(), "{effects:?}");
+    assert!(
+        effects.iter().any(|e| matches!(e, Effect::Start(_))),
+        "{effects:?}"
+    );
+    assert!(app.escapes.is_empty(), "{:?}", app.escapes);
+    assert_eq!(app.session.rerun_attempt(), 1);
+    // Its toast outlives the start of the rerun.
+    assert_eq!(
+        app.toast.as_ref().map(|toast| toast.text.as_str()),
+        Some("1 failed · rerunning them (1 of 1)")
+    );
+    let header = rows(&draw(&mut app, 120, 35)).remove(0);
+    assert!(header.contains("rerun 1/1"), "{header}");
+    // The rerun (and a merge of the runs, if one follows) ends the chain:
+    // one bell at its very end.
+    for _ in 0..3 {
+        if !app.session.run().active() {
+            break;
+        }
+        assert!(app.escapes.is_empty(), "{:?}", app.escapes);
+        finish(&mut app, failing());
+    }
+    assert!(!app.session.run().active());
+    assert_eq!(written(&mut app), b"\x07");
+}
+
+#[test]
+fn the_monitor_stays_open_while_runs_start_and_help_returns_to_it() {
+    let (_directory, mut app) = small();
+    key(&mut app, KeyCode::Char('M'));
+    assert_eq!(app.view, View::Monitor);
+    assert_eq!(app.mode(), "MONITOR");
+    start(&mut app, "sub/");
+    assert_eq!(app.view, View::Monitor, "a run starting keeps the monitor");
+    key(&mut app, KeyCode::Char('?'));
+    assert_eq!(app.view, View::Help);
+    assert!(app.monitor_open());
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(app.view, View::Monitor);
+    // `q` closes it; the workspace is where the run left it.
+    key(&mut app, KeyCode::Char('q'));
+    assert_eq!(app.view, View::Explorer);
+    assert_eq!(app.pane, Pane::Output);
+    // From the workspace the help returns to the workspace.
+    key(&mut app, KeyCode::Char('?'));
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(app.view, View::Explorer);
+}

@@ -14,6 +14,7 @@ use robotrun_core::{
     config::{Config, ConfigOverrides},
     dirs::Dirs,
     engine::Engine,
+    model::Project,
     protocol::{Command, CoreEvent, Effect},
     session::{Restore, Session},
     startup,
@@ -49,12 +50,40 @@ pub enum Request {
     Shutdown(oneshot::Sender<()>),
 }
 
-/// How projects are opened: the command-line options every open shares.
+/// How projects are opened: the command-line options every open shares,
+/// and what the embedder offers the UI.
 #[derive(Clone, Debug, Default)]
 pub struct OpenOptions {
     pub config: Option<PathBuf>,
     pub no_gitignore: bool,
     pub overrides: ConfigOverrides,
+    /// A native file and folder chooser (the desktop app's); a browser has
+    /// none and types paths instead.
+    pub picker: Option<Picker>,
+}
+
+/// What the UI asks a native chooser for.
+#[derive(Clone, Debug)]
+pub struct PickRequest {
+    /// A folder (a suite, a virtual environment), else a file (an interpreter).
+    pub directory: bool,
+    pub title: String,
+    /// Where the chooser starts, when it exists.
+    pub start: Option<PathBuf>,
+}
+
+/// A blocking native chooser; the host calls it off the async runtime.
+#[derive(Clone)]
+pub struct Picker(Arc<dyn Fn(PickRequest) -> Option<PathBuf> + Send + Sync>);
+impl Picker {
+    pub fn new(pick: impl Fn(PickRequest) -> Option<PathBuf> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(pick))
+    }
+}
+impl std::fmt::Debug for Picker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Picker")
+    }
 }
 
 /// A discovered project with what `Session::restore` needs.
@@ -141,14 +170,43 @@ pub struct Host {
     opening: Option<(String, oneshot::Receiver<Result<Opened>>)>,
     /// Shared with the embedder (`Running::run_active`).
     active: Arc<AtomicBool>,
+    /// A test suite is open. Until then `session` is an empty placeholder
+    /// and the UI shows its welcome page.
+    configured: bool,
+    /// Toasts sent before any browser connected (an initial suite that
+    /// cannot be opened), delivered to the first one.
+    queued: Vec<Outgoing>,
+}
+
+/// An empty project's session: what the host holds before a suite is open.
+fn placeholder(options: &OpenOptions) -> Session {
+    let dirs = Dirs::from_env();
+    let config = Config::load_with(
+        &dirs.home,
+        options.config.as_deref(),
+        &dirs,
+        &options.overrides,
+    )
+    .unwrap_or_default();
+    Session::new(Project::default(), config, !options.no_gitignore)
 }
 
 impl Host {
-    pub fn new(opened: Opened, options: OpenOptions, active: Arc<AtomicBool>) -> Self {
+    pub fn new(
+        opened: Option<Opened>,
+        background: Option<(PathBuf, Option<PathBuf>)>,
+        options: OpenOptions,
+        active: Arc<AtomicBool>,
+    ) -> Self {
         let (engine, events) = Engine::spawn();
         let (out, _) = broadcast::channel(1024);
+        let configured = opened.is_some();
+        let (session, restore) = match opened {
+            Some(opened) => (opened.session, Some(opened.restore)),
+            None => (placeholder(&options), None),
+        };
         let mut host = Self {
-            session: opened.session,
+            session,
             engine,
             events,
             out,
@@ -165,9 +223,17 @@ impl Host {
             last_flush: Instant::now(),
             opening: None,
             active,
+            configured,
+            queued: vec![],
         };
-        let effects = host.session.restore(opened.restore, Instant::now());
-        host.route(effects);
+        if let Some(restore) = restore {
+            let effects = host.session.restore(restore, Instant::now());
+            host.route(effects);
+        }
+        if let Some((path, python)) = background {
+            let python = python.map(|python| python.display().to_string());
+            host.open_project(path.display().to_string(), python);
+        }
         host
     }
 
@@ -240,6 +306,17 @@ impl Host {
     }
 
     fn client(&mut self, message: ClientMessage) {
+        // Session state needs a test suite; the welcome page sends none.
+        if !self.configured
+            && matches!(
+                message,
+                ClientMessage::Command { .. }
+                    | ClientMessage::SetScope { .. }
+                    | ClientMessage::Source { .. }
+            )
+        {
+            return self.toast("Add or open a test suite first".into(), true);
+        }
         match message {
             ClientMessage::Command { command } => match command.into_command() {
                 Ok(command) => self.apply(command),
@@ -263,7 +340,19 @@ impl Host {
             }
             ClientMessage::OpenProject { path, python } => self.open_project(path, python),
             ClientMessage::Profiles => self.profiles(),
-            ClientMessage::SaveProfile { editing, profile } => {
+            ClientMessage::SaveProfile {
+                editing,
+                mut profile,
+            } => {
+                // A virtual environment's folder is saved as its interpreter,
+                // as opening one does.
+                profile.root = PathBuf::from(crate::expand_home(&profile.root.to_string_lossy()));
+                profile.python = (profile.python.take())
+                    .filter(|python| !python.as_os_str().is_empty())
+                    .map(|python| {
+                        let python = crate::expand_home(&python.to_string_lossy());
+                        profiles::interpreter_for(Path::new(&python))
+                    });
                 let result = profiles::Profiles::load(&Dirs::from_env()).and_then(|mut all| {
                     all.upsert(editing.as_deref(), profile)?;
                     all.save(&Dirs::from_env())
@@ -299,6 +388,12 @@ impl Host {
                 Ok(()) => self.send(json!({ "type": "settings", "settings": value, "from": from })),
                 Err(error) => self.toast(format!("{error:#}"), true),
             },
+            ClientMessage::PickPath {
+                purpose,
+                directory,
+                title,
+                start,
+            } => self.pick(purpose, directory, title, start),
             ClientMessage::DiscoverEnvironments { path } => {
                 let out = self.out.clone();
                 let config = self.session.config().environments.clone();
@@ -310,6 +405,36 @@ impl Host {
                 });
             }
         }
+    }
+
+    /// Ask the native chooser for a path; answered by a `picked` message
+    /// (`path: null` when the user cancels or there is no chooser).
+    fn pick(&mut self, purpose: String, directory: bool, title: String, start: Option<String>) {
+        let Some(Picker(picker)) = self.options.picker.clone() else {
+            return self.send(json!({ "type": "picked", "purpose": purpose, "path": null }));
+        };
+        let start = (start.filter(|path| !path.trim().is_empty()))
+            .map(|path| PathBuf::from(crate::expand_home(&path)))
+            .map(|path| {
+                // A file (an interpreter) starts the chooser in its folder.
+                if path.is_dir() {
+                    path
+                } else {
+                    path.parent().map(Path::to_path_buf).unwrap_or(path)
+                }
+            })
+            .filter(|path| path.is_dir());
+        let out = self.out.clone();
+        tokio::task::spawn_blocking(move || {
+            let request = PickRequest {
+                directory,
+                title,
+                start,
+            };
+            let path = picker(request).map(|path| path.display().to_string());
+            let message = json!({ "type": "picked", "purpose": purpose, "path": path });
+            let _ = out.send(message.to_string().into());
+        });
     }
 
     fn profiles(&mut self) {
@@ -361,6 +486,7 @@ impl Host {
         self.events = events;
         tokio::spawn(old.shutdown());
         self.session = opened.session;
+        self.configured = true;
         // Epochs keep counting across projects: a browser must never take
         // the new project's lines for more of the old project's log.
         self.log = LogTrack {
@@ -456,9 +582,7 @@ impl Host {
                         codes: view::status_codes(&self.session),
                         ..Timeline::default()
                     };
-                    self.extra.run_label = (self.session.run().last_plan.as_ref())
-                        .map(|plan| plan.scope.to_string())
-                        .unwrap_or_default();
+                    self.extra.run_label = self.session.run_label().to_owned();
                     self.send(json!({ "type": "runStarted" }));
                 }
                 Effect::RunEnded => self.send(json!({ "type": "runEnded" })),
@@ -473,7 +597,14 @@ impl Host {
     }
 
     fn toast(&mut self, text: String, error: bool) {
-        self.send(json!({ "type": "toast", "text": text, "error": error }));
+        let message = json!({ "type": "toast", "text": text, "error": error });
+        if self.out.receiver_count() == 0 {
+            // No window yet (an initial suite failed to open): keep it for the first.
+            self.queued.push(message.to_string().into());
+            self.queued.truncate(8);
+            return;
+        }
+        self.send(message);
     }
 
     fn send(&self, message: Value) {
@@ -507,6 +638,7 @@ impl Host {
                     .into(),
             );
         }
+        messages.append(&mut self.queued);
         messages
     }
 
@@ -515,6 +647,8 @@ impl Host {
             "type": "project",
             "version": self.project_version,
             "project": view::project(&self.session),
+            "configured": self.configured,
+            "canPick": self.options.picker.is_some(),
         })
         .to_string()
         .into()
@@ -669,12 +803,13 @@ impl Host {
 
 /// Start the host on the current runtime; returns its request channel.
 pub fn spawn(
-    opened: Opened,
+    opened: Option<Opened>,
+    background: Option<(PathBuf, Option<PathBuf>)>,
     options: OpenOptions,
     active: Arc<AtomicBool>,
 ) -> mpsc::Sender<Request> {
     let (requests, inbox) = mpsc::channel(256);
-    let host = Host::new(opened, options, active);
+    let host = Host::new(opened, background, options, active);
     tokio::spawn(host.run(inbox));
     requests
 }

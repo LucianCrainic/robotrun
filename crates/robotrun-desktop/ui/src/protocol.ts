@@ -83,6 +83,9 @@ export interface Sections {
     exitCode: number | null;
     resultError: string | null;
     label: string;
+    /** Automatic reruns of failures (0: off), and which rerun this run is (0: none). */
+    rerunFailed: number;
+    rerunAttempt: number;
     viewingActive: boolean;
     viewedId: string | null;
     resultsReset: boolean;
@@ -202,7 +205,16 @@ export interface SuiteEnvironment {
 }
 
 export type ServerMessage =
-  | { type: "project"; version: number; project: ProjectView }
+  | {
+      type: "project";
+      version: number;
+      project: ProjectView;
+      /** A test suite is open; else the project is an empty placeholder. */
+      configured: boolean;
+      /** The server can show a native file and folder chooser. */
+      canPick: boolean;
+    }
+  | { type: "picked"; purpose: string; path: string | null }
   | { type: "state"; seq: number; full?: boolean; sections: Partial<Sections> & { resultsPatch?: ResultsPatch } }
   | { type: "log"; epoch: number; from: number; lines: [boolean, string][]; pending: [boolean, string] | null }
   | { type: "toast"; text: string; error: boolean }
@@ -239,9 +251,11 @@ export type Command =
   | { kind: "reviewNode"; key: string }
   | { kind: "reviewResult"; index: number }
   | { kind: "reviewFailed" }
+  | { kind: "reviewProject" }
   | { kind: "reviewLastRun" }
   | { kind: "closeReview" }
   | { kind: "confirmRun" }
+  | { kind: "setRerunFailed"; attempts: number }
   | { kind: "requestCancel" }
   | { kind: "confirmCancel" }
   | { kind: "dismissCancel" }
@@ -268,5 +282,6 @@ export type ClientMessage =
   | { type: "saveProfile"; editing: string | null; profile: { name: string; root: string; python?: string } }
   | { type: "removeProfile"; name: string }
   | { type: "discoverEnvironments"; path: string }
+  | { type: "pickPath"; purpose: string; directory: boolean; title: string; start?: string | null }
   | { type: "settings" }
   | { type: "saveSettings"; settings: unknown; from: string };

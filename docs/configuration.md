@@ -250,6 +250,7 @@ version = 1
 environment = "/home/me/project/.venv/bin/python"
 results_reset = false
 collapsed = ["dir:/home/me/project/tests/api"]
+rerun_failed = 2
 
 [frontends.tui]
 layout = "stacked"
@@ -263,6 +264,7 @@ detail_tab = "history"
 | `environment` | The interpreter you picked; absent when nothing is remembered. |
 | `results_reset` | `true` after `X` (reset results) until the next run or until you view a run. |
 | `collapsed` | Collapsed explorer nodes (`dir:<path>` or `suite:<path>`); everything else is expanded. |
+| `rerun_failed` | How many times a run's failures are rerun automatically when it ends (`A` in the TUI, the rerun menu in the GUI); absent means never. The chain ends in a `rebot --merge` of its runs. At most 5. |
 | `[frontends.tui]` | The TUI's view: `layout` (only after you choose one), `split`, and `detail_tab` (`source`, `output` or `history`). Zoom is not remembered. |
 
 The file is saved when one of these changes and when you quit, by writing a temporary file

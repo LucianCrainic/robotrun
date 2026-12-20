@@ -47,8 +47,14 @@ enum At {
     Picker,
     /// The confirmation of a delete from History.
     Delete,
+    /// Monitor mode, no run.
+    Monitor,
+    /// Monitor mode during a run.
+    MonitorRunning,
+    /// Monitor mode after a run with a failure.
+    MonitorFailures,
 }
-const ALL: [At; 16] = [
+const ALL: [At; 19] = [
     At::Tree,
     At::Group,
     At::Source,
@@ -65,6 +71,9 @@ const ALL: [At; 16] = [
     At::Cancel,
     At::Picker,
     At::Delete,
+    At::Monitor,
+    At::MonitorRunning,
+    At::MonitorFailures,
 ];
 
 /// The view state a key may change.
@@ -133,11 +142,11 @@ fn context(at: At) -> (TempDir, App) {
     let lines: Vec<_> = (0..30).map(|i| format!("line {i}")).collect();
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
     match at {
-        At::Running | At::Cancel => {
+        At::Running | At::Cancel | At::MonitorRunning => {
             start(&mut app, "sub/");
             console(&mut app, false, &lines);
         }
-        At::History | At::HistoryDetail | At::Delete => {
+        At::History | At::HistoryDetail | At::Delete | At::MonitorFailures => {
             for _ in 0..3 {
                 start(&mut app, "sub/");
                 let statuses = [Status::Pass, Status::Fail, Status::Pass];
@@ -200,6 +209,10 @@ fn context(at: At) -> (TempDir, App) {
         At::Picker => {
             press(&mut app, KeyCode::Char('e'));
             assert!(app.picker.is_some());
+        }
+        At::Monitor | At::MonitorRunning | At::MonitorFailures => {
+            press(&mut app, KeyCode::Char('M'));
+            assert_eq!(app.view, View::Monitor);
         }
     }
     (directory, app)
@@ -319,6 +332,10 @@ fn cases() -> Vec<Case> {
         case(At::Running, c('R'), |_| vec![Command::Refresh], same),
         case(At::Running, c('c'), |_| vec![Command::RequestCancel], same),
         case(At::Tree, c('c'), |_| vec![Command::RequestCancel], same),
+        case(At::Tree, c('M'), nothing, |v| v.view = View::Monitor),
+        case(At::Running, c('M'), nothing, |v| v.view = View::Monitor),
+        case(At::Tree, c('A'), |_| vec![Command::SetRerunFailed { attempts: 1 }], same),
+        case(At::History, c('A'), |_| vec![Command::SetRerunFailed { attempts: 1 }], same),
         // The clipboard is an escape sequence and a toast, not view state.
         case(At::Tree, c('y'), nothing, same),
         case(At::Output, c('y'), nothing, same),
@@ -408,6 +425,25 @@ fn cases() -> Vec<Case> {
         case(At::HistoryDetail, k(Up), nothing, |v| v.result_scroll = 3),
         case(At::HistoryDetail, k(PageDown), nothing, |v| v.result_scroll = 16),
         case(At::HistoryDetail, k(PageUp), nothing, |v| v.result_scroll = 0),
+        // ---- monitor ----
+        case(At::Monitor, k(Esc), nothing, |v| v.view = View::Explorer),
+        case(At::MonitorRunning, k(Esc), nothing, |v| v.view = View::Explorer),
+        case(At::MonitorFailures, k(Esc), nothing, |v| v.view = View::Explorer),
+        case(At::Monitor, c('M'), nothing, |v| v.view = View::Explorer),
+        // `q` closes the monitor; it does not quit.
+        case(At::Monitor, c('q'), nothing, |v| v.view = View::Explorer),
+        case(At::MonitorRunning, c('c'), |_| vec![Command::RequestCancel], same),
+        case(At::MonitorFailures, c('F'), |_| vec![Command::ReviewFailed], |v| v.dialog_scroll = 0),
+        case(At::Monitor, c('A'), |_| vec![Command::SetRerunFailed { attempts: 1 }], same),
+        case(At::MonitorRunning, c('A'), |_| vec![Command::SetRerunFailed { attempts: 1 }], same),
+        case(At::MonitorFailures, c('A'), |_| vec![Command::SetRerunFailed { attempts: 1 }], same),
+        case(At::Monitor, c('?'), nothing, |v| (v.view, v.help_scroll) = (View::Help, 0)),
+        case(At::MonitorRunning, c('?'), nothing, |v| (v.view, v.help_scroll) = (View::Help, 0)),
+        case(At::MonitorFailures, c('?'), nothing, |v| (v.view, v.help_scroll) = (View::Help, 0)),
+        case(At::MonitorRunning, ctrl(Char('c')), |_| vec![Command::Quit], same),
+        // Workspace keys do nothing there.
+        case(At::Monitor, c('j'), nothing, same),
+        case(At::Monitor, c('t'), nothing, same),
         // ---- environment picker ----
         case(At::Picker, k(Enter), |_| vec![Command::SelectRobotCommand], |v| v.picker = None),
         case(At::Picker, k(Down), nothing, same),
@@ -454,6 +490,7 @@ fn cases() -> Vec<Case> {
         case(At::Review, k(PageDown), nothing, |v| v.dialog_scroll = 19),
         case(At::Review, k(PageUp), nothing, |v| v.dialog_scroll = 0),
         case(At::Review, ctrl(Char('c')), nothing, same),
+        case(At::Review, c('A'), |_| vec![Command::SetRerunFailed { attempts: 1 }], same),
         // ---- stop dialog ----
         case(At::Cancel, k(Enter), |_| vec![Command::ConfirmCancel], same),
         case(At::Cancel, c('y'), |_| vec![Command::ConfirmCancel], same),

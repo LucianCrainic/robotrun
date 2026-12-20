@@ -68,6 +68,7 @@ import {
 import { normalize } from "../themes/color";
 import { Logo } from "./Logo";
 import { DOCK_ICONS, DOCK_NAMES, docked, movePane, setPaneHidden, shiftPane } from "./Workspace";
+import { keyLabel, keyParts } from "../keys";
 
 /** The theme being edited, shown across the whole app until saved or
  * discarded. `original` is the custom theme it replaces, if any. */
@@ -760,7 +761,7 @@ function LayoutSection() {
         })}
       </Section>
       <Section title="Focus">
-        <Row label="Tabs area" hint="⌘⇧↩ cycles these from anywhere. Tall folds the panes above and below the tabs; Full hides every pane.">
+        <Row label="Tabs area" hint={`${keyLabel("mod+shift+enter")} cycles these from anywhere. Tall folds the panes above and below the tabs; Full hides every pane.`}>
           <Segmented
             label="Focus"
             value={prefs.pane}
@@ -893,29 +894,30 @@ function MonitorSection() {
 }
 
 const SHORTCUTS: [string, string][] = [
-  ["⌘ ↩", "Review and run the selection; confirm a run"],
-  ["⌘ .", "Stop the run"],
-  ["⌥ R", "Reload the test suites"],
-  ["⌘ K", "Search tests"],
-  ["⌘ ⇧ ↩", "Cycle focus: normal, tall, full"],
+  ["mod+enter", "Review and run the selection; confirm a run"],
+  ["mod+shift+A", "Review a run of the whole project"],
+  ["mod+.", "Stop the run"],
+  ["alt+R", "Reload the test suites"],
+  ["mod+K", "Search tests"],
+  ["mod+shift+enter", "Cycle focus: normal, tall, full"],
   ["M", "Monitor mode"],
   ["F", "Full screen (in the monitor)"],
-  ["⌘ ,", "Settings"],
-  ["Esc", "Close a dialog, the monitor or settings"],
+  ["mod+,", "Settings"],
+  ["?", "This list of shortcuts"],
+  ["esc", "Close a dialog, the monitor or settings"],
 ];
 
 function Shortcuts() {
-  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   return (
     <div className="set-stack">
-      <Section title="Keyboard shortcuts" intro={mac ? undefined : "⌘ is Ctrl and ⌥ is Alt on this keyboard."}>
+      <Section title="Keyboard shortcuts">
         <div className="shortcut-list">
           {SHORTCUTS.map(([keys, what]) => (
             <div key={keys} className="shortcut">
               <span>{what}</span>
               <span className="keys">
-                {keys.split(" ").map((k) => (
-                  <kbd key={k}>{mac ? k : k.replace("⌘", "Ctrl").replace("⌥", "Alt").replace("⇧", "Shift")}</kbd>
+                {keyParts(keys).map((k) => (
+                  <kbd key={k}>{k}</kbd>
                 ))}
               </span>
             </div>

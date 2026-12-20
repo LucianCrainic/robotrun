@@ -7,8 +7,9 @@ import { type Role, testRole } from "./store";
 /** The role and word the header pill and status bar show. */
 export function phase(s: Sections): { role: Role; text: string } {
   const run = s.run;
-  if (run.phase === "launching") return { role: "running", text: "Starting" };
-  if (run.active) return { role: "running", text: "Running" };
+  const rerun = run.rerunAttempt > 0 ? `Rerun ${run.rerunAttempt}/${run.rerunFailed}` : null;
+  if (run.phase === "launching") return { role: "running", text: rerun ? `Starting ${rerun.toLowerCase()}` : "Starting" };
+  if (run.active) return { role: "running", text: rerun ? `Running ${rerun.toLowerCase()}` : "Running" };
   switch (run.verdict) {
     case "passed":
       return { role: "pass", text: "Passed" };

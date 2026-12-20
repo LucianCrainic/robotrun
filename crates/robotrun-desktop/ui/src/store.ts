@@ -38,6 +38,10 @@ interface Store {
   everConnected: boolean;
   projectVersion: number;
   project: ProjectView | null;
+  /** A test suite is open (else the welcome page shows). */
+  configured: boolean;
+  /** Browse buttons can open the system's chooser (the desktop app). */
+  canPick: boolean;
   s: Sections | null;
   seq: number;
   log: LogState;
@@ -62,6 +66,8 @@ interface Store {
   /** Settings section shown (`#settings/layout`). */
   settingsSection: string;
   suitesSheet: boolean;
+  /** The suites sheet opens on a new suite's form. */
+  suitesSheetNew: boolean;
   /** Bumped to ask the explorer to scroll the focused row into view. */
   reveal: number;
 }
@@ -71,6 +77,8 @@ export const useStore = create<Store>(() => ({
   everConnected: false,
   projectVersion: 0,
   project: null,
+  configured: false,
+  canPick: false,
   s: null,
   seq: -1,
   log: { epoch: -1, base: 0, lines: [], pending: null },
@@ -87,6 +95,7 @@ export const useStore = create<Store>(() => ({
   envPicker: false,
   ...fromHash(),
   suitesSheet: false,
+  suitesSheetNew: false,
   reveal: 0,
 }));
 
@@ -142,6 +151,20 @@ export function command(command: Command) {
   send({ type: "command", command });
 }
 
+const picks = new Map<string, (path: string | null) => void>();
+let pickId = 0;
+/** The system's chooser (desktop app only): a folder or a file, `null` when
+ * cancelled. A second request before the first is answered replaces it. */
+export function pickPath(directory: boolean, title: string, start?: string | null): Promise<string | null> {
+  const purpose = `pick-${++pickId}`;
+  for (const resolve of picks.values()) resolve(null);
+  picks.clear();
+  return new Promise((resolve) => {
+    picks.set(purpose, resolve);
+    send({ type: "pickPath", purpose, directory, title, start: start ?? null });
+  });
+}
+
 function receive(message: ServerMessage) {
   switch (message.type) {
     case "project":
@@ -161,6 +184,8 @@ function receive(message: ServerMessage) {
         set({
           project: next.project,
           projectVersion: next.version,
+          configured: next.configured,
+          canPick: next.canPick,
           sources: {},
           s: message.sections as Sections,
           seq: message.seq,
@@ -194,6 +219,12 @@ function receive(message: ServerMessage) {
     case "profiles":
       set({ profiles: message.profiles, profilesError: message.error ?? null });
       break;
+    case "picked": {
+      const resolve = picks.get(message.purpose);
+      picks.delete(message.purpose);
+      resolve?.(message.path);
+      break;
+    }
     case "suiteEnvironments":
       set({ suiteEnvironments: { path: message.path, list: message.list } });
       break;

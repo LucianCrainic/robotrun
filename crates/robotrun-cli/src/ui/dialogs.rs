@@ -147,6 +147,18 @@ fn review(frame: &mut Frame<'_>, app: &App, review: &Review, screen: Rect) {
         lines.push(chrome::field("Directory", app.display_path(&plan.cwd)));
         lines.push(chrome::field("Engine", app.display_text(&plan.program)));
         lines.push(chrome::field("Output", app.display_path(&plan.output_dir)));
+        // `A` sets it; this is where a run's reruns are stated.
+        let reruns = session.rerun_failed();
+        if reruns > 0 {
+            lines.push(Line::from(vec![
+                Span::styled(format!("{:<11}", "Failures"), theme::muted()),
+                Span::styled(
+                    format!("rerun automatically up to {reruns}×"),
+                    theme::text(),
+                ),
+                Span::styled("  ·  A changes", theme::dim()),
+            ]));
+        }
         if let Some((path, _)) = &plan.selection_file {
             lines.push(chrome::field(
                 "Manifest",

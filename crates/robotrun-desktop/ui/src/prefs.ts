@@ -32,13 +32,19 @@ export interface Layout {
   hidden: PaneId[];
 }
 
-export type MonitorCard = "now" | "failures" | "pace" | "latest";
+export type MonitorCard = "now" | "failures" | "pace" | "latest" | "stats" | "slowest" | "suites" | "trend";
 export const MONITOR_CARDS: [MonitorCard, string][] = [
   ["now", "Now running"],
   ["failures", "Failures"],
   ["pace", "Pace"],
   ["latest", "Latest"],
+  ["stats", "Statistics"],
+  ["slowest", "Slowest tests"],
+  ["suites", "Suites"],
+  ["trend", "Recent runs"],
 ];
+/** The cards of the strip under the heat map; the others form the side column. */
+export const MONITOR_STRIP: MonitorCard[] = ["stats", "slowest", "suites", "trend"];
 
 export interface Prefs {
   mode: ThemePref;
@@ -84,7 +90,7 @@ export const DEFAULTS: Prefs = {
   consoleWrap: false,
   autoConsole: true,
   autoResults: true,
-  monitorCards: { now: true, failures: true, pace: true, latest: true },
+  monitorCards: { now: true, failures: true, pace: true, latest: true, stats: true, slowest: true, suites: true, trend: true },
   monitorWakeLock: true,
 };
 

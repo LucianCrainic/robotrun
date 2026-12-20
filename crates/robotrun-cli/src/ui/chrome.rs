@@ -507,7 +507,16 @@ fn run_state(app: &App, level: u8) -> Vec<Span<'static>> {
     if session.run().active() {
         let elapsed = session.elapsed(now);
         let done = pass + fail + skip;
-        let mut spans = vec![Span::styled(theme::spinner(elapsed), theme::accent())];
+        let mut spans = vec![];
+        // An automatic rerun of failures says which one it is.
+        let attempt = session.rerun_attempt();
+        if attempt > 0 && level < 8 {
+            spans.push(Span::styled(
+                format!("rerun {attempt}/{}  ", session.rerun_failed().max(attempt)),
+                theme::bold(theme::SKIP),
+            ));
+        }
+        spans.push(Span::styled(theme::spinner(elapsed), theme::accent()));
         let gauge = match level {
             0..3 => 16,
             3..5 => 8,
@@ -587,7 +596,7 @@ fn run_state(app: &App, level: u8) -> Vec<Span<'static>> {
 }
 
 /// `━━━━━━╸──────`: done tests split by status hue, then what is left.
-fn gauge_spans(
+pub fn gauge_spans(
     (pass, fail, skip): (usize, usize, usize),
     planned: usize,
     width: usize,
@@ -726,6 +735,7 @@ pub fn mode_color(mode: &str) -> ratatui::style::Color {
         "SOURCE" | "HELP" => theme::CYAN,
         "OUTPUT" => theme::PASS,
         "HISTORY" => theme::MAGENTA,
+        "MONITOR" => theme::INFO,
         "REVIEW" | "FILTERS" | "SEARCH" | "ENVIRONMENT" => theme::KEY,
         _ => theme::accent_color(),
     }

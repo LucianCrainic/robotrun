@@ -70,6 +70,23 @@ pub fn text(notice: &Notice) -> String {
         }
         Notice::NoFailuresToRerun => "No uniquely associated failed tests to rerun".into(),
         Notice::NoPreviousRun => "No previous execution to rerun".into(),
+        Notice::RerunFailedSet { attempts: 0 } => {
+            "Failed tests are no longer rerun automatically".into()
+        }
+        Notice::RerunFailedSet { attempts: 1 } => {
+            "Failed tests are rerun once automatically when a run ends".into()
+        }
+        Notice::RerunFailedSet { attempts } => {
+            format!("Failed tests are rerun automatically, up to {attempts} times")
+        }
+        Notice::MergingReruns { runs } => {
+            format!("Merging the run and its reruns ({runs} runs) into one report…")
+        }
+        Notice::AutoRerun {
+            failed,
+            attempt,
+            attempts,
+        } => format!("{failed} failed · rerunning them ({attempt} of {attempts})"),
         Notice::Launching => "Checking Robot Framework environment…".into(),
         Notice::Cancelling { quit: true } => "Cancelling execution".into(),
         Notice::Cancelling { quit: false } => "Cancellation requested".into(),

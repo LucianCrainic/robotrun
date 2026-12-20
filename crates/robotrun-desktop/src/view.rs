@@ -318,6 +318,9 @@ fn run(session: &Session, extra: &Extra, now: Instant) -> Value {
         "exitCode": run.exit_code,
         "resultError": run.result_error,
         "label": extra.run_label,
+        // Automatic reruns of failures: the setting, and which rerun this is (0: none).
+        "rerunFailed": session.rerun_failed(),
+        "rerunAttempt": session.rerun_attempt(),
         "viewingActive": session.viewing_active(),
         "viewedId": viewed.map(|entry| entry.id.clone()),
         "resultsReset": session.results_reset(),

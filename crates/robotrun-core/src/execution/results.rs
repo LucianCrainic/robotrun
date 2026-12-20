@@ -239,9 +239,11 @@ pub fn parse(input: impl BufRead) -> Result<RunResults> {
                         if !got_status {
                             bail!("Test result has no final status");
                         }
-                        result
-                            .tests
-                            .push(test.take().context("Unmatched test result")?);
+                        let mut done = test.take().context("Unmatched test result")?;
+                        if let Some(message) = merged_message(&done.message) {
+                            done.message = message;
+                        }
+                        result.tests.push(done);
                     }
                     "suite" if suite_depths.last().copied() == Some(depth) => {
                         suites.pop();
@@ -272,6 +274,47 @@ fn parse_status(status: Option<&str>) -> Result<Status> {
         _ => bail!("Unsupported test status {status:?}"),
     }
 }
+/// The latest message of a test whose results `rebot --merge` combined: rebot
+/// replaces the message with an HTML note ("Test has been re-executed and
+/// results merged") that holds the new and the old statuses and messages.
+/// Front-ends show plain text, so keep only the new message. `None` when the
+/// message is not such a note.
+fn merged_message(message: &str) -> Option<String> {
+    let note = message.strip_prefix("*HTML* ")?;
+    if !note.starts_with("<span class=\"merge\">") {
+        return None;
+    }
+    const NEW: &str = "<span class=\"new-message\">New message:</span>";
+    let Some(start) = note.find(NEW) else {
+        // The new result has no message (a pass, usually).
+        return Some(String::new());
+    };
+    let rest = &note[start + NEW.len()..];
+    let end = ["<br><hr>", "<hr>"]
+        .iter()
+        .filter_map(|separator| rest.find(separator))
+        .min()
+        .unwrap_or(rest.len());
+    let rest = rest[..end].strip_suffix("<br>").unwrap_or(&rest[..end]);
+    // Robot escapes the message and turns URLs into links: drop the tags,
+    // then the escapes.
+    let mut text = String::with_capacity(rest.len());
+    let mut in_tag = false;
+    for c in rest.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            c if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    let text = text.trim();
+    Some(match quick_xml::escape::unescape(text) {
+        Ok(text) => text.into_owned(),
+        Err(_) => text.to_owned(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,6 +374,28 @@ mod tests {
         ] {
             assert!(parse(xml.as_bytes()).is_err(), "{xml}");
         }
+    }
+
+    #[test]
+    fn keeps_the_new_message_of_results_rebot_merged() {
+        let note = concat!(
+            "*HTML* <span class=\"merge\">Test has been re-executed and results merged.</span>",
+            "<hr><span class=\"new-status\">New status:</span> <span class=\"fail\">FAIL</span><br>",
+            "<span class=\"new-message\">New message:</span> a &lt; b, see ",
+            "<a href=\"http://x\">http://x</a><br><hr>",
+            "<span class=\"old-status\">Old status:</span> <span class=\"fail\">FAIL</span><br>",
+            "<span class=\"old-message\">Old message:</span> older<br>",
+        );
+        assert_eq!(merged_message(note).as_deref(), Some("a < b, see http://x"));
+        let passed = concat!(
+            "*HTML* <span class=\"merge\">Test has been re-executed and results merged.</span>",
+            "<hr><span class=\"new-status\">New status:</span> <span class=\"pass\">PASS</span><br>",
+            "<hr><span class=\"old-status\">Old status:</span> <span class=\"fail\">FAIL</span><br>",
+            "<span class=\"old-message\">Old message:</span> boom<br>",
+        );
+        assert_eq!(merged_message(passed).as_deref(), Some(""));
+        assert_eq!(merged_message("*HTML* <b>own html</b>"), None);
+        assert_eq!(merged_message("plain"), None);
     }
 
     #[test]

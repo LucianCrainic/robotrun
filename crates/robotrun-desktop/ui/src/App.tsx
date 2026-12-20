@@ -12,6 +12,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Monitor } from "./components/Monitor";
 import { Workspace } from "./components/Workspace";
 import { Settings, useThemeDraft } from "./components/Settings";
+import { Welcome } from "./components/Suites";
 
 /** Apply the theme of the current mode ("system" follows the OS live); a
  * theme being edited in Settings shows instead while it is edited. */
@@ -40,7 +41,7 @@ function useTheme() {
 function useDocumentTitle() {
   const title = useStore((state) => {
     const { project, s } = state;
-    if (!project || !s) return "RobotRun";
+    if (!project || !s || !state.configured) return "RobotRun";
     const run = s.run;
     const done = run.passed + run.failed + run.skipped;
     const failed = run.failed > 0 ? ` · ${run.failed} failed` : "";
@@ -94,11 +95,19 @@ function useShortcuts() {
         setView({ settings: !useStore.getState().settings });
         return;
       }
-      if (!s) return;
+      if (!mod && !event.altKey && event.key === "?" && !typing(event) && !useStore.getState().monitor) {
+        setView({ settings: true, settingsSection: "shortcuts" });
+        return;
+      }
+      // Without a test suite only the welcome page and settings show.
+      if (!s || !useStore.getState().configured) return;
       if (mod && event.key === "Enter" && event.shiftKey) {
         event.preventDefault();
         const pane = usePrefs.getState().pane;
         setPrefs({ pane: pane === "split" ? "tall" : pane === "tall" ? "full" : "split" });
+      } else if (mod && event.shiftKey && event.key.toLowerCase() === "a") {
+        event.preventDefault();
+        if (!s.run.active && !s.dialogs.review) command({ kind: "reviewProject" });
       } else if (mod && event.key === "Enter") {
         event.preventDefault();
         if (s.dialogs.review?.ok) command({ kind: "confirmRun" });
@@ -131,6 +140,7 @@ export function App() {
   const everConnected = useStore((s) => s.everConnected);
   const monitor = useStore((s) => s.monitor);
   const settings = useStore((s) => s.settings);
+  const configured = useStore((s) => s.configured);
   const width = useWindowWidth();
 
   if (!ready || !connected) {
@@ -149,6 +159,23 @@ export function App() {
           </span>
         </div>
       </div>
+    );
+  }
+
+  if (settings && !configured) {
+    return (
+      <ErrorBoundary name="settings">
+        <Settings />
+        <Toasts />
+      </ErrorBoundary>
+    );
+  }
+
+  if (!configured) {
+    return (
+      <ErrorBoundary name="welcome">
+        <Welcome />
+      </ErrorBoundary>
     );
   }
 

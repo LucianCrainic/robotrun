@@ -20,6 +20,10 @@ pub struct ProjectState {
     pub results_reset: bool,
     /// Collapsed tree keys (the default is "all expanded").
     pub collapsed: Vec<String>,
+    /// How many times a run's failures are rerun automatically when it
+    /// finishes (0: never). Shared by every front-end.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub rerun_failed: u32,
     /// One raw table per front-end (`tui`, `gui`).
     pub frontends: BTreeMap<String, toml::Table>,
 }
@@ -41,6 +45,10 @@ impl ProjectState {
     pub fn robot_command_picked(&self) -> bool {
         self.environment.as_deref() == Some(Path::new(ROBOT_COMMAND))
     }
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// A front-end's own state table, carried by `Command::SetFrontendState`.
@@ -257,6 +265,7 @@ mod tests {
             environment: Some(PathBuf::from("/p/.venv/bin/python")),
             results_reset: true,
             collapsed: vec!["dir:tests/api".into()],
+            rerun_failed: 2,
             frontends: BTreeMap::from([("tui".into(), tui)]),
         };
         let text = toml::to_string(&state).unwrap();

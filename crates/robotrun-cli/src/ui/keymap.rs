@@ -20,6 +20,8 @@ pub enum Context {
     Output,
     HistoryList,
     HistoryDetail,
+    /// Monitor mode, full screen.
+    Monitor,
     Picker,
     DeleteConfirm,
     Review,
@@ -31,13 +33,14 @@ pub enum Context {
 }
 impl Context {
     /// Help-screen order.
-    pub const ALL: [Context; 13] = [
+    pub const ALL: [Context; 14] = [
         Context::Global,
         Context::Explorer,
         Context::Source,
         Context::Output,
         Context::HistoryList,
         Context::HistoryDetail,
+        Context::Monitor,
         Context::Picker,
         Context::DeleteConfirm,
         Context::Review,
@@ -55,6 +58,7 @@ impl Context {
             Context::Output => "Output",
             Context::HistoryList => "History list",
             Context::HistoryDetail => "History detail",
+            Context::Monitor => "Monitor",
             Context::Picker => "Environment picker",
             Context::DeleteConfirm => "Delete confirm",
             Context::Review => "Review",
@@ -161,6 +165,10 @@ pub enum Action {
     Cancel,
     /// `y`: put a name or path on the clipboard (OSC 52).
     Copy,
+    /// `M`: monitor mode.
+    OpenMonitor,
+    /// `A`: how many times failures are rerun automatically.
+    CycleRerun,
     // ---- movement, read by the context ----
     Down,
     Up,
@@ -229,6 +237,8 @@ pub enum Action {
     Type,
     // ---- help ----
     CloseHelp,
+    // ---- monitor ----
+    CloseMonitor,
 }
 
 /// When a binding is worth a footer slot (it always works when its keys match).
@@ -561,6 +571,22 @@ pub static BINDINGS: &[Binding] = &[
         "copy test name / run directory",
         0,
     ),
+    f(
+        C::Global,
+        &[Ch('M')],
+        A::OpenMonitor,
+        "monitor",
+        4,
+        "",
+        When::Running,
+    ),
+    b(
+        C::Global,
+        &[Ch('A')],
+        A::CycleRerun,
+        "rerun failures automatically: off · 1 · 2 · 3 times",
+        0,
+    ),
     // ---- explorer ----
     f(
         C::Explorer,
@@ -792,6 +818,53 @@ pub static BINDINGS: &[Binding] = &[
     b(C::HistoryDetail, &[Ch('k'), Code(Up)], A::Up, "scroll", 0),
     b(C::HistoryDetail, &[Code(PageDown)], A::PageDown, "page", 0),
     b(C::HistoryDetail, &[Code(PageUp)], A::PageUp, "page", 0),
+    // ---- monitor ----
+    f(
+        C::Monitor,
+        &[Code(Esc), Ch('M'), Ch('q')],
+        A::CloseMonitor,
+        "close",
+        1,
+        "Esc",
+        When::Always,
+    ),
+    f(
+        C::Monitor,
+        &[Ch('c')],
+        A::Cancel,
+        "cancel run",
+        2,
+        "",
+        When::Running,
+    ),
+    f(
+        C::Monitor,
+        &[Ch('F')],
+        A::RerunFailed,
+        "rerun failed",
+        3,
+        "",
+        When::Failures,
+    ),
+    f(
+        C::Monitor,
+        &[Ch('A')],
+        A::CycleRerun,
+        "auto-rerun",
+        4,
+        "",
+        When::Always,
+    ),
+    f(
+        C::Monitor,
+        &[Ch('?')],
+        A::OpenHelp,
+        "help",
+        5,
+        "",
+        When::Always,
+    ),
+    b(C::Monitor, &[Ctrl('c')], A::Quit, "quit", 0),
     // ---- environment picker ----
     f(
         C::Picker,
@@ -920,6 +993,13 @@ pub static BINDINGS: &[Binding] = &[
     b(C::Review, &[Code(Up), Ch('k')], A::Up, "scroll", 0),
     b(C::Review, &[Code(PageDown)], A::PageDown, "page", 0),
     b(C::Review, &[Code(PageUp)], A::PageUp, "page", 0),
+    b(
+        C::Review,
+        &[Ch('A')],
+        A::CycleRerun,
+        "rerun failures automatically",
+        0,
+    ),
     // ---- stop dialog ----
     f(
         C::Cancel,

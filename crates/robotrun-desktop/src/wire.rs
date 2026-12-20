@@ -32,6 +32,17 @@ pub enum ClientMessage {
     RemoveProfile {
         name: String,
     },
+    /// A native chooser for a suite folder, a virtual environment or an
+    /// interpreter; answered by `picked` with the same `purpose`.
+    PickPath {
+        purpose: String,
+        #[serde(default)]
+        directory: bool,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        start: Option<String>,
+    },
     /// Environments found for a suite folder; answered by `suiteEnvironments`.
     DiscoverEnvironments {
         path: String,
@@ -74,9 +85,11 @@ pub enum WireCommand {
     ReviewNode { key: String },
     ReviewResult { index: usize },
     ReviewFailed,
+    ReviewProject,
     ReviewLastRun,
     CloseReview,
     ConfirmRun,
+    SetRerunFailed { attempts: u32 },
     RequestCancel,
     ConfirmCancel,
     DismissCancel,
@@ -135,9 +148,11 @@ impl WireCommand {
             W::ReviewNode { key } => Command::ReviewNode { key },
             W::ReviewResult { index } => Command::ReviewResult { index },
             W::ReviewFailed => Command::ReviewFailed,
+            W::ReviewProject => Command::ReviewProject,
             W::ReviewLastRun => Command::ReviewLastRun,
             W::CloseReview => Command::CloseReview,
             W::ConfirmRun => Command::ConfirmRun,
+            W::SetRerunFailed { attempts } => Command::SetRerunFailed { attempts },
             W::RequestCancel => Command::RequestCancel,
             W::ConfirmCancel => Command::ConfirmCancel,
             W::DismissCancel => Command::DismissCancel,

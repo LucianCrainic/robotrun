@@ -14,6 +14,7 @@ pub mod keymap;
 #[cfg(test)]
 mod keymap_tests;
 pub mod layout;
+mod monitor;
 pub mod mouse;
 pub mod osc;
 mod output;
@@ -348,11 +349,15 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App) {
     }
     let areas = layout::areas(app, area);
     chrome::header(frame, app, areas.header);
-    if let Some(explorer) = areas.explorer {
-        chrome::explorer(frame, app, explorer);
-    }
-    if let Some(detail) = areas.detail {
-        chrome::detail(frame, app, detail);
+    if app.monitor_open() {
+        monitor::render(frame, app, areas.body);
+    } else {
+        if let Some(explorer) = areas.explorer {
+            chrome::explorer(frame, app, explorer);
+        }
+        if let Some(detail) = areas.detail {
+            chrome::detail(frame, app, detail);
+        }
     }
     // Header and body; the footer stays lit, since it drives the modal.
     let screen = Rect {
@@ -362,7 +367,7 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App) {
     match app.view {
         View::Help => help::render(frame, areas.body, &mut app.help_scroll),
         View::Filters => filters_popup(frame, app, screen),
-        View::Explorer => {}
+        View::Explorer | View::Monitor => {}
     }
     dialogs::render(frame, app, screen);
     chrome::footer(frame, app, areas.footer);
