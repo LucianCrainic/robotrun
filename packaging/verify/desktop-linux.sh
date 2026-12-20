@@ -3,10 +3,10 @@
 # loaded the UI: the WebView's WebSocket to the app's own server is open.
 # That proves GTK, WebKitGTK and its helper processes all start on this system.
 # Given a Python (a venv's bin/python with Robot Framework), it then runs every
-# test of the project with it through the app (packaging/linux/drive-run.py),
+# test of the project with it through the app (packaging/verify/drive-run.py),
 # as a user would: the app's child processes must find and run that Python.
 #
-#   packaging/linux/smoke-desktop.sh <command> [project [python]]
+#   packaging/verify/desktop-linux.sh <command> [project [python]]
 #
 # <command> is robotrun-desktop, an AppImage's AppRun or an installed wrapper;
 # project defaults to examples/demo and must be writable when running tests.

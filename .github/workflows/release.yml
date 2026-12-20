@@ -7,7 +7,7 @@
 #   or run manually     workflow artifacts; nothing is published.
 #
 # Every Linux package is installed and started on Rocky Linux 9 (RHEL 9) and
-# Fedora before anything is published. See docs/releasing.md.
+# Fedora before anything is published (packaging/verify/). See docs/releasing.md.
 name: Release
 
 on:
@@ -41,12 +41,9 @@ jobs:
       - id: version
         name: Read the version and check it against the tag
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-          [ -n "$version" ] || { echo "::error::no workspace version in Cargo.toml"; exit 1; }
-          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
-            exit 1
-          fi
+          tag=
+          [[ "$GITHUB_REF" == refs/tags/* ]] && tag=$GITHUB_REF_NAME
+          version=$(scripts/check-versions.sh ${tag:+"$tag"})
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   # The terminal UI: static musl binaries for Linux (plus an RPM of each), and
@@ -132,19 +129,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: desktop-${{ matrix.arch }}
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
+      - uses: ./.github/actions/setup-ui
+      # appdir.sh also bundles this system's FreeType.
       - name: Install the build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libssl-dev \
-            librsvg2-dev libayatana-appindicator3-dev libfreetype6 file binutils gcc python3
+        run: scripts/desktop.sh deps && sudo apt-get install -y libfreetype6
       - name: Build the AppImage, rpm and deb
-        run: BUNDLES=appimage,rpm,deb packaging/desktop/build.sh build
+        run: BUNDLES=appimage,rpm,deb scripts/desktop.sh build
       - name: Make the app directory for glibc 2.34+ (RHEL 9)
         run: |
           mkdir dist
@@ -179,12 +169,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: desktop-macos
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
+      - uses: ./.github/actions/setup-ui
       - name: Build RobotRun.app and the dmg
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -200,7 +185,7 @@ jobs:
               APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
             [ -n "${!name}" ] || unset "$name"
           done
-          TARGET=universal-apple-darwin packaging/desktop/build.sh build
+          TARGET=universal-apple-darwin scripts/desktop.sh build
       - name: Check the bundle
         run: |
           app=target/universal-apple-darwin/release/bundle/macos/RobotRun.app
@@ -208,26 +193,8 @@ jobs:
           echo "architectures: $archs"
           [[ " $archs " == *" x86_64 "* && " $archs " == *" arm64 "* ]]
           codesign --verify --deep --strict --verbose=2 "$app"
-      - name: Smoke test
-        run: |
-          app=target/universal-apple-darwin/release/bundle/macos/RobotRun.app
-          home=$(mktemp -d)
-          HOME=$home "$app/Contents/MacOS/robotrun-desktop" "$PWD/examples/demo" > "$home/log" 2>&1 &
-          pid=$!
-          for _ in $(seq 60); do
-            port=$(lsof -nP -a -p "$pid" -iTCP -sTCP:LISTEN 2>/dev/null | grep -oE '127\.0\.0\.1:[0-9]+' | head -n 1 | cut -d: -f2 || true)
-            if [ -n "$port" ] && lsof -nP -iTCP:"$port" -sTCP:ESTABLISHED 2>/dev/null | grep -q .; then
-              echo "OK: the window loaded the UI from 127.0.0.1:$port"
-              kill "$pid"
-              exit 0
-            fi
-            kill -0 "$pid" 2>/dev/null || break
-            sleep 1
-          done
-          echo "::error::the window never loaded the UI"
-          cat "$home/log"
-          kill "$pid" 2>/dev/null || true
-          exit 1
+      - name: The app starts and its window loads the UI
+        run: packaging/verify/desktop-macos.sh target/universal-apple-darwin/release/bundle/macos/RobotRun.app
       - name: Collect
         run: |
           mkdir dist
@@ -311,7 +278,7 @@ jobs:
         run: |
           useradd -m tester
           install -d -m 755 /srv/checks
-          cp -r dist install.sh packaging/linux examples/demo /srv/checks/
+          cp -r dist install.sh packaging/verify examples/demo /srv/checks/
           rm -rf /srv/checks/demo/.robotrun
           chmod -R a+rX /srv/checks
           runuser -u tester -- sh -ec '
@@ -327,10 +294,10 @@ jobs:
             ~/.local/bin/robotrun ~/demo --list > /dev/null
             grep -q "^Exec=" ~/.local/share/applications/robotrun-desktop.desktop'
       - name: Every library and symbol of the desktop app resolves
-        run: packaging/linux/check-symbols.sh /home/tester/.local/share/robotrun-desktop
+        run: packaging/verify/check-symbols.sh /home/tester/.local/share/robotrun-desktop
       - name: The installed desktop app starts and runs the project's tests with its venv
         run: |
-          runuser -u tester -- /srv/checks/linux/smoke-desktop.sh /home/tester/.local/bin/robotrun-desktop \
+          runuser -u tester -- /srv/checks/verify/desktop-linux.sh /home/tester/.local/bin/robotrun-desktop \
             /home/tester/demo /home/tester/demo/.venv/bin/python
       - name: install.sh --uninstall removes both
         run: |
@@ -349,7 +316,7 @@ jobs:
         if: matrix.native-rpm
         run: |
           dnf install -y ./dist/robotrun-desktop-*-1.${{ matrix.arch }}.rpm
-          runuser -u tester -- /srv/checks/linux/smoke-desktop.sh "$(command -v robotrun-desktop)" \
+          runuser -u tester -- /srv/checks/verify/desktop-linux.sh "$(command -v robotrun-desktop)" \
             /home/tester/demo /home/tester/demo/.venv/bin/python
       - name: On RHEL 9 the native desktop RPM is refused, not broken
         if: ${{ !matrix.native-rpm }}
@@ -368,9 +335,9 @@ jobs:
             echo "::error::not readable by other users: $closed"
             exit 1
           fi
-          packaging/linux/check-symbols.sh /opt/robotrun-desktop
+          packaging/verify/check-symbols.sh /opt/robotrun-desktop
           grep -q '^Exec=robotrun-desktop' /usr/share/applications/robotrun-desktop.desktop
-          runuser -u tester -- /srv/checks/linux/smoke-desktop.sh /usr/bin/robotrun-desktop \
+          runuser -u tester -- /srv/checks/verify/desktop-linux.sh /usr/bin/robotrun-desktop \
             /home/tester/demo /home/tester/demo/.venv/bin/python
           dnf remove -y robotrun-desktop
           test ! -e /opt/robotrun-desktop && test ! -e /usr/bin/robotrun-desktop

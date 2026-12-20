@@ -1,6 +1,6 @@
 # Architecture
 
-RobotRun is a Cargo workspace of four crates. Its only execution dependency is the user's Robot Framework installation. The design records are [ADR 0001](adr/0001-core-engine.md) (core engine) and [ADR 0002](adr/0002-tui-v2.md) (global configuration, environments, run history, TUI v2); the screen design is [docs/design/tui-v2.md](design/tui-v2.md).
+RobotRun is a Cargo workspace of three crates. Its only execution dependency is the user's Robot Framework installation. The design records are [ADR 0001](adr/0001-core-engine.md) (core engine) and [ADR 0002](adr/0002-tui-v2.md) (global configuration, environments, run history, TUI v2); the screen design is [docs/design/tui-v2.md](design/tui-v2.md).
 
 ```text
 crates/robotrun-core   (lib)  discovery, filter, planner, runner, results,
@@ -9,12 +9,31 @@ crates/robotrun-core   (lib)  discovery, filter, planner, runner, results,
         ▲                              ▲
         │ Command → Effect             │ Command → Effect
         │ CoreEvent → Session          │ CoreEvent → Session
-crates/robotrun-cli           crates/robotrun-web ◄── crates/robotrun-desktop
-(package `robotrun`)          (publish = false)        (Tauri window around
-Ratatui TUI + clap CLI        axum + React UI           the web server)
+crates/robotrun-cli           crates/robotrun-desktop (publish = false)
+(package `robotrun`)          axum server + React UI, shown by
+Ratatui TUI + clap CLI        robotrun-desktop (Tauri window) or robotrun-web (browser)
 ```
 
 `robotrun-core` depends on no UI crate (no ratatui, crossterm, clap, axum or tauri); CI checks this. Front-ends translate input into `protocol::Command`s and render what `Session` exposes; product rules live in core.
+
+## Repository layout
+
+```text
+crates/robotrun-core      the engine (library)
+crates/robotrun-cli       the terminal UI, package `robotrun`
+crates/robotrun-desktop   the graphical front-end: server library, React UI (ui/),
+                          the desktop app and robotrun-web
+docs/                     guides, ADRs (adr/), screen designs (design/), logo sources (brand/)
+examples/                 demo projects: demo/ (quick), live/ (slow, for live views)
+scripts/                  developer and CI helpers: desktop.sh (build and install the
+                          desktop app), check-versions.sh, brand.py (logo and icons)
+packaging/linux/          the RHEL 9-compatible app directory and EL9 RPM
+packaging/verify/         smoke tests the release workflow runs on built packages
+packaging/release-notes.md  the release notes template
+install.sh                the installer (its URL is public: keep it at the root)
+.github/workflows/        ci.yml (every change), release.yml (tags, release/** dry runs)
+.github/actions/setup-ui  pnpm, Node and the UI's dependencies, shared by both workflows
+```
 
 ## Data flow
 
@@ -68,9 +87,7 @@ CLI args + global config.toml → Config (+ raw [tui]) → read-only discovery �
 
 `robotrun-cli` (`robotrun` binary) owns the CLI, the `[tui]` section (`config::TuiConfig`, plus `--init-config` and `--print-config`), the terminal lifecycle and responsive views. Configuration is loaded and validated before the terminal is touched. `App` holds only view state (pane, focus, cursor, scroll offsets, focused input field, layout, toasts) plus the `Session`; `app/history.rs`, `app/layout.rs` and `app/picker.rs` hold the History, layout and environment-picker view state. Every key goes through one declarative table, `ui/keymap.rs` (`BINDINGS`: context, keys, action, label, footer priority and condition); `App::map_key` resolves the active contexts most specific first, and both the help screen and the footer are generated from the same table, so a key cannot exist without being documented. Layout modes `split | stacked | explorer | detail` (an automatic split stacks below 100 columns), zoom and the split ratio are view state; mode, split and detail tab are persisted in the project state's `tui` table through `Command::SetFrontendState`. `ui/chrome.rs` draws the frame: a one-row header (project and counts, environment chip, the viewed run's progress and verdict), rounded explorer and detail frames, modals, scrollbars, empty states, and a one-row footer with a mode pill, context keys sized to the width and a toast area (info toasts fade after 4 s; errors stay until the next key). Each fact has exactly one home on screen (ADR 0002 §7); `ui/invariant_tests.rs` renders the main states at several sizes and checks that the header aggregate, the selection count and the tab keys appear once. The async loop selects terminal input, engine events and an 80 ms animation clock that runs only while something animates, then hands engine effects to the `Engine`. Only visible tree/output/source rows are rendered and no source file is read during rendering; the Source tab highlights from the discovery snapshot with `syntax`. Ratatui's panic hook plus a terminal guard restore terminal state; the engine is shut down (and any run reaped) before the loop returns, on errors too.
 
-`robotrun-web` serves the same `Session` and `Engine` to a browser: one Tokio task owns them, a local axum server (loopback only, `Host`/`Origin` checked) carries `Command`s in over a WebSocket and pushes changed state sections and console lines out, and the React/TypeScript UI in `crates/robotrun-web/ui` is embedded into the binary. Run artifacts are served by run id from their run directory. Test-suite profiles live in `gui-profiles.toml`. See [its README](../crates/robotrun-web/README.md).
-
-`robotrun-desktop` is a Tauri window that starts the `robotrun-web` server in-process on a free loopback port and shows its UI. See [its README](../crates/robotrun-desktop/README.md).
+`robotrun-desktop` is the graphical front-end. Its library serves the same `Session` and `Engine` to a web UI: one Tokio task owns them, a local axum server (loopback only, `Host`/`Origin` checked) carries `Command`s in over a WebSocket and pushes changed state sections and console lines out, and the React/TypeScript UI in `crates/robotrun-desktop/ui` is embedded into the binary. Run artifacts are served by run id from their run directory. Test-suite profiles live in `gui-profiles.toml`. The crate has two binaries: `robotrun-desktop`, a Tauri window that starts the server in-process on a free loopback port and shows its UI (the `desktop` feature, on by default), and `robotrun-web`, the same server for a browser, which builds without Tauri or WebKitGTK. See [its README](../crates/robotrun-desktop/README.md).
 
 ## Tests
 

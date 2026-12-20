@@ -30,7 +30,7 @@
     <path d="M28 66V40h26m240 0h26v26M28 270v26h26m240 0h26v-26"
           fill="none" stroke="#397472" stroke-width="2"/>
 
-    <!-- mark:start (docs/brand/build.py) -->
+    <!-- mark:start (scripts/brand.py) -->
     <path fill="#0af7da" shape-rendering="crispEdges" d="M160 98h28v14h-28zM160 112h28v14h-28zM90 126h168v14h-168zM76 140h196v14h-196zM76 154h42v14h-42zM146 154h56v14h-56zM230 154h42v14h-42zM76 168h42v14h-42zM146 168h56v14h-56zM230 168h42v14h-42zM76 182h196v14h-196zM76 196h196v14h-196zM90 210h168v14h-168zM90 224h168v14h-168z"/>
     <!-- mark:end -->
 

@@ -1,0 +1,19 @@
+name: Set up the UI toolchain
+description: >
+  pnpm and Node for the desktop app's UI and the Tauri CLI, with the
+  dependencies of crates/robotrun-desktop installed.
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v4
+      with:
+        version: 11
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+        cache: pnpm
+        cache-dependency-path: crates/robotrun-desktop/pnpm-lock.yaml
+    - name: Install the UI's dependencies
+      shell: bash
+      working-directory: crates/robotrun-desktop
+      run: pnpm install --frozen-lockfile

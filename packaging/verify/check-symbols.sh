@@ -4,7 +4,7 @@
 # version present. Catches a bundled library that expects a newer host library
 # (FreeType, fontconfig, Mesa …) before anyone starts the app.
 #
-#   packaging/linux/check-symbols.sh ~/.local/share/robotrun-desktop
+#   packaging/verify/check-symbols.sh ~/.local/share/robotrun-desktop
 #
 # Checks usr/bin/robotrun-desktop and WebKit's helper processes, which link
 # everything they use; `ldd -r` resolves them as the loader would, with the

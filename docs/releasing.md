@@ -4,7 +4,7 @@ RobotRun ships for **Linux and macOS** only. One tag, `vX.Y.Z`, releases both
 products at the workspace version (`[workspace.package]` in `Cargo.toml`):
 
 - the terminal UI, `robotrun` (crate `robotrun`, robotrun-core linked in);
-- the desktop app, `robotrun-desktop` (Tauri 2 around the `robotrun-web` UI).
+- the desktop app, `robotrun-desktop` (Tauri 2 around the crate's web UI).
 
 ## What a release contains
 
@@ -45,7 +45,8 @@ Ubuntu's current WebKitGTK still needs a little more than RHEL 9 has, so
 - fails (`check-glibc.sh`) if anything still needs more than glibc 2.34.
 
 On Rocky Linux 9 the workflow then checks that every library and symbol
-resolves (`check-symbols.sh`) and that the app starts and loads its UI.
+resolves (`packaging/verify/check-symbols.sh`) and that the app starts and
+loads its UI.
 The app directory's launcher (AppImage's `AppRun`) sets `PYTHONHOME`,
 `PYTHONPATH`, `LD_LIBRARY_PATH` and `PATH` for the bundle; RobotRun gives the
 programs it starts (your Python, Robot, your login shell) the environment
@@ -69,8 +70,9 @@ It installs two ways on RHEL 9:
 
 `.github/workflows/ci.yml` runs on every push to `develop`/`main` and every
 pull request: fmt, clippy and the tests on Linux and macOS against Robot
-Framework 7.0 and 7.5, the web UI build, the crate boundaries, ShellCheck,
-actionlint and a check that every version number agrees.
+Framework 7.0 and 7.5, a build of `robotrun-web` without Tauri, the UI build,
+the crate boundaries, ShellCheck, actionlint and a check that every version
+number agrees (`scripts/check-versions.sh`).
 
 `.github/workflows/release.yml` runs on `v*` tags, on pushes to `release/**`
 and by hand:
@@ -86,7 +88,7 @@ and by hand:
    Rocky Linux 9 container (x86_64 and aarch64).
 6. **desktop-macos**: builds one universal `RobotRun.app` and `.dmg`,
    checks both architectures and the signature, and starts the app until its
-   window has loaded the UI.
+   window has loaded the UI (`packaging/verify/desktop-macos.sh`).
 7. **verify-linux**: in **Rocky Linux 9** (x86_64 and aarch64) containers,
    as a normal user (not root, which can read any directory) with a copy of
    `examples/demo` and its own `.venv` (Robot Framework from PyPI): installs
@@ -94,7 +96,7 @@ and by hand:
    that every library and symbol of the desktop app resolves, starts it on a
    virtual display until its window loads the UI, then runs every demo test
    through it with that `.venv`, as the UI would
-   (`packaging/linux/smoke-desktop.sh`, `drive-run.py`). It uninstalls,
+   (`packaging/verify/desktop-linux.sh`, `drive-run.py`). It uninstalls,
    installs the TUI RPM with dnf, checks that dnf refuses the native desktop
    RPM, then installs the EL9 desktop RPM with dnf, checks that every file is
    readable by all users, starts it and runs the tests the same way and
@@ -114,9 +116,9 @@ packages from the run's artifacts to try them.
 
 1. Branch `release/X.Y.Z` from `develop`.
 2. Set the version in `[workspace.package]` in `Cargo.toml`, in the
-   `robotrun-core` dependency in `crates/robotrun-cli/Cargo.toml`, and in
-   `crates/robotrun-desktop/package.json` and
-   `crates/robotrun-web/ui/package.json` (CI fails if they disagree). Run
+   `robotrun-core` dependency in `crates/robotrun-cli/Cargo.toml`, in
+   `crates/robotrun-desktop/package.json` and in the README's version badge
+   (`scripts/check-versions.sh`, which CI runs, fails if they disagree). Run
    `cargo check` so `Cargo.lock` follows.
 3. Push the branch and wait for the dry run to pass.
 4. Tag and push the tag:

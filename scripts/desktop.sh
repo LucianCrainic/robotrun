@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Build (and optionally install) the RobotRun desktop app on this machine.
 #
-#   packaging/desktop/build.sh deps       Linux: install the system packages the build needs (sudo)
-#   packaging/desktop/build.sh            build the packages for this OS
-#   packaging/desktop/build.sh install    build, then install for the current user / system
+#   scripts/desktop.sh deps       Linux: install the system packages the build needs (sudo)
+#   scripts/desktop.sh            build the packages for this OS
+#   scripts/desktop.sh install    build, then install for the current user / system
 #
 # macOS → RobotRun.app and a .dmg      (install: copies RobotRun.app to ~/Applications)
 # Linux → .rpm, .deb and .AppImage     (install: dnf/zypper for the rpm, apt for the deb,
@@ -16,8 +16,7 @@
 # Install the released app there instead: install.sh --desktop (see docs/releasing.md).
 set -euo pipefail
 
-root=$(cd "$(dirname "$0")/../.." && pwd)
-ui=$root/crates/robotrun-web/ui
+root=$(cd "$(dirname "$0")/.." && pwd)
 desktop=$root/crates/robotrun-desktop
 target=${TARGET:-}
 bundle=$root/target/${target:+$target/}release/bundle
@@ -73,10 +72,9 @@ build() {
         Linux) bundles=${BUNDLES:-rpm,deb,appimage} ;;
         *) die "unsupported OS: $os" ;;
     esac
-    say "Building the web UI"
-    (cd "$ui" && pnpm install --frozen-lockfile && pnpm build)
+    say "Building the UI"
+    (cd "$desktop" && pnpm install --frozen-lockfile && pnpm build)
     say "Building RobotRun ($bundles)"
-    (cd "$desktop" && pnpm install --frozen-lockfile)
     # linuxdeploy (the AppImage tool) is itself an AppImage: run it without FUSE.
     if ! (cd "$desktop" && APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=${NO_STRIP:-} \
         pnpm tauri build --bundles "$bundles" ${target:+--target "$target"}); then
