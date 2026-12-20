@@ -3,7 +3,7 @@
 // the statuses and the history at each step.
 //
 //   robotrun-web examples/demo --python .env/bin/python &
-//   node crates/robotrun-web/ui/scripts/smoke.mjs [port] [other-project]
+//   node crates/robotrun-desktop/ui/scripts/smoke.mjs [port] [other-project]
 //
 // The first project must be fast (examples/demo); the other one is only
 // opened, never run.

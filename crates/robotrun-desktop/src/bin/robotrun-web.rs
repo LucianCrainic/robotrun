@@ -1,7 +1,8 @@
-//! `robotrun-web`: RobotRun in the browser (see the library for the server).
+//! `robotrun-web`: RobotRun in the browser, the desktop app's server and UI
+//! without the window (see the library for the server).
 use anyhow::Result;
 use clap::Parser;
-use robotrun_web::{ConfigOverrides, OpenOptions};
+use robotrun_desktop::{ConfigOverrides, OpenOptions};
 use std::{path::PathBuf, time::Duration};
 
 #[derive(Debug, Parser)]
@@ -56,10 +57,10 @@ async fn run() -> Result<()> {
     // Without a path: the test suite opened last, as the desktop app does.
     let (path, python) = match cli.path {
         Some(path) => (path, None),
-        None => robotrun_web::last_suite().unwrap_or((PathBuf::from("."), None)),
+        None => robotrun_desktop::last_suite().unwrap_or((PathBuf::from("."), None)),
     };
     eprintln!("robotrun-web: discovering {}", path.display());
-    let running = robotrun_web::start(&path, python, cli.port, options).await?;
+    let running = robotrun_desktop::start(&path, python, cli.port, options).await?;
     eprintln!(
         "robotrun-web: {} · {} tests · serving {}  (Ctrl-C stops the server and any run)",
         running.project, running.tests, running.url

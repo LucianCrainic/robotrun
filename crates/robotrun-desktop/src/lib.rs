@@ -1,11 +1,13 @@
-//! RobotRun's engine behind a local web UI.
+//! RobotRun's graphical front-end: the engine behind a local web UI.
 //!
 //! The Rust core (discovery, planning, the Robot process, results, history)
-//! runs natively in this process; a browser, or the desktop shell's webview,
+//! runs natively in this process; the desktop window's webview, or a browser,
 //! renders the session and sends commands over a WebSocket.
 //!
-//! `start` is everything `robotrun-web` and `robotrun-desktop` share: open a
-//! project, start the host and serve the UI on loopback.
+//! `start` is everything the two binaries share: open a project, start the
+//! host and serve the UI on loopback. `robotrun-desktop` (`src/main.rs`, the
+//! `desktop` feature) shows it in a native window; `robotrun-web`
+//! (`src/bin/robotrun-web.rs`) serves it to a browser.
 use anyhow::{Context, Result};
 use robotrun_core::dirs::Dirs;
 use std::{

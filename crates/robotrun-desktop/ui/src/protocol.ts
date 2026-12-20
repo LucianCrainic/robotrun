@@ -1,4 +1,4 @@
-// Messages between the browser and `robotrun-web` (see src/view.rs, src/wire.rs).
+// Messages between the UI and the server (see ../src/view.rs, ../src/wire.rs).
 
 export interface TestView {
   id: string;

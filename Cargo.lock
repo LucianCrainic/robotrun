@@ -3251,19 +3251,6 @@ name = "robotrun-desktop"
 version = "0.2.0"
 dependencies = [
  "anyhow",
- "robotrun-core",
- "robotrun-web",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tokio",
-]
-
-[[package]]
-name = "robotrun-web"
-version = "0.2.0"
-dependencies = [
- "anyhow",
  "axum",
  "clap",
  "futures-util",
@@ -3273,6 +3260,9 @@ dependencies = [
  "rust-embed",
  "serde",
  "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
  "tempfile",
  "tokio",
  "toml 1.2.3+spec-1.1.0",

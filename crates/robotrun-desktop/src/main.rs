@@ -1,11 +1,11 @@
-//! RobotRun as a desktop app: the `robotrun-web` server runs inside this
-//! process on a free loopback port, and a native window (WKWebView on macOS,
-//! WebKitGTK on Linux) shows its UI. Tauri's bundler turns it into a `.app`
+//! RobotRun as a desktop app: the server (`robotrun_desktop::start`) runs
+//! inside this process on a free loopback port, and a native window
+//! (WKWebView on macOS, WebKitGTK on Linux) shows its UI. Tauri's bundler turns it into a `.app`
 //! and `.dmg`, or an `.rpm`, `.deb` and AppImage.
 //!
 //! The project comes from the command line, else the test suite opened last,
 //! else a folder picker.
-use robotrun_web::{OpenOptions, Running};
+use robotrun_desktop::{OpenOptions, Running};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -83,7 +83,7 @@ fn launch(handle: tauri::AppHandle) {
             handle.exit(0);
             return;
         };
-        let started = tauri::async_runtime::block_on(robotrun_web::start(
+        let started = tauri::async_runtime::block_on(robotrun_desktop::start(
             &path,
             python,
             0,
@@ -138,7 +138,7 @@ fn initial_project() -> Option<(PathBuf, Option<PathBuf>)> {
         .find(|arg| !arg.to_string_lossy().starts_with("-psn"));
     match arg {
         Some(path) => Some((PathBuf::from(path), None)),
-        None => robotrun_web::last_suite(),
+        None => robotrun_desktop::last_suite(),
     }
 }
 

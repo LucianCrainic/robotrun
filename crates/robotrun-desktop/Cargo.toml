@@ -3,23 +3,47 @@ name = "robotrun-desktop"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "RobotRun desktop app: the web UI in a native window, packaged as .app, dmg, rpm, deb and AppImage"
+description = "RobotRun's graphical front-end: robotrun-core behind a local web server and a React UI, in a native window or a browser"
 license.workspace = true
 repository.workspace = true
 publish = false
 default-run = "robotrun-desktop"
 
+# The desktop app: the server and UI in a native window (Tauri 2), bundled as
+# .app, dmg, rpm, deb and AppImage.
 [[bin]]
 name = "robotrun-desktop"
 path = "src/main.rs"
+required-features = ["desktop"]
+
+# The same server and UI in a browser. Builds without the `desktop` feature,
+# so it needs no WebKitGTK on Linux.
+[[bin]]
+name = "robotrun-web"
+path = "src/bin/robotrun-web.rs"
+
+[features]
+default = ["desktop"]
+desktop = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-build"]
 
 [dependencies]
 anyhow.workspace = true
+axum = { version = "0.8", features = ["ws"] }
+clap.workspace = true
+futures-util.workspace = true
+mime_guess = "2"
+open = "5"
 robotrun-core = { path = "../robotrun-core" }
-robotrun-web = { path = "../robotrun-web" }
-tauri = { version = "2", features = [] }
-tauri-plugin-dialog = "2"
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+rust-embed = "8"
+serde.workspace = true
+serde_json = "1"
+tauri = { version = "2", optional = true , features = [] }
+tauri-plugin-dialog = { version = "2", optional = true }
+toml.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net", "fs"] }
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", optional = true , features = [] }

@@ -2,10 +2,27 @@
   "name": "robotrun-desktop",
   "private": true,
   "version": "0.2.0",
+  "type": "module",
   "scripts": {
+    "dev": "vite ui",
+    "build": "tsc -p ui && vite build ui",
+    "typecheck": "tsc -p ui",
+    "preview": "vite preview ui",
     "tauri": "tauri"
   },
+  "dependencies": {
+    "@tanstack/react-virtual": "^3.15.1",
+    "lucide-react": "^1.93.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zustand": "^5.1.0"
+  },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.13.1"
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.4"
   }
 }

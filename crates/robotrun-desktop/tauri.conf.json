@@ -4,7 +4,7 @@
   "mainBinaryName": "robotrun-desktop",
   "identifier": "io.github.luciancrainic.robotrun",
   "build": {
-    "frontendDist": "../robotrun-web/ui/dist"
+    "frontendDist": "ui/dist"
   },
   "app": {
     "windows": [],

@@ -198,7 +198,7 @@ async fn asset(uri: Uri) -> Response {
             None => {
                 return (
                     StatusCode::NOT_FOUND,
-                    "The web UI is not built: run `pnpm build` in crates/robotrun-web/ui",
+                    "The web UI is not built: run `pnpm build` in crates/robotrun-desktop",
                 )
                     .into_response();
             }
