@@ -105,7 +105,7 @@ jobs:
 
   # The desktop app on Linux, built on Ubuntu 22.04 (the oldest base with
   # WebKitGTK 4.1):
-  #   linux.tar.gz -> any distribution with glibc 2.34+, RHEL 9 included: the
+  #   linux.tar.xz -> any distribution with glibc 2.34+, RHEL 9 included: the
   #                   AppImage's contents with WebKitGTK, GTK, libstdc++ and
   #                   FreeType bundled (packaging/linux/appdir.sh); what
   #                   install.sh --desktop installs
@@ -139,7 +139,7 @@ jobs:
         run: |
           mkdir dist
           packaging/linux/appdir.sh target/release/bundle/appimage/*.AppImage \
-            "dist/robotrun-desktop-${{ matrix.arch }}-linux.tar.gz"
+            "dist/robotrun-desktop-${{ matrix.arch }}-linux.tar.xz"
       - name: Collect
         run: |
           bundle=target/release/bundle
@@ -230,7 +230,7 @@ jobs:
           path: linux
       - name: Build the RPM
         run: |
-          packaging/linux/el9-rpm.sh "linux/robotrun-desktop-${{ matrix.arch }}-linux.tar.gz" \
+          packaging/linux/el9-rpm.sh "linux/robotrun-desktop-${{ matrix.arch }}-linux.tar.xz" \
             "${{ needs.version.outputs.version }}" dist
       - uses: actions/upload-artifact@v4
         with:
@@ -261,7 +261,7 @@ jobs:
         run: |
           dnf install -y --setopt=install_weak_deps=False \
             gtk3 mesa-dri-drivers mesa-libGL mesa-libEGL mesa-libgbm dejavu-sans-fonts \
-            xorg-x11-server-Xvfb xorg-x11-xauth iproute procps-ng findutils tar gzip which \
+            xorg-x11-server-Xvfb xorg-x11-xauth iproute procps-ng findutils tar gzip xz which \
             python3 python3-pip shadow-utils util-linux
           command -v xvfb-run || dnf install -y /usr/bin/xvfb-run
       - uses: actions/checkout@v4
@@ -331,6 +331,8 @@ jobs:
         if: ${{ !matrix.native-rpm }}
         run: |
           dnf install -y ./dist/robotrun-desktop-*-1.el9.${{ matrix.arch }}.rpm
+          rpm -q --qf 'installed size: %{SIZE} bytes\n' robotrun-desktop
+          ls -l ./dist/robotrun-desktop-*-1.el9.${{ matrix.arch }}.rpm
           if closed=$(find /opt/robotrun-desktop ! -perm -o+r | head -n 5) && [ -n "$closed" ]; then
             echo "::error::not readable by other users: $closed"
             exit 1
