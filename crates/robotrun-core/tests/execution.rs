@@ -179,7 +179,6 @@ async fn missing_engine_is_actionable() {
     let error = runner::check_environment(&config).await.unwrap_err();
     assert!(error.to_string().contains("Cannot launch"));
 }
-#[cfg(unix)]
 #[tokio::test]
 async fn cancellation_terminates_process_group_and_reports_user_cancellation() {
     use std::os::unix::fs::PermissionsExt;

@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="336" viewBox="0 0 1200 336" role="img" aria-labelledby="title description">
+  <title id="title">RobotRun</title>
+  <desc id="description">A pixel-art robot head beside the RobotRun wordmark and the tagline “Robot Framework test explorer and interactive runner.”</desc>
+
+  <defs>
+    <linearGradient id="background" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#132325"/>
+      <stop offset=".6" stop-color="#0b1218"/>
+      <stop offset="1" stop-color="#0c1016"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M24 0H0V24" fill="none" stroke="#64e3d3" stroke-opacity=".09"/>
+    </pattern>
+    <linearGradient id="grid-fade">
+      <stop stop-color="#fff"/>
+      <stop offset=".7" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="frame">
+      <rect x="1" y="1" width="1198" height="334" rx="22"/>
+    </clipPath>
+    <mask id="grid-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="1200" height="336">
+      <rect width="1200" height="336" fill="url(#grid-fade)"/>
+    </mask>
+  </defs>
+
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="336" fill="url(#background)"/>
+    <rect width="1200" height="336" fill="url(#grid)" mask="url(#grid-mask)"/>
+    <path d="M353 48v240" stroke="#294348" stroke-dasharray="3 7"/>
+    <path d="M28 66V40h26m240 0h26v26M28 270v26h26m240 0h26v-26"
+          fill="none" stroke="#397472" stroke-width="2"/>
+
+    <!-- mark:start (scripts/brand.py) -->
+    <path fill="#0af7da" shape-rendering="crispEdges" d="M160 98h28v14h-28zM160 112h28v14h-28zM90 126h168v14h-168zM76 140h196v14h-196zM76 154h42v14h-42zM146 154h56v14h-56zM230 154h42v14h-42zM76 168h42v14h-42zM146 168h56v14h-56zM230 168h42v14h-42zM76 182h196v14h-196zM76 196h196v14h-196zM90 210h168v14h-168zM90 224h168v14h-168z"/>
+    <!-- mark:end -->
+
+    <g font-family="ui-monospace, Menlo, Consolas, monospace">
+      <path d="m407 80 10 8-10 8m16 0h15" fill="none" stroke="#0af7da" stroke-width="3"/>
+      <text x="400" y="187" fill="#f3f7f8" font-size="82" font-weight="700" letter-spacing="-5">Robot<tspan fill="#0af7da">Run</tspan></text>
+      <text x="405" y="231" fill="#bacacc" font-size="25">Robot Framework test explorer</text>
+      <text x="405" y="264" fill="#bacacc" font-size="25">and interactive runner</text>
+    </g>
+
+    <path d="M1008 280h155m-112-22h112m-69-22h69" fill="none" stroke="#294348" stroke-width="2"/>
+    <path d="M1149 280h14m-14-22h14m-14-22h14" fill="none" stroke="#0af7da" stroke-opacity=".6" stroke-width="2"/>
+  </g>
+
+  <rect x="1" y="1" width="1198" height="334" rx="22" fill="none" stroke="#294348" stroke-width="2"/>
+</svg>

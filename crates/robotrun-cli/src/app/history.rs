@@ -54,14 +54,11 @@ pub enum Opener {
     Record(Vec<PathBuf>),
 }
 
-/// The platform's opener for `path`: a program and the path as its one
-/// argument, never a shell string (`cmd /C start` would re-parse the path,
-/// so Windows uses `explorer`).
+/// The platform's opener for `path` (`open` on macOS, `xdg-open` on Linux):
+/// a program and the path as its one argument, never a shell string.
 pub fn opener_command(path: &Path) -> std::process::Command {
     let program = if cfg!(target_os = "macos") {
         "open"
-    } else if cfg!(windows) {
-        "explorer"
     } else {
         "xdg-open"
     };
@@ -70,12 +67,11 @@ pub fn opener_command(path: &Path) -> std::process::Command {
     command
 }
 
-/// Open `path` with the platform's opener, detached (its own process group
-/// on Unix, so the terminal's signals do not reach it), with null stdio.
+/// Open `path` with the platform's opener, detached (its own process group,
+/// so the terminal's signals do not reach it), with null stdio.
 pub fn open_path(path: &Path) -> std::io::Result<()> {
     use std::process::Stdio;
     let mut command = opener_command(path);
-    #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
@@ -478,7 +474,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn o_never_opens_a_symbolic_link_or_a_file_outside_the_run() {
         let (directory, mut app) =

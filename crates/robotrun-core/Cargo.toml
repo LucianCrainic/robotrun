@@ -13,14 +13,12 @@ categories = ["development-tools::testing"]
 [dependencies]
 anyhow.workspace = true
 ignore.workspace = true
+libc.workspace = true
 quick-xml.workspace = true
 serde.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "process", "io-util", "sync", "time"] }
 toml.workspace = true
 unicode-casefold.workspace = true
-
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -1,5 +1,4 @@
 //! Exercise real raw-mode terminal ownership without depending on an engine.
-#![cfg(unix)]
 mod common;
 use common::{ChildGuard, Pty, assert_restored, demo, wait_for};
 use std::{

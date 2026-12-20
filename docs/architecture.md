@@ -1,6 +1,6 @@
 # Architecture
 
-RobotRun is a Cargo workspace of four crates. Its only execution dependency is the user's Robot Framework installation. The design records are [ADR 0001](adr/0001-core-engine.md) (core engine) and [ADR 0002](adr/0002-tui-v2.md) (global configuration, environments, run history, TUI v2); the screen design is [docs/design/tui-v2.md](design/tui-v2.md).
+RobotRun is a Cargo workspace of three crates. Its only execution dependency is the user's Robot Framework installation. The design records are [ADR 0001](adr/0001-core-engine.md) (core engine) and [ADR 0002](adr/0002-tui-v2.md) (global configuration, environments, run history, TUI v2); the screen design is [docs/design/tui-v2.md](design/tui-v2.md).
 
 ```text
 crates/robotrun-core   (lib)  discovery, filter, planner, runner, results,
@@ -9,12 +9,31 @@ crates/robotrun-core   (lib)  discovery, filter, planner, runner, results,
         ▲                              ▲
         │ Command → Effect             │ Command → Effect
         │ CoreEvent → Session          │ CoreEvent → Session
-crates/robotrun-cli           crates/robotrun-web ◄── crates/robotrun-desktop
-(package `robotrun`)          (publish = false)        (Tauri window around
-Ratatui TUI + clap CLI        axum + React UI           the web server)
+crates/robotrun-cli           crates/robotrun-desktop (publish = false)
+(package `robotrun`)          axum server + React UI, shown by
+Ratatui TUI + clap CLI        robotrun-desktop (Tauri window) or robotrun-web (browser)
 ```
 
 `robotrun-core` depends on no UI crate (no ratatui, crossterm, clap, axum or tauri); CI checks this. Front-ends translate input into `protocol::Command`s and render what `Session` exposes; product rules live in core.
+
+## Repository layout
+
+```text
+crates/robotrun-core      the engine (library)
+crates/robotrun-cli       the terminal UI, package `robotrun`
+crates/robotrun-desktop   the graphical front-end: server library, React UI (ui/),
+                          the desktop app and robotrun-web
+docs/                     guides, ADRs (adr/), screen designs (design/), logo sources (brand/)
+examples/                 demo projects: demo/ (quick), live/ (slow, for live views)
+scripts/                  developer and CI helpers: desktop.sh (build and install the
+                          desktop app), check-versions.sh, brand.py (logo and icons)
+packaging/linux/          the RHEL 9-compatible app directory and EL9 RPM
+packaging/verify/         smoke tests the release workflow runs on built packages
+packaging/release-notes.md  the release notes template
+install.sh                the installer (its URL is public: keep it at the root)
+.github/workflows/        ci.yml (every change), release.yml (tags, release/** dry runs)
+.github/actions/setup-ui  pnpm, Node and the UI's dependencies, shared by both workflows
+```
 
 ## Data flow
 
@@ -42,11 +61,11 @@ CLI args + global config.toml → Config (+ raw [tui]) → read-only discovery �
 
 `execution::planner` resolves four scopes to concrete identities, validates safe engine options and checks native name-selector collisions. Literal wildcard escaping and `--parseinclude` preserve exact file/test selection while retaining the original root's initialization behavior. Robot walks every directory under its input before the first test starts and cannot skip `target/` or a `venv/`, so discovery records `robot_root`: the deepest directory holding every suite, reached only through directories without an `__init__.robot`. The plan passes that directory with `--name <its long name under the root>`, so every test keeps its full name and every run of a project shares one root suite (`rebot --merge` requires that). A targeted filesystem audit rejects case-insensitive inclusion aliases. Large selectors move into a native argument manifest to avoid command-length limits. Plans retain expected full names and sources for final reconciliation; every run gets a new `run-YYYYMMDD-HHMMSS-NNNN` directory. A plan's `kind` is `Run` or `Merge { sources }`, and `virtual_env` names the environment the child runs in.
 
-`execution::runner` checks the engine version and source snapshot, creates a fresh output directory and launches through Tokio's process API. Arguments never pass through a shell. With an environment, the child runs `<venv python> -m robot` with `VIRTUAL_ENV` set and the environment's `bin` (`Scripts` on Windows) first on `PATH`. Two bounded stream pumps deliver output through a bounded channel. Cancellation terminates Unix process groups, escalates after two seconds, drains pipes and reaps the child. A drop guard covers interrupted task cleanup. Windows descendant termination uses the OS `taskkill` utility. A merge plan runs `rebot --merge` through the same path; it probes rebot's version and skips source-stamp and selection reconciliation.
+`execution::runner` checks the engine version and source snapshot, creates a fresh output directory and launches through Tokio's process API. Arguments never pass through a shell. With an environment, the child runs `<venv python> -m robot` with `VIRTUAL_ENV` set and the environment's `bin` first on `PATH`. Two bounded stream pumps deliver output through a bounded channel. Cancellation terminates Unix process groups, escalates after two seconds, drains pipes and reaps the child. A drop guard covers interrupted task cleanup. A merge plan runs `rebot --merge` through the same path; it probes rebot's version and skips source-stamp and selection reconciliation.
 
 `execution::results` streams XML and reads each test's direct final status, start and elapsed time, ignoring keyword and aggregate statuses. Completion checks reported identities against the reviewed plan. Counts are authoritative only after this reconciliation. Cancellation, process errors, test failures and XML errors remain distinct. Native artifacts are never rewritten.
 
-`dirs::Dirs` resolves the per-user directories the XDG way on every platform: `$XDG_CONFIG_HOME` (else `~/.config`) and `$XDG_STATE_HOME` (else `~/.local/state`), ignoring empty or relative values; the home is `HOME`, or `USERPROFILE` first on Windows. `config` merges built-in defaults, the one global file (`<config_home>/robotrun/config.toml`, or `--config`) and `ConfigOverrides`: scalars replace, lists extend. Core deserializes `[robot]`, `[environments]` and `[history]` with `deny_unknown_fields`; `[tui]` and `[gui]` are kept raw together with the file's path and text, so a front-end deserializes its own section from the original text and reports errors as `<file>:<line>: [section].key: message`, like core. `DEFAULT_FILE` is the commented file `--init-config` writes. A project's `robotrun.toml` is no longer read; `startup` turns one into a `ProjectConfigIgnored` notice. The full reference is [configuration.md](configuration.md).
+`dirs::Dirs` resolves the per-user directories the XDG way on Linux and macOS: `$XDG_CONFIG_HOME` (else `~/.config`) and `$XDG_STATE_HOME` (else `~/.local/state`), ignoring empty or relative values; the home is `HOME`, else the password database's entry for the account. `config` merges built-in defaults, the one global file (`<config_home>/robotrun/config.toml`, or `--config`) and `ConfigOverrides`: scalars replace, lists extend. Core deserializes `[robot]`, `[environments]` and `[history]` with `deny_unknown_fields`; `[tui]` and `[gui]` are kept raw together with the file's path and text, so a front-end deserializes its own section from the original text and reports errors as `<file>:<line>: [section].key: message`, like core. `DEFAULT_FILE` is the commented file `--init-config` writes. A project's `robotrun.toml` is no longer read; `startup` turns one into a `ProjectConfigIgnored` notice. The full reference is [configuration.md](configuration.md).
 
 `state` is per-project memory, not configuration: `ProjectState` (remembered interpreter, reset flag, collapsed tree keys, one raw table per front-end) lives in `<state_home>/robotrun/projects/<name>-<8 hex>.toml`, keyed by an FNV-1a hash of the canonical root. Writes are atomic (temporary file, sync, rename). An unreadable file is ignored with a notice and replaced on the next save.
 
@@ -68,9 +87,7 @@ CLI args + global config.toml → Config (+ raw [tui]) → read-only discovery �
 
 `robotrun-cli` (`robotrun` binary) owns the CLI, the `[tui]` section (`config::TuiConfig`, plus `--init-config` and `--print-config`), the terminal lifecycle and responsive views. Configuration is loaded and validated before the terminal is touched. `App` holds only view state (pane, focus, cursor, scroll offsets, focused input field, layout, toasts) plus the `Session`; `app/history.rs`, `app/layout.rs` and `app/picker.rs` hold the History, layout and environment-picker view state. Every key goes through one declarative table, `ui/keymap.rs` (`BINDINGS`: context, keys, action, label, footer priority and condition); `App::map_key` resolves the active contexts most specific first, and both the help screen and the footer are generated from the same table, so a key cannot exist without being documented. Layout modes `split | stacked | explorer | detail` (an automatic split stacks below 100 columns), zoom and the split ratio are view state; mode, split and detail tab are persisted in the project state's `tui` table through `Command::SetFrontendState`. `ui/chrome.rs` draws the frame: a one-row header (project and counts, environment chip, the viewed run's progress and verdict), rounded explorer and detail frames, modals, scrollbars, empty states, and a one-row footer with a mode pill, context keys sized to the width and a toast area (info toasts fade after 4 s; errors stay until the next key). Each fact has exactly one home on screen (ADR 0002 §7); `ui/invariant_tests.rs` renders the main states at several sizes and checks that the header aggregate, the selection count and the tab keys appear once. The async loop selects terminal input, engine events and an 80 ms animation clock that runs only while something animates, then hands engine effects to the `Engine`. Only visible tree/output/source rows are rendered and no source file is read during rendering; the Source tab highlights from the discovery snapshot with `syntax`. Ratatui's panic hook plus a terminal guard restore terminal state; the engine is shut down (and any run reaped) before the loop returns, on errors too.
 
-`robotrun-web` serves the same `Session` and `Engine` to a browser: one Tokio task owns them, a local axum server (loopback only, `Host`/`Origin` checked) carries `Command`s in over a WebSocket and pushes changed state sections and console lines out, and the React/TypeScript UI in `crates/robotrun-web/ui` is embedded into the binary. Run artifacts are served by run id from their run directory. Test-suite profiles live in `gui-profiles.toml`. See [its README](../crates/robotrun-web/README.md).
-
-`robotrun-desktop` is a Tauri window that starts the `robotrun-web` server in-process on a free loopback port and shows its UI. See [its README](../crates/robotrun-desktop/README.md).
+`robotrun-desktop` is the graphical front-end. Its library serves the same `Session` and `Engine` to a web UI: one Tokio task owns them, a local axum server (loopback only, `Host`/`Origin` checked) carries `Command`s in over a WebSocket and pushes changed state sections and console lines out, and the React/TypeScript UI in `crates/robotrun-desktop/ui` is embedded into the binary. Run artifacts are served by run id from their run directory. Test-suite profiles live in `gui-profiles.toml`. The crate has two binaries: `robotrun-desktop`, a Tauri window that starts the server in-process on a free loopback port and shows its UI (the `desktop` feature, on by default), and `robotrun-web`, the same server for a browser, which builds without Tauri or WebKitGTK. See [its README](../crates/robotrun-desktop/README.md).
 
 ## Tests
 

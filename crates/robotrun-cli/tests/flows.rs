@@ -4,7 +4,6 @@
 //! project copy. Assertions rest on durable effects (files, the state file,
 //! run directories and their sidecars, `output.xml`, the exit status); the
 //! screen is read only for stable anchors such as the footer's mode pill.
-#![cfg(unix)]
 mod common;
 use common::{ChildGuard, Pty, assert_restored, demo};
 use robotrun_core::{

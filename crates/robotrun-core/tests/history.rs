@@ -570,7 +570,6 @@ fn sidecars_that_are_not_small_regular_files_are_not_read() {
     assert_eq!(read_meta(&at_limit).unwrap().unwrap().verdict, "passed");
     let error = format!("{:#}", read_meta(&too_large).unwrap_err());
     assert!(error.contains("larger than 16 MiB"), "{error}");
-    #[cfg(unix)]
     {
         // A link to a valid sidecar elsewhere, and a FIFO no one writes to.
         let linked = dir.join("run-20261201-120000-0003");

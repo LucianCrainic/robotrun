@@ -96,8 +96,14 @@ async fn probe_version(program: &str, prefix: Vec<&str>, product: &str) -> Resul
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(unix)]
     cmd.process_group(0);
+    crate::child_env::apply(cmd.as_std_mut());
+    // Python cannot start in a deleted directory (os.getcwd() fails): the
+    // desktop app's, inside its install, is gone once a package upgrade
+    // replaced it. A relative program keeps the directory it is relative to.
+    if std::env::current_dir().is_err() {
+        cmd.current_dir(std::env::temp_dir());
+    }
     let mut child = cmd.spawn().with_context(||format!("Cannot launch {program:?}. Activate your virtual environment or configure --robot / --python; RobotRun never installs Robot Framework."))?;
     let mut guard = ProcessGroupGuard(child.id());
     let stdout = child
@@ -205,12 +211,12 @@ pub async fn start(plan: ExecutionPlan) -> Result<RunHandle> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(unix)]
     command.process_group(0);
+    crate::child_env::apply(command.as_std_mut());
     if let Some(root) = &plan.virtual_env {
         command
             .env("VIRTUAL_ENV", root)
-            .env("PATH", venv_path(root, std::env::var_os("PATH"))?);
+            .env("PATH", venv_path(root, crate::child_env::var("PATH"))?);
     }
     let mut child = command.spawn().with_context(||format!("Cannot launch {:?}; activate your Robot Framework environment or configure its executable",plan.program))?;
     let pid = child.id();
@@ -303,10 +309,10 @@ pub async fn start(plan: ExecutionPlan) -> Result<RunHandle> {
         cancel: Some(cancel_tx),
     })
 }
-/// `PATH` for a child run in the environment at `root`: its scripts directory
-/// (`bin`, `Scripts` on Windows) first, then `path`.
+/// `PATH` for a child run in the environment at `root`: its `bin` directory
+/// first, then `path`.
 fn venv_path(root: &Path, path: Option<std::ffi::OsString>) -> Result<std::ffi::OsString> {
-    let scripts = root.join(if cfg!(windows) { "Scripts" } else { "bin" });
+    let scripts = root.join("bin");
     let rest = path
         .as_deref()
         .map(std::env::split_paths)
@@ -430,7 +436,6 @@ fn sanitize_output(input: &str) -> String {
     output
 }
 
-#[cfg(unix)]
 fn terminate_group(pid: Option<u32>) {
     if let Some(pid) = pid {
         unsafe {
@@ -438,7 +443,6 @@ fn terminate_group(pid: Option<u32>) {
         }
     }
 }
-#[cfg(unix)]
 fn kill_group(pid: Option<u32>) {
     if let Some(pid) = pid {
         unsafe {
@@ -446,20 +450,6 @@ fn kill_group(pid: Option<u32>) {
         }
     }
 }
-#[cfg(not(unix))]
-fn terminate_group(_pid: Option<u32>) {}
-#[cfg(windows)]
-fn kill_group(pid: Option<u32>) {
-    if let Some(pid) = pid {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-}
-#[cfg(not(any(unix, windows)))]
-fn kill_group(_pid: Option<u32>) {}
 
 // Killing on task drop covers panic/runtime shutdown as well as requested cancellation.
 struct ProcessGroupGuard(Option<u32>);
@@ -559,7 +549,6 @@ mod tests {
         assert_eq!(exit_label(None), "killed by signal");
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_failed_version_check_names_the_exit_code_plainly() {
         let temp = tempfile::tempdir().unwrap();
@@ -599,7 +588,7 @@ mod tests {
     #[test]
     fn a_virtual_env_puts_its_scripts_directory_first_on_path() {
         let root = Path::new("venv");
-        let scripts = root.join(if cfg!(windows) { "Scripts" } else { "bin" });
+        let scripts = root.join("bin");
         let path = std::env::join_paths([Path::new("a"), Path::new("b")]).unwrap();
         let joined = venv_path(root, Some(path)).unwrap();
         assert_eq!(
@@ -618,7 +607,6 @@ mod tests {
         assert!(error.to_string().contains("exceeded 32768 bytes"));
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn existing_artifacts_are_never_reused_or_overwritten() {
         use std::{collections::HashSet, fs, os::unix::fs::PermissionsExt};

@@ -185,9 +185,7 @@ impl App {
             follow_running: false,
             clock: Clock::default(),
             opener: Opener::System,
-            home: std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .map(PathBuf::from),
+            home: std::env::var_os("HOME").map(PathBuf::from),
             regions: Regions::default(),
             escapes: vec![],
             filter_view: None,

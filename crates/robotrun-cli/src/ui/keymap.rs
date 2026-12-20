@@ -67,9 +67,8 @@ impl Context {
 }
 
 /// One key chord. Characters ignore Shift (it is part of the character);
-/// Ctrl and Alt must match exactly, except that a character with both is
-/// AltGr's (crossterm reports AltGr as Ctrl+Alt on Windows, where `@ | [ ]
-/// { }` and the backslash need it on many layouts): the plain character.
+/// Ctrl and Alt must match exactly. (AltGr reaches a macOS or Linux terminal
+/// as the character it produces, without modifiers.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     Char(char),
@@ -83,8 +82,6 @@ impl Key {
     pub fn matches(self, event: &KeyEvent) -> bool {
         let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
         let alt = event.modifiers.contains(KeyModifiers::ALT);
-        let altgr = ctrl && alt && matches!(event.code, KeyCode::Char(_));
-        let (ctrl, alt) = if altgr { (false, false) } else { (ctrl, alt) };
         match self {
             Key::Char(c) => !ctrl && !alt && event.code == KeyCode::Char(c),
             Key::Ctrl(c) => {
@@ -1199,14 +1196,11 @@ mod tests {
         );
     }
     #[test]
-    fn altgr_characters_type_and_bind_like_plain_ones() {
-        // Windows reports AltGr as Ctrl+Alt: `@ | \ [ ] { }` on many layouts.
-        let altgr = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL | KeyModifiers::ALT);
-        assert!(Ch('\\').matches(&altgr('\\')));
-        assert!(Ch('[').matches(&altgr('[')));
-        assert!(AnyChar.matches(&altgr('@')));
-        assert!(!Ctrl('c').matches(&altgr('c')));
-        // Ctrl or Alt alone is still a chord, not the character.
+    fn ctrl_and_alt_chords_never_type_characters() {
+        let both = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL | KeyModifiers::ALT);
+        assert!(!Ch('[').matches(&both('[')));
+        assert!(!AnyChar.matches(&both('@')));
+        assert!(!Ctrl('c').matches(&both('c')));
         let alt = KeyEvent::new(KeyCode::Char('['), KeyModifiers::ALT);
         assert!(!Ch('[').matches(&alt));
         let control = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
@@ -1216,7 +1210,7 @@ mod tests {
         let (_directory, mut app) = crate::testing::small();
         press(&mut app, KeyCode::Char('/'));
         for c in "@|\\[]{}".chars() {
-            app.key(altgr(c), std::time::Instant::now());
+            press(&mut app, KeyCode::Char(c));
         }
         assert_eq!(app.session.filter().search, "@|\\[]{}");
     }

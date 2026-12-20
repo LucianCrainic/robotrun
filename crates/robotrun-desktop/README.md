@@ -1,80 +1,216 @@
 # robotrun-desktop
 
-RobotRun as an installable desktop app: the `robotrun-web` server runs inside
-the app on a free loopback port, and a native window shows its UI
-([Tauri 2](https://v2.tauri.app): WKWebView on macOS, WebKitGTK on Linux).
-Same UI, same engine, same history and saved test suites as the browser
-version.
+RobotRun's graphical front-end. The Rust engine (`robotrun-core`) runs
+natively in a small local server (axum, loopback only), and a
+TypeScript/React UI (`ui/`) renders it. Same `Session`, same `Engine`, same
+history, environments and saved test suites as the TUI.
+
+The crate builds two binaries around one library (`robotrun_desktop::start`):
+
+| Binary | What it is |
+| --- | --- |
+| `robotrun-desktop` | The installable desktop app: the server in-process on a free port and a native window showing it ([Tauri 2](https://v2.tauri.app): WKWebView on macOS, WebKitGTK on Linux). Needs the `desktop` feature (on by default). |
+| `robotrun-web` | The same server and UI for a browser. Builds with `--no-default-features`, so it needs no WebKitGTK: handy on a headless Linux machine, reached through an SSH tunnel. |
 
 ```text
-RobotRun.app / robotrun-desktop
-  ├─ robotrun_web::start(project, port 0)   the engine + server, in-process
-  └─ native window ──▶ http://127.0.0.1:<port>/
+React UI (window or browser)  ──WebSocket /ws──▶  server (axum, 127.0.0.1)
+  renders sections              Command JSON      Host task: Session + Engine
+  sends commands           ◀── state / log ───    discovery, robot child process,
+                                diffs             output.xml, history, environments
+                           ◀── GET /runs/<id>/log.html (run artifacts)
 ```
 
-The project comes from the command line (`robotrun-desktop <folder>`), else
-the test suite opened last, else a folder picker. Closing the window during a
-run asks first; quitting cancels the run, reaps Robot and saves state.
+The desktop app takes its project from the command line
+(`robotrun-desktop <folder>`), else the test suite opened last, else a folder
+picker. Closing the window during a run asks first; quitting cancels the
+run, reaps Robot and saves state.
 
 Started from Finder, the Dock or a desktop launcher, an app gets a minimal
 `PATH` without pyenv, Homebrew or `~/.local/bin`. The app reads your login
 shell's `PATH` at start, so `robot` and Python resolve as in a terminal. To
 pick a different interpreter, use the environment chip in the title bar.
 
-## Build and install
+## Install
+
+Released builds, for the current user (no sudo):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh -s -- --desktop
+```
+
+On Linux this installs the app with its own WebKitGTK, GTK and libstdc++:
+it works on any distribution with glibc 2.34+, including **RHEL / Rocky /
+Alma 9**, which lack the WebKitGTK 4.1 Tauri 2 needs (how:
+[releasing.md](../../docs/releasing.md#how-the-desktop-app-runs-on-rhel-9)).
+
+With dnf instead:
+
+- RHEL / Rocky / Alma 9: the release's `robotrun-desktop-*.el9.<arch>.rpm`,
+  the same app in `/opt/robotrun-desktop`, system-wide.
+- Fedora / RHEL 10: the release's `robotrun-desktop-*-1.<arch>.rpm` (system
+  WebKitGTK 4.1; refused on RHEL 9).
+
+Debian / Ubuntu can also install the release's `.deb`. On macOS it installs `~/Applications/RobotRun.app`. See
+[releasing.md](../../docs/releasing.md) for every package.
+
+## Build from source
 
 One script does it on either OS:
-[`packaging/desktop/build.sh`](../../packaging/desktop/build.sh).
+[`scripts/desktop.sh`](../../scripts/desktop.sh). You need
+[Rust](https://rustup.rs) and [pnpm](https://pnpm.io/installation) with
+Node 20+.
 
 ### Linux (RPM, deb, AppImage)
 
 ```bash
-packaging/desktop/build.sh deps      # once: WebKitGTK, GTK, librsvg, rpm-build … (sudo)
-packaging/desktop/build.sh install   # build, then install
+scripts/desktop.sh deps      # once: WebKitGTK 4.1, GTK, librsvg, rpm-build … (sudo)
+scripts/desktop.sh install   # build, then install
 ```
 
-You also need [Rust](https://rustup.rs) and
-[pnpm](https://pnpm.io/installation) with Node 20+.
-
-`install` uses the RPM on Fedora/RHEL/openSUSE (`dnf`/`zypper`) and the .deb
-on Debian/Ubuntu. Anywhere else it puts the AppImage in `~/.local/bin` and
-adds a menu entry. Plain `build` only builds; the packages land in
-`target/release/bundle/{rpm,deb,appimage}/`. `BUNDLES=rpm` builds only the
-RPM.
+Building needs WebKitGTK 4.1, so not on RHEL 9 (the script says so and
+points to the installer above). `install` uses the RPM on Fedora/openSUSE
+(`dnf`/`zypper`) and the .deb on Debian/Ubuntu. Anywhere else it puts the
+AppImage in `~/.local/bin` and adds a menu entry. Plain `build` only builds;
+the packages land in `target/release/bundle/{rpm,deb,appimage}/`.
+`BUNDLES=rpm` builds only the RPM.
 
 | Installed | Where |
 | --- | --- |
 | RPM / deb | `/usr/bin/robotrun-desktop`, a `RobotRun` menu entry and icons; remove with `sudo dnf remove robot-run` or `sudo apt remove robot-run` |
-| AppImage | `~/.local/bin/RobotRun.AppImage` and `~/.local/share/applications/robotrun-desktop.desktop` |
+| AppImage (desktop.sh) | `~/.local/bin/RobotRun.AppImage` and `~/.local/share/applications/robotrun-desktop.desktop` |
+| install.sh | `~/.local/share/robotrun-desktop/`, `~/.local/bin/robotrun-desktop` and the same menu entry; remove with `install.sh --uninstall --desktop` |
+| EL9 RPM (release) | `/opt/robotrun-desktop/`, `/usr/bin/robotrun-desktop`, a `RobotRun` menu entry; remove with `sudo dnf remove robotrun-desktop` |
 
 ### macOS (.app, .dmg)
 
 ```bash
-packaging/desktop/build.sh install   # RobotRun.app → ~/Applications
+scripts/desktop.sh install                                 # RobotRun.app → ~/Applications
+TARGET=universal-apple-darwin scripts/desktop.sh build     # Apple silicon + Intel
 ```
 
-The `.dmg` is in `target/release/bundle/dmg/`. The app is not signed with a
-Developer ID, so a copy downloaded from elsewhere gets a Gatekeeper warning.
-One built on your own Mac opens normally.
+The `.dmg` is in `target/[<TARGET>/]release/bundle/dmg/`. Builds are signed
+ad hoc; the release workflow signs and notarizes with a Developer ID when its
+Apple secrets are set.
 
 ## Develop
 
+One `package.json` at the crate root holds the UI and the Tauri CLI; the UI
+sources and Vite config are in `ui/`.
+
 ```bash
-cd crates/robotrun-web/ui && pnpm build         # the UI the server embeds
-cargo run -p robotrun-desktop -- examples/demo  # debug build in a window
+cd crates/robotrun-desktop && pnpm install && pnpm build   # UI → ui/dist, embedded at compile time
+cargo run -p robotrun-desktop -- examples/demo             # debug build in a window
+cargo run -p robotrun-desktop --bin robotrun-web -- examples/demo --open   # in the browser
 ```
 
-The window shows the server's own pages, so UI work is the same as for
-`robotrun-web`, including `pnpm dev` hot reload in a browser.
+The UI bundle is embedded into both binaries at compile time, so a release
+binary is self-contained. `robotrun-web` options: `[PATH]` (else the last
+opened test suite, else `.`), `--port` (default 7878, `0` picks one),
+`--open`, `--config`, `--no-gitignore`, `--python <interpreter>`,
+`--robot <command>`, `--output-dir`. Without WebKitGTK (Linux), add
+`--no-default-features` to the `robotrun-web` command.
+
+### UI development with hot reload
+
+```bash
+cargo run -p robotrun-desktop --bin robotrun-web -- examples/demo   # backend on :7878
+cd crates/robotrun-desktop && pnpm dev                              # UI on :5173, proxies /ws and /runs
+```
+
+Set `ROBOTRUN_WEB=http://127.0.0.1:<port>` for another backend port.
+
+### Smoke test
+
+With `robotrun-web` running on a fast suite, this runs it, switches to
+another project and back, runs again, and checks the console, statuses,
+artifacts and the server's origin and path guards:
+
+```bash
+node crates/robotrun-desktop/ui/scripts/smoke.mjs 7878 examples/live
+```
+
+## Features
+
+### Monitor mode
+
+For long runs left on a screen: the title bar's **Monitor** button, `M`, or
+`http://127.0.0.1:<port>/#monitor` in a second browser window. It shows the
+whole suite as a heat map sized to fit the screen, progress and the expected
+end time, the test running now, the failures as they land, the pace over
+time, and the latest results. `F` toggles full screen and `Esc` closes it.
+While it is open it keeps the screen awake (Screen Wake Lock) and hides an
+idle pointer.
+
+### Settings, themes and layout
+
+The title bar's gear, `⌘,` or `#settings` opens the settings page:
+
+- **Themes.** One light and one dark theme, shown by mode (System, Light,
+  Dark). Built in: RobotRun, Gruvbox, Catppuccin, Tokyo Night, Solarized,
+  Rosé Pine, Everforest, One (dark and light), Nord and Dracula. **Import**
+  a scheme from a file (or paste it, or drop it on the page): a RobotRun or
+  VS Code theme, Base16/Base24, Alacritty, kitty, Ghostty, foot, WezTerm,
+  Xresources, iTerm2 or Windows Terminal. The import opens in the theme
+  editor, which previews the colors across the window, flags hard-to-read
+  ones, and exports a theme as JSON. A theme is 24 colors; the translucent
+  tokens are derived (`ui/src/themes/`).
+- **Layout.** The explorer, dashboard and failures feed each dock left,
+  right, above or below the tabs, or hide. Move them by dragging the grip
+  in a pane's header onto a side of the window, from the grip's menu, or on
+  the Layout page. The title bar's panes button shows and hides them.
+- Test map, console, run and monitor options, and a shortcut list.
+
+Settings are stored by the server in
+`<config_home>/robotrun/web-settings.json`: the desktop app gets a new port
+each launch, so the browser's `localStorage` (per origin) would forget them.
+Every open window follows a change made in another.
+
+## Why a native server, not WebAssembly
+
+The core spawns Robot Framework (`tokio::process`), walks the filesystem
+(`ignore`), and writes run history and project state. A browser's WASM
+sandbox can do none of that, so the engine runs natively and the browser is
+only a view. VS Code is built the same way: a web UI over native processes.
+The desktop app is that server with a system webview (Tauri's WKWebView or
+WebKitGTK) pointed at it, so the same UI ships as an AppImage, RPM, deb and
+dmg without changes.
+
+## Design
+
+- **Commands only.** The browser sends `Command`s (`src/wire.rs`, one per
+  core `protocol::Command`) plus a few host requests: source text, opening a
+  project, profiles. It never changes state itself.
+- **Section diffs.** `src/view.rs` serializes the session into independent
+  sections (`tree`, `selection`, `filter`, `statuses`, `plan`, `run`,
+  `dialogs`, `history`, `environments`). The host re-sends only the sections
+  whose JSON changed, at most every 60 ms.
+- **Increments for what grows.** Results go out as per-test patches
+  (`resultsPatch`). The `timeline` (when each test of the live run finished)
+  is appended. A long run never re-sends what the browser already has. With
+  4,000 tests running, an update is about 5 KB.
+- **Canvas heat map.** The test map is drawn on a canvas, not one DOM node
+  per test. Only the visible part is painted, and the animation loop runs
+  only while a test is running or a cell is fading in.
+- **Console cursor.** Console lines go out as `(epoch, from, lines)`, so a
+  full 5,000-line buffer never has to be re-sent. The epoch changes with
+  every run and every project.
+- **Atomic project swap.** A `project` message is always followed by a full
+  state; the browser applies both together.
+- **Loopback only.** The server binds `127.0.0.1` and refuses a request
+  whose `Host` or `Origin` is not its own. A page on another site cannot
+  drive it, even through DNS rebinding.
+- **Artifacts** are served by run id from that run's directory only.
+- **Profiles** are stored in `<config_home>/robotrun/gui-profiles.toml`.
+- **Theme.** The base light and dark tokens are CSS custom properties
+  (`ui/src/theme.css`). The default theme follows the system.
 
 ## Not done yet
 
-- Signing and notarization (macOS), and repository metadata for publishing
-  the RPM/deb.
-- CI jobs to build the packages. Each package is built on its own OS and CPU
-  architecture: the script builds for the machine it runs on.
+- A Developer ID for signing and notarizing on macOS (the workflow is ready
+  for the secrets).
+- A dnf/apt repository, so `dnf upgrade` picks up new releases.
 
 ## Icons
 
-`icons/` is generated from the pixel logo in `docs/brand/build.py`:
-edit its grid, then run `python3 docs/brand/build.py --icons`.
+`icons/` is generated from the pixel logo in `scripts/brand.py`:
+edit its grid, then run `python3 scripts/brand.py --icons`.

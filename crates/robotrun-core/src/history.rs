@@ -295,7 +295,6 @@ fn read_sidecar(dir: &Path) -> Result<Option<String>> {
     options.read(true);
     // Replaced by a link or a FIFO since the check: fail rather than follow
     // the link or block on the FIFO.
-    #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
@@ -361,7 +360,6 @@ pub fn run_dir_name(now: SystemTime, counter: u32) -> String {
     format!("run-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}-{counter:04}")
 }
 
-#[cfg(unix)]
 // `time_t` is 64-bit on most targets but 32-bit on some.
 #[allow(irrefutable_let_patterns, clippy::unnecessary_fallible_conversions)]
 fn local_time(seconds: i64) -> (i64, u32, u32, u32, u32, u32) {
@@ -382,11 +380,6 @@ fn local_time(seconds: i64) -> (i64, u32, u32, u32, u32, u32) {
         field(tm.tm_min),
         field(tm.tm_sec),
     )
-}
-
-#[cfg(not(unix))]
-fn local_time(seconds: i64) -> (i64, u32, u32, u32, u32, u32) {
-    utc_time(seconds)
 }
 
 /// Civil UTC time of Unix `seconds` (H. Hinnant's `civil_from_days`).
@@ -520,7 +513,7 @@ pub fn merge_plan(
 }
 
 /// `rebot` in place of `robot` in a robot command: `/x/bin/robot` →
-/// `/x/bin/rebot`, `robot` → `rebot`, `robot.exe` → `rebot.exe`.
+/// `/x/bin/rebot`, `robot` → `rebot`; an extension is kept.
 fn rebot_beside(robot: &str) -> Result<String> {
     let path = Path::new(robot);
     let name = path
@@ -742,12 +735,6 @@ robot = "7.1.1"
     fn rebot_is_found_beside_the_robot_command() {
         assert_eq!(rebot_beside("/x/bin/robot").unwrap(), "/x/bin/rebot");
         assert_eq!(rebot_beside("robot").unwrap(), "rebot");
-        assert_eq!(rebot_beside("robot.exe").unwrap(), "rebot.exe");
-        #[cfg(windows)]
-        assert_eq!(
-            rebot_beside(r"C:\venv\Scripts\robot.exe").unwrap(),
-            r"C:\venv\Scripts\rebot.exe"
-        );
         assert!(rebot_beside("/x/bin/pybot").is_err());
         assert!(rebot_beside("").is_err());
     }

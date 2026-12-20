@@ -130,13 +130,6 @@ async fn real_robot_run_finishes_with_its_results() {
     assert_eq!(engine.shutdown().await, ShutdownReport::default());
 }
 
-#[cfg(not(unix))]
-#[test]
-fn fake_engine_contracts_need_unix() {
-    eprintln!("Skipping fake-engine contracts: they use /bin/sh scripts and process groups");
-}
-
-#[cfg(unix)]
 mod fake {
     use super::*;
     use std::{os::unix::fs::PermissionsExt, path::PathBuf};

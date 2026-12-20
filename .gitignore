@@ -1,6 +1,6 @@
 /target/
-/.robotrun/
-/examples/demo/.robotrun/
+# RobotRun's default history directory, wherever a project is run.
+.robotrun/
 output.xml
 log.html
 report.html

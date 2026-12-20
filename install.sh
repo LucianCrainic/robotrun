@@ -1,9 +1,11 @@
 #!/bin/sh
-# RobotRun installer for macOS and Linux.
+# RobotRun installer for macOS and Linux: the terminal UI, the desktop app or both.
 #
-# Downloads a release from GitHub, checks its SHA-256 and installs it.
+# Downloads a release from GitHub, checks its SHA-256 and installs it for the
+# current user (no sudo):
 #
 #   curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh -s -- --desktop
 #
 # Run with --help for the options.
 set -eu
@@ -11,17 +13,27 @@ set -eu
 repo=${ROBOTRUN_REPO:-LucianCrainic/robotrun}
 version=${ROBOTRUN_VERSION:-}
 bin_dir=${ROBOTRUN_BIN_DIR:-$HOME/.local/bin}
+tui=
+desktop=
+uninstall=
 
 usage() {
     cat <<EOF
 Install RobotRun from https://github.com/$repo/releases
 
-Usage: install.sh [--version X.Y.Z] [--bin-dir DIR]
+Usage: install.sh [--tui] [--desktop] [--version X.Y.Z] [--bin-dir DIR] [--uninstall]
 
+  --tui            Install the terminal UI, 'robotrun' (the default)
+  --desktop        Install the desktop app (give --tui too for both)
   --version X.Y.Z  Install this version instead of the latest release
-  --bin-dir DIR    Where to put the command (default: ~/.local/bin)
+  --bin-dir DIR    Where to put the commands (default: ~/.local/bin)
+  --uninstall      Remove what --tui/--desktop select (both when neither is given)
 
-Environment: ROBOTRUN_VERSION, ROBOTRUN_BIN_DIR, ROBOTRUN_DOWNLOAD_URL
+The desktop app goes to ~/Applications/RobotRun.app on macOS, and to
+~/.local/share/robotrun-desktop with a menu entry on Linux (any distribution
+with glibc 2.34+, RHEL 9 included: it brings its own WebKitGTK and GTK).
+
+Environment: ROBOTRUN_VERSION, ROBOTRUN_BIN_DIR, ROBOTRUN_APP_DIR, ROBOTRUN_DOWNLOAD_URL
 EOF
 }
 
@@ -34,7 +46,9 @@ need() { command -v "$1" >/dev/null 2>&1 || die "'$1' is required"; }
 
 while [ $# -gt 0 ]; do
     case $1 in
-    --tui) ;; # the only product; kept so older instructions still work
+    --tui) tui=1 ;;
+    --desktop) desktop=1 ;;
+    --uninstall) uninstall=1 ;;
     --version)
         [ $# -ge 2 ] || die "--version needs a value"
         version=${2#v}
@@ -54,10 +68,10 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-need curl
-need tar
-need uname
-need mktemp
+if [ -z "$tui$desktop" ]; then
+    tui=1
+    [ -z "$uninstall" ] || desktop=1
+fi
 
 os=$(uname -s)
 arch=$(uname -m)
@@ -72,18 +86,49 @@ if [ "$os" = Darwin ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || ec
 fi
 
 case $os in
-Linux) asset=robotrun-$arch-unknown-linux-musl.tar.gz ;;
-Darwin) asset=robotrun-$arch-apple-darwin.tar.gz ;;
+Linux)
+    tui_asset=robotrun-$arch-unknown-linux-musl.tar.gz
+    desktop_asset=robotrun-desktop-$arch-linux.tar.gz
+    app_dir=${ROBOTRUN_APP_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/robotrun-desktop}
+    ;;
+Darwin)
+    tui_asset=robotrun-$arch-apple-darwin.tar.gz
+    desktop_asset=robotrun-desktop-universal-macos.app.tar.gz
+    app_dir=${ROBOTRUN_APP_DIR:-$HOME/Applications}/RobotRun.app
+    ;;
 *) die "unsupported system '$os' (RobotRun ships for macOS and Linux)" ;;
 esac
+data_home=${XDG_DATA_HOME:-$HOME/.local/share}
+menu_entry=$data_home/applications/robotrun-desktop.desktop
+menu_icon=$data_home/icons/hicolor/128x128/apps/robotrun-desktop.png
 
-# Releases are tagged tui-vX.Y.Z. Take the newest stable one rather than
-# GitHub's "latest release"; pre-release tags (with a '-') are skipped.
+if [ -n "$uninstall" ]; then
+    if [ -n "$tui" ]; then
+        rm -f "$bin_dir/robotrun"
+        say "removed $bin_dir/robotrun"
+    fi
+    if [ -n "$desktop" ]; then
+        rm -rf "$app_dir"
+        rm -f "$bin_dir/robotrun-desktop" "$menu_entry" "$menu_icon"
+        say "removed $app_dir and the robotrun-desktop command"
+    fi
+    say "your configuration (~/.config/robotrun) and run history are kept"
+    exit 0
+fi
+
+need curl
+need tar
+need mktemp
+
+# Releases are tagged vX.Y.Z. Take the newest stable one rather than GitHub's
+# "latest release"; pre-release tags (with a '-') are skipped.
 if [ -n "$version" ]; then
-    tag=tui-v$version
+    tag=v$version
+elif [ -n "${ROBOTRUN_DOWNLOAD_URL:-}" ]; then
+    tag=local
 else
     tag=$(curl -fsSL "https://api.github.com/repos/$repo/releases?per_page=100" |
-        grep -o "\"tag_name\": *\"tui-v[0-9][0-9.]*\"" |
+        grep -o "\"tag_name\": *\"v[0-9][0-9.]*\"" |
         head -n 1 | sed 's/.*"\([^"]*\)"$/\1/') ||
         die "cannot list releases of $repo"
     [ -n "$tag" ] || die "no release found at https://github.com/$repo/releases"
@@ -93,37 +138,98 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT INT TERM
 # ROBOTRUN_DOWNLOAD_URL points at a mirror (or a local file:// directory for testing).
 base=${ROBOTRUN_DOWNLOAD_URL:-https://github.com/$repo/releases/download/$tag}
-
-say "downloading $asset ($tag)"
-curl -fSL --progress-bar -o "$tmp/$asset" "$base/$asset" || die "cannot download $base/$asset"
 curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || die "cannot download $base/SHA256SUMS"
 
-expected=$(awk -v f="$asset" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS")
-[ -n "$expected" ] || die "$asset is not listed in SHA256SUMS"
-if command -v sha256sum >/dev/null 2>&1; then
-    actual=$(sha256sum "$tmp/$asset" | cut -d ' ' -f 1)
-elif command -v shasum >/dev/null 2>&1; then
-    actual=$(shasum -a 256 "$tmp/$asset" | cut -d ' ' -f 1)
-else
-    die "need sha256sum or shasum to verify the download"
-fi
-[ "$actual" = "$expected" ] || die "checksum mismatch for $asset (expected $expected, got $actual)"
+# Download `$1` into $tmp and check it against SHA256SUMS.
+fetch() {
+    say "downloading $1 ($tag)"
+    curl -fSL --progress-bar -o "$tmp/$1" "$base/$1" || die "cannot download $base/$1"
+    expected=$(awk -v f="$1" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS")
+    [ -n "$expected" ] || die "$1 is not listed in SHA256SUMS"
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual=$(sha256sum "$tmp/$1" | cut -d ' ' -f 1)
+    elif command -v shasum >/dev/null 2>&1; then
+        actual=$(shasum -a 256 "$tmp/$1" | cut -d ' ' -f 1)
+    else
+        die "need sha256sum or shasum to verify the download"
+    fi
+    [ "$actual" = "$expected" ] || die "checksum mismatch for $1 (expected $expected, got $actual)"
+}
 
-tar -xzf "$tmp/$asset" -C "$tmp"
-unpacked=$tmp/${asset%.tar.gz}
+# Write an executable `$1` that runs `$2` with the arguments it is given.
+launcher() {
+    cat >"$1.new" <<EOF
+#!/bin/sh
+exec "$2" "\$@"
+EOF
+    chmod 755 "$1.new"
+    mv -f "$1.new" "$1"
+}
+
 mkdir -p "$bin_dir"
 
-cp "$unpacked/robotrun" "$bin_dir/robotrun.new"
-chmod 755 "$bin_dir/robotrun.new"
-mv -f "$bin_dir/robotrun.new" "$bin_dir/robotrun"
-say "installed $bin_dir/robotrun"
+if [ -n "$tui" ]; then
+    fetch "$tui_asset"
+    tar -xzf "$tmp/$tui_asset" -C "$tmp"
+    cp "$tmp/${tui_asset%.tar.gz}/robotrun" "$bin_dir/robotrun.new"
+    chmod 755 "$bin_dir/robotrun.new"
+    mv -f "$bin_dir/robotrun.new" "$bin_dir/robotrun"
+    say "installed $bin_dir/robotrun"
+fi
+
+if [ -n "$desktop" ]; then
+    fetch "$desktop_asset"
+    case $os in
+    Linux)
+        # An unpacked AppImage (no FUSE needed) that carries WebKitGTK 4.1,
+        # GTK and libstdc++, which RHEL 9 does not ship new enough.
+        tar -xzf "$tmp/$desktop_asset" -C "$tmp" || die "cannot unpack $desktop_asset"
+        [ -x "$tmp/robotrun-desktop/AppRun" ] || die "$desktop_asset has no robotrun-desktop/AppRun"
+        mkdir -p "$(dirname "$app_dir")"
+        rm -rf "$app_dir.new"
+        mv "$tmp/robotrun-desktop" "$app_dir.new"
+        rm -rf "$app_dir"
+        mv "$app_dir.new" "$app_dir"
+        launcher "$bin_dir/robotrun-desktop" "$app_dir/AppRun"
+        mkdir -p "$(dirname "$menu_entry")" "$(dirname "$menu_icon")"
+        cp -L "$app_dir/.DirIcon" "$menu_icon" 2>/dev/null || true
+        cat >"$menu_entry" <<EOF
+[Desktop Entry]
+Type=Application
+Name=RobotRun
+GenericName=Robot Framework Test Runner
+Comment=Explore, filter and run Robot Framework tests
+Exec="$bin_dir/robotrun-desktop" %f
+Icon=robotrun-desktop
+Terminal=false
+Categories=Development;
+EOF
+        command -v update-desktop-database >/dev/null 2>&1 &&
+            update-desktop-database "$(dirname "$menu_entry")" >/dev/null 2>&1 || true
+        command -v gtk-update-icon-cache >/dev/null 2>&1 &&
+            gtk-update-icon-cache -q -t "$data_home/icons/hicolor" >/dev/null 2>&1 || true
+        say "installed $app_dir, a RobotRun menu entry and $bin_dir/robotrun-desktop"
+        ;;
+    Darwin)
+        tar -xzf "$tmp/$desktop_asset" -C "$tmp"
+        [ -d "$tmp/RobotRun.app" ] || die "$desktop_asset has no RobotRun.app"
+        mkdir -p "$(dirname "$app_dir")"
+        rm -rf "$app_dir"
+        mv "$tmp/RobotRun.app" "$app_dir"
+        # Not notarized: a copy that was never quarantined opens without a prompt.
+        xattr -dr com.apple.quarantine "$app_dir" 2>/dev/null || true
+        launcher "$bin_dir/robotrun-desktop" "$app_dir/Contents/MacOS/robotrun-desktop"
+        say "installed $app_dir and $bin_dir/robotrun-desktop"
+        ;;
+    esac
+fi
 
 case ":$PATH:" in
 *":$bin_dir:"*) ;;
-*) say "add $bin_dir to your PATH to run 'robotrun' from a terminal: export PATH=\"$bin_dir:\$PATH\"" ;;
+*) say "add $bin_dir to your PATH to run RobotRun from a terminal: export PATH=\"$bin_dir:\$PATH\"" ;;
 esac
 if ! command -v robot >/dev/null 2>&1; then
     say "Robot Framework was not found on PATH; RobotRun needs it to run tests:"
-    say "  python3 -m pip install robotframework   (or point RobotRun at a Python with --python)"
+    say "  python3 -m pip install robotframework   (or pick a Python environment in RobotRun)"
 fi
 say "done"

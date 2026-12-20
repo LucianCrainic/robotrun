@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="docs/readme-banner.svg" alt="RobotRun — Robot Framework test explorer and interactive runner">
+  <img src="docs/brand/readme-banner.svg" alt="RobotRun — Robot Framework test explorer and interactive runner">
 </h1>
 
 <p align="center">

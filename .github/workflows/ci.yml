@@ -1,15 +1,35 @@
+# Checks every change on macOS and Linux. release.yml calls it as its gate.
+#
+#   rust    fmt, clippy and the tests, against the oldest and newest
+#           supported Robot Framework
+#   ui      the desktop app's UI type-checks and builds
+#   checks  crate boundaries, scripts, workflows and versions
 name: CI
-# Automatic triggers are disabled for now. To re-enable, restore:
-#   push: {branches: ['**']}   (release tags run CI through the release workflows)
-#   pull_request:
+
 on:
+  push:
+    branches: [develop, main]
+  pull_request:
   workflow_dispatch:
-  workflow_call:  # Gate for release-tui.yml.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A newer push to a pull request replaces its run in progress.
+  group: ci-${{ github.workflow_ref }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  check:
+  rust:
+    name: rust (${{ matrix.os }}, RF ${{ matrix.robot }})
     strategy:
+      fail-fast: false
       matrix:
-        # Windows is paused for now; add windows-latest back to re-enable it.
         os: [ubuntu-latest, macos-latest]
         robot: ['7.0.1', '7.5.1']
     runs-on: ${{ matrix.os }}
@@ -18,39 +38,64 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      # The desktop app links WebKitGTK 4.1 / GTK 3 on Linux.
+      - name: Install the desktop app's system libraries
+        if: runner.os == 'Linux'
+        run: scripts/desktop.sh deps
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: python -m pip install robotframework==${{ matrix.robot }}
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - run: cargo test --workspace --all-features
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo test --workspace --all-features --locked
         env:
           ROBOTRUN_TEST_PYTHON: python
-      - run: cargo build --release
-      - run: cargo package --list -p robotrun-core
-      - run: cargo package --list -p robotrun
-      - uses: actions/upload-artifact@v4
-        with:
-          name: robotrun-${{ matrix.os }}-rf-${{ matrix.robot }}
-          path: target/release/robotrun
-          if-no-files-found: error
+      - name: robotrun-web builds without the desktop feature (no WebKitGTK)
+        run: cargo check --locked -p robotrun-desktop --no-default-features --bin robotrun-web
+      - run: cargo package --locked --list -p robotrun-core
+      - run: cargo package --locked --list -p robotrun
 
-  # Core stays UI-agnostic and the front-ends stay thin (ADR 0001 §4).
-  boundaries:
+  ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-ui
+      - run: pnpm build
+        working-directory: crates/robotrun-desktop
+
+  checks:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # Core stays UI-agnostic and the front-ends stay thin (ADR 0001 §4).
       - name: robotrun-core depends on no UI crate
         run: |
           if cargo tree -p robotrun-core -e normal,build --prefix none | grep -E '^(ratatui|crossterm|clap|axum|tauri)[ -]'; then
-            echo "robotrun-core must not depend on UI crates" >&2
+            echo "::error::robotrun-core must not depend on UI crates"
+            exit 1
+          fi
+      - name: robotrun-web needs no Tauri
+        run: |
+          if cargo tree -p robotrun-desktop --no-default-features -e normal,build --prefix none | grep -E '^tauri'; then
+            echo "::error::without the desktop feature, robotrun-desktop must not depend on Tauri"
             exit 1
           fi
       - name: Front-ends call no planner, runner or filter parser
         run: |
-          if grep -rnE 'planner::|runner::|filter::parse' crates/robotrun-cli/src crates/robotrun-web/src crates/robotrun-desktop/src; then
-            echo "Front-ends send Commands; product logic belongs in robotrun-core" >&2
+          if grep -rnE 'planner::|runner::|filter::parse' crates/robotrun-cli/src crates/robotrun-desktop/src; then
+            echo "::error::Front-ends send Commands; product logic belongs in robotrun-core"
             exit 1
           fi
+      - name: ShellCheck and compile the scripts
+        run: |
+          shellcheck -S warning install.sh scripts/*.sh packaging/*/*.sh
+          python3 -m py_compile scripts/*.py packaging/*/*.py
+      - name: Lint the workflows
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7
+          ./actionlint -color
+      - name: Versions agree
+        run: scripts/check-versions.sh

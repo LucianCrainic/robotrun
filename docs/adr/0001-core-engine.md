@@ -3,8 +3,9 @@
 Status: accepted (Phase 0). Owner: lead architect. Branch: `refactor/core-engine`.
 
 > **Update:** the GPUI front-end (`robotrun-gui`, §9) has been removed. The
-> graphical front-end is now `robotrun-web` (a browser UI over the same
-> `Session` and `Engine`) and `robotrun-desktop` (a Tauri window around it).
+> graphical front-end is now `robotrun-desktop`: a web UI over the same
+> `Session` and `Engine`, shown in a Tauri window or, as `robotrun-web`, in
+> a browser.
 > The core-engine decisions in this record still stand.
 
 ## 1. Context

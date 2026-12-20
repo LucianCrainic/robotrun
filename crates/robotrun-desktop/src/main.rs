@@ -1,13 +1,11 @@
-//! RobotRun as a desktop app: the `robotrun-web` server runs inside this
-//! process on a free loopback port, and a native window (WKWebView on macOS,
-//! WebKitGTK on Linux) shows its UI. Tauri's bundler turns it into a `.app`
+//! RobotRun as a desktop app: the server (`robotrun_desktop::start`) runs
+//! inside this process on a free loopback port, and a native window
+//! (WKWebView on macOS, WebKitGTK on Linux) shows its UI. Tauri's bundler turns it into a `.app`
 //! and `.dmg`, or an `.rpm`, `.deb` and AppImage.
 //!
 //! The project comes from the command line, else the test suite opened last,
 //! else a folder picker.
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-
-use robotrun_web::{OpenOptions, Running};
+use robotrun_desktop::{OpenOptions, Running};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -20,7 +18,6 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 struct Server(Arc<Mutex<Option<Running>>>);
 
 fn main() {
-    #[cfg(unix)]
     if let Some(path) = login_shell_path() {
         // Started from Finder, the Dock or a desktop launcher, the app gets a
         // minimal PATH without pyenv, Homebrew or ~/.local/bin: take the
@@ -86,7 +83,7 @@ fn launch(handle: tauri::AppHandle) {
             handle.exit(0);
             return;
         };
-        let started = tauri::async_runtime::block_on(robotrun_web::start(
+        let started = tauri::async_runtime::block_on(robotrun_desktop::start(
             &path,
             python,
             0,
@@ -141,7 +138,7 @@ fn initial_project() -> Option<(PathBuf, Option<PathBuf>)> {
         .find(|arg| !arg.to_string_lossy().starts_with("-psn"));
     match arg {
         Some(path) => Some((PathBuf::from(path), None)),
-        None => robotrun_web::last_suite(),
+        None => robotrun_desktop::last_suite(),
     }
 }
 
@@ -156,7 +153,6 @@ fn pick_folder(handle: &tauri::AppHandle) -> Option<(PathBuf, Option<PathBuf>)> 
 
 /// The `PATH` of the user's login shell, when the app was not started from a
 /// terminal (which already has it).
-#[cfg(unix)]
 fn login_shell_path() -> Option<String> {
     use std::io::IsTerminal;
     use std::process::{Command, Stdio};
@@ -166,7 +162,9 @@ fn login_shell_path() -> Option<String> {
     }
     const MARKER: &str = "__ROBOTRUN_ENV__";
     let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
-    let child = Command::new(shell)
+    let mut command = Command::new(shell);
+    robotrun_core::child_env::apply(&mut command);
+    let child = command
         .args(["-l", "-i", "-c", &format!("echo {MARKER}; /usr/bin/env")])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -183,7 +181,6 @@ fn login_shell_path() -> Option<String> {
 
 /// The `PATH=` line `env` printed after `marker`; shell startup noise before
 /// the marker is ignored.
-#[cfg(unix)]
 fn path_from_env_dump(dump: &str, marker: &str) -> Option<String> {
     let (_, env) = dump.split_once(marker)?;
     env.lines()
@@ -192,7 +189,7 @@ fn path_from_env_dump(dump: &str, marker: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

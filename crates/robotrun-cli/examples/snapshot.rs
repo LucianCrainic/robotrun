@@ -1046,7 +1046,7 @@ fn write(mode: &str, output: &Path, palette: &Palette) -> Result<()> {
 fn main() -> Result<()> {
     let output = std::env::args()
         .nth(1)
-        .unwrap_or_else(|| "docs/explorer.svg".into());
+        .unwrap_or_else(|| "snapshot.svg".into());
     let mode = std::env::args().nth(2).unwrap_or_else(|| "source".into());
     if mode == "all" {
         let directory = Path::new(&output);
