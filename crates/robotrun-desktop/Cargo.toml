@@ -16,15 +16,19 @@ name = "robotrun-desktop"
 path = "src/main.rs"
 required-features = ["desktop"]
 
-# The same server and UI in a browser. Builds without the `desktop` feature,
-# so it needs no WebKitGTK on Linux.
+# The same server and UI in a browser, behind the `web` feature so the Tauri
+# bundler, which packs every binary it is asked to build, leaves it out of the
+# desktop packages. Build it with `--no-default-features --features web`: no
+# Tauri, so no WebKitGTK on Linux.
 [[bin]]
 name = "robotrun-web"
 path = "src/bin/robotrun-web.rs"
+required-features = ["web"]
 
 [features]
 default = ["desktop"]
 desktop = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-build"]
+web = []
 
 [dependencies]
 anyhow.workspace = true

@@ -53,7 +53,7 @@ jobs:
         env:
           ROBOTRUN_TEST_PYTHON: python
       - name: robotrun-web builds without the desktop feature (no WebKitGTK)
-        run: cargo check --locked -p robotrun-desktop --no-default-features --bin robotrun-web
+        run: cargo check --locked -p robotrun-desktop --no-default-features --features web --bin robotrun-web
       - run: cargo package --locked --list -p robotrun-core
       - run: cargo package --locked --list -p robotrun
 
@@ -79,7 +79,7 @@ jobs:
           fi
       - name: robotrun-web needs no Tauri
         run: |
-          if cargo tree -p robotrun-desktop --no-default-features -e normal,build --prefix none | grep -E '^tauri'; then
+          if cargo tree -p robotrun-desktop --no-default-features --features web -e normal,build --prefix none | grep -E '^tauri'; then
             echo "::error::without the desktop feature, robotrun-desktop must not depend on Tauri"
             exit 1
           fi

@@ -10,7 +10,7 @@ The crate builds two binaries around one library (`robotrun_desktop::start`):
 | Binary | What it is |
 | --- | --- |
 | `robotrun-desktop` | The installable desktop app: the server in-process on a free port and a native window showing it ([Tauri 2](https://v2.tauri.app): WKWebView on macOS, WebKitGTK on Linux). Needs the `desktop` feature (on by default). |
-| `robotrun-web` | The same server and UI for a browser. Builds with `--no-default-features`, so it needs no WebKitGTK: handy on a headless Linux machine, reached through an SSH tunnel. |
+| `robotrun-web` | The same server and UI for a browser. Needs the `web` feature; with `--no-default-features --features web` it needs no WebKitGTK: handy on a headless Linux machine, reached through an SSH tunnel. |
 
 ```text
 React UI (window or browser)  ──WebSocket /ws──▶  server (axum, 127.0.0.1)
@@ -100,20 +100,22 @@ sources and Vite config are in `ui/`.
 ```bash
 cd crates/robotrun-desktop && pnpm install && pnpm build   # UI → ui/dist, embedded at compile time
 cargo run -p robotrun-desktop -- examples/demo             # debug build in a window
-cargo run -p robotrun-desktop --bin robotrun-web -- examples/demo --open   # in the browser
+cargo run -p robotrun-desktop --features web --bin robotrun-web -- examples/demo --open   # in the browser
 ```
 
 The UI bundle is embedded into both binaries at compile time, so a release
 binary is self-contained. `robotrun-web` options: `[PATH]` (else the last
 opened test suite, else `.`), `--port` (default 7878, `0` picks one),
 `--open`, `--config`, `--no-gitignore`, `--python <interpreter>`,
-`--robot <command>`, `--output-dir`. Without WebKitGTK (Linux), add
-`--no-default-features` to the `robotrun-web` command.
+`--robot <command>`, `--output-dir`. Without WebKitGTK (Linux), use
+`--no-default-features --features web` instead of `--features web`. The
+`web` feature is off by default so that the desktop packages, which hold every
+binary Cargo builds, ship only `robotrun-desktop`.
 
 ### UI development with hot reload
 
 ```bash
-cargo run -p robotrun-desktop --bin robotrun-web -- examples/demo   # backend on :7878
+cargo run -p robotrun-desktop --features web --bin robotrun-web -- examples/demo   # backend on :7878
 cd crates/robotrun-desktop && pnpm dev                              # UI on :5173, proxies /ws and /runs
 ```
 
