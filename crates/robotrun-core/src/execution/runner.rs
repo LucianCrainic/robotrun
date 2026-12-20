@@ -97,6 +97,13 @@ async fn probe_version(program: &str, prefix: Vec<&str>, product: &str) -> Resul
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     cmd.process_group(0);
+    crate::child_env::apply(cmd.as_std_mut());
+    // Python cannot start in a deleted directory (os.getcwd() fails): the
+    // desktop app's, inside its install, is gone once a package upgrade
+    // replaced it. A relative program keeps the directory it is relative to.
+    if std::env::current_dir().is_err() {
+        cmd.current_dir(std::env::temp_dir());
+    }
     let mut child = cmd.spawn().with_context(||format!("Cannot launch {program:?}. Activate your virtual environment or configure --robot / --python; RobotRun never installs Robot Framework."))?;
     let mut guard = ProcessGroupGuard(child.id());
     let stdout = child
@@ -205,10 +212,11 @@ pub async fn start(plan: ExecutionPlan) -> Result<RunHandle> {
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     command.process_group(0);
+    crate::child_env::apply(command.as_std_mut());
     if let Some(root) = &plan.virtual_env {
         command
             .env("VIRTUAL_ENV", root)
-            .env("PATH", venv_path(root, std::env::var_os("PATH"))?);
+            .env("PATH", venv_path(root, crate::child_env::var("PATH"))?);
     }
     let mut child = command.spawn().with_context(||format!("Cannot launch {:?}; activate your Robot Framework environment or configure its executable",plan.program))?;
     let pid = child.id();

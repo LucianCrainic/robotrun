@@ -430,6 +430,7 @@ pub async fn probe(interpreter: &Path, timeout: Duration) -> Probe {
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     command.process_group(0);
+    crate::child_env::apply(command.as_std_mut());
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {

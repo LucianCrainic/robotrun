@@ -46,6 +46,12 @@ Ubuntu's current WebKitGTK still needs a little more than RHEL 9 has, so
 
 On Rocky Linux 9 the workflow then checks that every library and symbol
 resolves (`check-symbols.sh`) and that the app starts and loads its UI.
+The app directory's launcher (AppImage's `AppRun`) sets `PYTHONHOME`,
+`PYTHONPATH`, `LD_LIBRARY_PATH` and `PATH` for the bundle; RobotRun gives the
+programs it starts (your Python, Robot, your login shell) the environment
+from before it (`robotrun_core::child_env`), so a venv's Python runs as in a
+terminal.
+
 It installs two ways on RHEL 9:
 
 - **System-wide, with dnf**: `robotrun-desktop-X.Y.Z-1.el9.<arch>.rpm`
@@ -82,14 +88,18 @@ and by hand:
    checks both architectures and the signature, and starts the app until its
    window has loaded the UI.
 7. **verify-linux**: in **Rocky Linux 9** (x86_64 and aarch64) containers,
-   installs the TUI and the desktop app with `install.sh` from the built
-   files, checks that every library and symbol of the desktop app resolves,
-   starts it on a virtual display until its window loads the UI
-   (`packaging/linux/smoke-desktop.sh`), uninstalls, installs the TUI
-   RPM with dnf, checks that dnf refuses the native desktop RPM, then
-   installs the EL9 desktop RPM with dnf, checks and starts it the same way
-   and removes it. In **Fedora** it installs the native desktop RPM with dnf
-   and starts it.
+   as a normal user (not root, which can read any directory) with a copy of
+   `examples/demo` and its own `.venv` (Robot Framework from PyPI): installs
+   the TUI and the desktop app with `install.sh` from the built files, checks
+   that every library and symbol of the desktop app resolves, starts it on a
+   virtual display until its window loads the UI, then runs every demo test
+   through it with that `.venv`, as the UI would
+   (`packaging/linux/smoke-desktop.sh`, `drive-run.py`). It uninstalls,
+   installs the TUI RPM with dnf, checks that dnf refuses the native desktop
+   RPM, then installs the EL9 desktop RPM with dnf, checks that every file is
+   readable by all users, starts it and runs the tests the same way and
+   removes it. In **Fedora** it installs the native desktop RPM with dnf,
+   starts it and runs the tests.
 8. **publish** (tags only): uploads everything with `SHA256SUMS` and
    `install.sh` to a GitHub release whose notes
    (`packaging/release-notes.md`) give the install commands. A tag with a `-`

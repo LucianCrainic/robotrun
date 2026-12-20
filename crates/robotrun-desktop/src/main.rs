@@ -162,7 +162,9 @@ fn login_shell_path() -> Option<String> {
     }
     const MARKER: &str = "__ROBOTRUN_ENV__";
     let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
-    let child = Command::new(shell)
+    let mut command = Command::new(shell);
+    robotrun_core::child_env::apply(&mut command);
+    let child = command
         .args(["-l", "-i", "-c", &format!("echo {MARKER}; /usr/bin/env")])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

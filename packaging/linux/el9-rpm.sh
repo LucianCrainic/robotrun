@@ -25,7 +25,7 @@ top=$(mktemp -d)
 trap 'rm -rf "$top"' EXIT
 mkdir -p "$top/SOURCES"
 cp "$archive" "$top/SOURCES/"
-rpmbuild -bb "$here/robotrun-desktop-el9.spec" \
+rpmbuild --quiet -bb "$here/robotrun-desktop-el9.spec" \
     --define "_topdir $top" \
     --define "pkg_version $version"
 cp "$top"/RPMS/"$arch"/robotrun-desktop-"$version"-1.el9."$arch".rpm "$out/"

@@ -71,7 +71,8 @@ Categories=Development;
 EOF
 
 %files
-%defattr(-,root,root,-)
+# Directories 0755 whatever the archive says: the app runs as every user.
+%defattr(-,root,root,0755)
 /opt/robotrun-desktop
 %{_bindir}/robotrun-desktop
 %{_datadir}/applications/robotrun-desktop.desktop

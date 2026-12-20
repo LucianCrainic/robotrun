@@ -3251,6 +3251,7 @@ name = "robotrun-desktop"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "robotrun-core",
  "robotrun-web",
  "tauri",
  "tauri-build",

@@ -272,8 +272,10 @@ jobs:
           if-no-files-found: error
 
   # Install every Linux package the way a user would, on the systems we
-  # support, and start it: install.sh (TUI and desktop), the TUI RPM and the
-  # EL9 desktop RPM on Rocky Linux 9, the native desktop RPM on Fedora.
+  # support, and use it as a (non-root) user: install.sh (TUI and desktop),
+  # the TUI RPM and the EL9 desktop RPM on Rocky Linux 9, the native desktop
+  # RPM on Fedora. Each desktop install must start and run the demo project's
+  # tests with the project's own .venv.
   verify-linux:
     needs: [tui, desktop-linux, desktop-el9]
     if: ${{ !failure() && !cancelled() }}
@@ -292,7 +294,8 @@ jobs:
         run: |
           dnf install -y --setopt=install_weak_deps=False \
             gtk3 mesa-dri-drivers mesa-libGL mesa-libEGL mesa-libgbm dejavu-sans-fonts \
-            xorg-x11-server-Xvfb xorg-x11-xauth iproute procps-ng findutils tar gzip which
+            xorg-x11-server-Xvfb xorg-x11-xauth iproute procps-ng findutils tar gzip which \
+            python3 python3-pip shadow-utils util-linux
           command -v xvfb-run || dnf install -y /usr/bin/xvfb-run
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -302,32 +305,52 @@ jobs:
           merge-multiple: true
       - name: SHA256SUMS
         run: cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+      # What a user does runs as one, not as root (root reads any directory,
+      # whatever its mode), in a project of theirs with its own .venv.
+      - name: A user with a project and a venv
+        run: |
+          useradd -m tester
+          install -d -m 755 /srv/checks
+          cp -r dist install.sh packaging/linux examples/demo /srv/checks/
+          rm -rf /srv/checks/demo/.robotrun
+          chmod -R a+rX /srv/checks
+          runuser -u tester -- sh -ec '
+            cp -r /srv/checks/demo ~/demo
+            python3 -m venv ~/demo/.venv
+            ~/demo/.venv/bin/pip install -q "robotframework>=7,<8"
+            ~/demo/.venv/bin/python -c "import robot; print(\"Robot Framework\", robot.__version__)"'
       - name: install.sh installs the TUI and the desktop app
         run: |
-          ROBOTRUN_DOWNLOAD_URL="file://$PWD/dist" sh install.sh --tui --desktop
-          ~/.local/bin/robotrun --version
-          ~/.local/bin/robotrun examples/demo --list > /dev/null
-          grep -q '^Exec=' ~/.local/share/applications/robotrun-desktop.desktop
+          runuser -u tester -- sh -ec '
+            ROBOTRUN_DOWNLOAD_URL=file:///srv/checks/dist sh /srv/checks/install.sh --tui --desktop
+            ~/.local/bin/robotrun --version
+            ~/.local/bin/robotrun ~/demo --list > /dev/null
+            grep -q "^Exec=" ~/.local/share/applications/robotrun-desktop.desktop'
       - name: Every library and symbol of the desktop app resolves
-        run: packaging/linux/check-symbols.sh ~/.local/share/robotrun-desktop
-      - name: The installed desktop app starts and loads its UI
-        run: packaging/linux/smoke-desktop.sh ~/.local/bin/robotrun-desktop
+        run: packaging/linux/check-symbols.sh /home/tester/.local/share/robotrun-desktop
+      - name: The installed desktop app starts and runs the project's tests with its venv
+        run: |
+          runuser -u tester -- /srv/checks/linux/smoke-desktop.sh /home/tester/.local/bin/robotrun-desktop \
+            /home/tester/demo /home/tester/demo/.venv/bin/python
       - name: install.sh --uninstall removes both
         run: |
-          sh install.sh --uninstall
-          test ! -e ~/.local/bin/robotrun && test ! -e ~/.local/share/robotrun-desktop
+          runuser -u tester -- sh -ec '
+            sh /srv/checks/install.sh --uninstall
+            test ! -e ~/.local/bin/robotrun && test ! -e ~/.local/share/robotrun-desktop'
       - name: The TUI RPM installs with dnf
         run: |
           dnf install -y ./dist/robotrun-[0-9]*.${{ matrix.arch }}.rpm
-          robotrun --version
+          runuser -u tester -- robotrun --version
+          runuser -u tester -- robotrun /home/tester/demo --list > /dev/null
           dnf remove -y robotrun
       # robotrun-desktop-X.Y.Z-1.<arch>.rpm is the native package;
       # robotrun-desktop-X.Y.Z-1.el9.<arch>.rpm the RHEL 9 one.
-      - name: The native desktop RPM installs with dnf and starts
+      - name: The native desktop RPM installs with dnf, starts and runs tests
         if: matrix.native-rpm
         run: |
           dnf install -y ./dist/robotrun-desktop-*-1.${{ matrix.arch }}.rpm
-          packaging/linux/smoke-desktop.sh "$(command -v robotrun-desktop)"
+          runuser -u tester -- /srv/checks/linux/smoke-desktop.sh "$(command -v robotrun-desktop)" \
+            /home/tester/demo /home/tester/demo/.venv/bin/python
       - name: On RHEL 9 the native desktop RPM is refused, not broken
         if: ${{ !matrix.native-rpm }}
         run: |
@@ -337,13 +360,18 @@ jobs:
           fi
           echo "$out"
           grep -q 'webkit2gtk4.1' <<< "$out"
-      - name: The EL9 desktop RPM installs with dnf, resolves and starts
+      - name: The EL9 desktop RPM installs with dnf, resolves, starts and runs tests
         if: ${{ !matrix.native-rpm }}
         run: |
           dnf install -y ./dist/robotrun-desktop-*-1.el9.${{ matrix.arch }}.rpm
+          if closed=$(find /opt/robotrun-desktop ! -perm -o+r | head -n 5) && [ -n "$closed" ]; then
+            echo "::error::not readable by other users: $closed"
+            exit 1
+          fi
           packaging/linux/check-symbols.sh /opt/robotrun-desktop
           grep -q '^Exec=robotrun-desktop' /usr/share/applications/robotrun-desktop.desktop
-          packaging/linux/smoke-desktop.sh /usr/bin/robotrun-desktop
+          runuser -u tester -- /srv/checks/linux/smoke-desktop.sh /usr/bin/robotrun-desktop \
+            /home/tester/demo /home/tester/demo/.venv/bin/python
           dnf remove -y robotrun-desktop
           test ! -e /opt/robotrun-desktop && test ! -e /usr/bin/robotrun-desktop
 

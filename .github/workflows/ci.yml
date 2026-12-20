@@ -101,7 +101,7 @@ jobs:
       - name: ShellCheck the installer and packaging scripts
         run: |
           shellcheck -S warning install.sh packaging/desktop/build.sh packaging/linux/*.sh
-          python3 -m py_compile packaging/linux/glibc-compat.py
+          python3 -m py_compile packaging/linux/glibc-compat.py packaging/linux/drive-run.py
       - name: Lint the workflows
         run: |
           bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7

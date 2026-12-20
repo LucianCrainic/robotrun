@@ -11,8 +11,11 @@
 #     also serves the host libraries that load them (Mesa, fontconfig);
 #   - redirects the hypot/hypotf GLIBC_2.35 requirement to the older, equivalent
 #     symbol version (packaging/linux/glibc-compat.py);
-#   - fails if anything still needs more than glibc 2.34 (check-glibc.sh).
-# The archive holds one directory, robotrun-desktop/, with AppRun at its top.
+#   - fails if anything still needs more than glibc 2.34 (check-glibc.sh);
+#   - opens every directory to all users: --appimage-extract leaves them 0700,
+#     so a copy installed by root (/opt) would not run for anyone else.
+# The archive holds one directory, robotrun-desktop/, with AppRun at its top,
+# owned by root:root.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -39,5 +42,11 @@ find "$app" -type f -print0 | while IFS= read -r -d '' file; do
 done
 
 "$here/check-glibc.sh" "$app"
-tar -C "$work" -czf "$out" robotrun-desktop
+chmod -R u+rwX,go+rX,go-w "$app"
+closed=$(find "$app" ! -perm -o+r | head -n 5)
+if [ -n "$closed" ]; then
+    printf 'not readable by all users:\n%s\n' "$closed" >&2
+    exit 1
+fi
+tar -C "$work" --owner=0 --group=0 --numeric-owner -czf "$out" robotrun-desktop
 echo "wrote $out"

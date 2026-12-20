@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+robotrun-core = { path = "../robotrun-core" }
 robotrun-web = { path = "../robotrun-web" }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
