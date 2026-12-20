@@ -24,7 +24,7 @@ Remove either with `--uninstall` (add `--tui` or `--desktop` for just one).
 | RHEL / Rocky / Alma 9 | `sudo dnf install @DOWNLOAD@/robotrun-@VERSION@-1.x86_64.rpm` | `sudo dnf install @DOWNLOAD@/robotrun-desktop-@VERSION@-1.el9.x86_64.rpm`, or install.sh `--desktop` (above) |
 | Fedora, RHEL 10 | `sudo dnf install @DOWNLOAD@/robotrun-@VERSION@-1.x86_64.rpm` | `sudo dnf install @DOWNLOAD@/robotrun-desktop-@VERSION@-1.x86_64.rpm` (not on RHEL 9: use the `.el9` one) |
 | Debian, Ubuntu | install.sh, or the `.tar.gz` below | `robotrun-desktop_@VERSION@_amd64.deb` (`sudo apt install ./…deb`), or install.sh |
-| Other Linux (glibc 2.34+) | install.sh, or the `.tar.gz` below | install.sh `--desktop` |
+| Other Linux (glibc 2.34+) | install.sh, or the `.tar.gz` below | install.sh `--desktop`, or unpack `robotrun-desktop-x86_64-linux.tar.xz` anywhere and run `robotrun-desktop/AppRun` |
 | macOS 11+ | install.sh, or the `.tar.gz` below | install.sh `--desktop`, or `RobotRun-@VERSION@-universal.dmg` |
 
 ARM64 Linux builds are named `aarch64` (`arm64` for the .deb). The desktop

@@ -13,7 +13,7 @@ products at the workspace version (`[workspace.package]` in `Cargo.toml`):
 | `robotrun-{x86_64,aarch64}-unknown-linux-musl.tar.gz` | TUI, any Linux (static binary) |
 | `robotrun-X.Y.Z-1.{x86_64,aarch64}.rpm` | TUI, any RPM distribution (static binary, no dependencies) |
 | `robotrun-{aarch64,x86_64}-apple-darwin.tar.gz` | TUI, macOS 11+ |
-| `robotrun-desktop-{x86_64,aarch64}-linux.tar.gz` | desktop, any Linux with glibc 2.34+, **RHEL 9 included** (what `install.sh --desktop` installs) |
+| `robotrun-desktop-{x86_64,aarch64}-linux.tar.xz` | desktop, any Linux with glibc 2.34+, **RHEL 9 included** (what `install.sh --desktop` installs) |
 | `robotrun-desktop-X.Y.Z-1.el9.{x86_64,aarch64}.rpm` | desktop, **RHEL / Rocky / Alma 9** with dnf: the same app directory under `/opt/robotrun-desktop` |
 | `robotrun-desktop-X.Y.Z-1.{x86_64,aarch64}.rpm` | desktop, Fedora and RHEL 10 (system WebKitGTK 4.1; package name `robot-run`; refused on RHEL 9) |
 | `robotrun-desktop_X.Y.Z_{amd64,arm64}.deb` | desktop, Debian 12+ and Ubuntu 22.04+ |
@@ -28,12 +28,16 @@ WebKitGTK 4.0 (`webkit2gtk3`) and glib 2.68, and Red Hat will not add 4.1 to
 RHEL 9. A native RPM therefore cannot install there: dnf refuses its
 `Requires: webkit2gtk4.1`, and the release workflow checks that it does.
 
-So the Linux desktop app also ships as `robotrun-desktop-<arch>-linux.tar.gz`:
+So the Linux desktop app also ships as `robotrun-desktop-<arch>-linux.tar.xz`:
 the contents of Tauri's AppImage, built on Ubuntu 22.04 (the oldest base with
 WebKitGTK 4.1), which bundle WebKitGTK, libsoup 3, GTK and glib.
 Ubuntu's current WebKitGTK still needs a little more than RHEL 9 has, so
 `packaging/linux/appdir.sh`:
 
+- keeps one copy of each library: the AppImage holds `libX.so`, `libX.so.N`
+  and `libX.so.N.M.P` as identical files (librsvg, gio, gobject,
+  gdk-pixbuf, pango), and the shorter names become relative symlinks to the
+  fully versioned one;
 - bundles Ubuntu's libstdc++ (WebKitGTK needs `GLIBCXX_3.4.30`; RHEL 9 has
   3.4.29) and FreeType (WebKitGTK calls FreeType 2.11's COLRv1 functions;
   RHEL 9 has 2.10). Both keep their ABI, so the newer copy also serves host
@@ -42,7 +46,10 @@ Ubuntu's current WebKitGTK still needs a little more than RHEL 9 has, so
   cairo from `GLIBC_2.35` to the older, equivalent symbol version that every
   glibc has (`packaging/linux/glibc-compat.py`, which refuses to redirect
   anything else);
-- fails (`check-glibc.sh`) if anything still needs more than glibc 2.34.
+- fails (`check-glibc.sh`) if anything still needs more than glibc 2.34;
+- packs it with xz -9, as the EL9 RPM's payload is: WebKitGTK, JavaScriptCore
+  and ICU's data are most of the size, and xz packs them a third smaller
+  than gzip.
 
 On Rocky Linux 9 the workflow then checks that every library and symbol
 resolves (`packaging/verify/check-symbols.sh`) and that the app starts and
@@ -83,8 +90,8 @@ and by hand:
    archives and, for Linux, the RPMs (`cargo generate-rpm`).
 4. **desktop-linux**: builds the AppImage, rpm and deb on Ubuntu 22.04
    (x86_64 and aarch64) and turns the AppImage into the glibc 2.34
-   `linux.tar.gz` (`appdir.sh`).
-5. **desktop-el9**: builds the RHEL 9 RPM from that `linux.tar.gz` in a
+   `linux.tar.xz` (`appdir.sh`).
+5. **desktop-el9**: builds the RHEL 9 RPM from that `linux.tar.xz` in a
    Rocky Linux 9 container (x86_64 and aarch64).
 6. **desktop-macos**: builds one universal `RobotRun.app` and `.dmg`,
    checks both architectures and the signature, and starts the app until its

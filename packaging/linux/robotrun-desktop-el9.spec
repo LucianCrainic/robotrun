@@ -11,6 +11,9 @@
 %global __os_install_post %{nil}
 %global __arch_install_post %{nil}
 %global _build_id_links none
+# xz -9 packs the bundled libraries about 15% smaller than the default zstd -19.
+# rpm has read xz payloads since 4.7 (RHEL 9 has 4.16).
+%define _binary_payload w9.xzdio
 
 Name:           robotrun-desktop
 Version:        %{pkg_version}
@@ -18,7 +21,7 @@ Release:        1%{?dist}
 Summary:        Explore, filter and run Robot Framework tests (desktop app)
 License:        MIT
 URL:            https://github.com/LucianCrainic/robotrun
-Source0:        robotrun-desktop-%{_arch}-linux.tar.gz
+Source0:        robotrun-desktop-%{_arch}-linux.tar.xz
 ExclusiveArch:  x86_64 aarch64
 AutoReqProv:    no
 
@@ -46,7 +49,7 @@ RHEL 9 and its rebuilds.
 mkdir -p %{buildroot}/opt %{buildroot}%{_bindir} \
     %{buildroot}%{_datadir}/applications \
     %{buildroot}%{_datadir}/icons/hicolor/128x128/apps
-tar -xzf %{SOURCE0} -C %{buildroot}/opt
+tar -xJf %{SOURCE0} -C %{buildroot}/opt
 test -x %{buildroot}/opt/robotrun-desktop/AppRun
 
 cat > %{buildroot}%{_bindir}/robotrun-desktop <<'EOF'
@@ -72,6 +75,7 @@ EOF
 
 %files
 # Directories 0755 whatever the archive says: the app runs as every user.
+# Files keep their modes; the libraries' symlinks are always 0777.
 %defattr(-,root,root,0755)
 /opt/robotrun-desktop
 %{_bindir}/robotrun-desktop

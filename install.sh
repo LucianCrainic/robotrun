@@ -88,7 +88,8 @@ fi
 case $os in
 Linux)
     tui_asset=robotrun-$arch-unknown-linux-musl.tar.gz
-    desktop_asset=robotrun-desktop-$arch-linux.tar.gz
+    # Releases after 0.2.0 ship it as .tar.xz; SHA256SUMS says which (below).
+    desktop_asset=robotrun-desktop-$arch-linux.tar.xz
     app_dir=${ROBOTRUN_APP_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/robotrun-desktop}
     ;;
 Darwin)
@@ -140,6 +141,12 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 base=${ROBOTRUN_DOWNLOAD_URL:-https://github.com/$repo/releases/download/$tag}
 curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || die "cannot download $base/SHA256SUMS"
 
+# Whether SHA256SUMS lists `$1`.
+listed() { awk -v f="$1" '$2 == f || $2 == "*" f { found = 1 } END { exit !found }' "$tmp/SHA256SUMS"; }
+if [ "$os" = Linux ] && [ -n "$desktop" ] && ! listed "$desktop_asset"; then
+    desktop_asset=${desktop_asset%.tar.xz}.tar.gz
+fi
+
 # Download `$1` into $tmp and check it against SHA256SUMS.
 fetch() {
     say "downloading $1 ($tag)"
@@ -183,7 +190,13 @@ if [ -n "$desktop" ]; then
     Linux)
         # An unpacked AppImage (no FUSE needed) that carries WebKitGTK 4.1,
         # GTK and libstdc++, which RHEL 9 does not ship new enough.
-        tar -xzf "$tmp/$desktop_asset" -C "$tmp" || die "cannot unpack $desktop_asset"
+        case $desktop_asset in
+        *.xz)
+            need xz
+            tar -xJf "$tmp/$desktop_asset" -C "$tmp" || die "cannot unpack $desktop_asset"
+            ;;
+        *) tar -xzf "$tmp/$desktop_asset" -C "$tmp" || die "cannot unpack $desktop_asset" ;;
+        esac
         [ -x "$tmp/robotrun-desktop/AppRun" ] || die "$desktop_asset has no robotrun-desktop/AppRun"
         mkdir -p "$(dirname "$app_dir")"
         rm -rf "$app_dir.new"

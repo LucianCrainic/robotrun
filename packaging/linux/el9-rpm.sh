@@ -3,7 +3,7 @@
 # RHEL / Rocky / Alma 9 (the release workflow uses a rockylinux:9 container),
 # so the package gets the .el9 tag and RHEL 9's rpm format.
 #
-#   packaging/linux/el9-rpm.sh robotrun-desktop-<arch>-linux.tar.gz X.Y.Z OUTDIR
+#   packaging/linux/el9-rpm.sh robotrun-desktop-<arch>-linux.tar.xz X.Y.Z OUTDIR
 #
 # Writes OUTDIR/robotrun-desktop-X.Y.Z-1.el9.<arch>.rpm.
 set -euo pipefail
@@ -16,10 +16,11 @@ out=$(realpath "$3")
 arch=$(uname -m)
 
 case $(basename "$archive") in
-robotrun-desktop-"$arch"-linux.tar.gz) ;;
-*) echo "expected robotrun-desktop-$arch-linux.tar.gz for this $arch machine, got $(basename "$archive")" >&2; exit 1 ;;
+robotrun-desktop-"$arch"-linux.tar.xz) ;;
+*) echo "expected robotrun-desktop-$arch-linux.tar.xz for this $arch machine, got $(basename "$archive")" >&2; exit 1 ;;
 esac
 command -v rpmbuild >/dev/null || dnf install -y rpm-build
+command -v xz >/dev/null || dnf install -y xz
 
 top=$(mktemp -d)
 trap 'rm -rf "$top"' EXIT
