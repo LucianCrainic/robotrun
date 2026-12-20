@@ -1,0 +1,76 @@
+//! `robotrun-web`: RobotRun in the browser (see the library for the server).
+use anyhow::Result;
+use clap::Parser;
+use robotrun_web::{ConfigOverrides, OpenOptions};
+use std::{path::PathBuf, time::Duration};
+
+#[derive(Debug, Parser)]
+#[command(name = "robotrun-web", version, about = "RobotRun in the browser")]
+struct Cli {
+    /// Project directory or suite file; without it, the last opened test suite, else `.`.
+    path: Option<PathBuf>,
+    /// Port on 127.0.0.1 (0 picks a free one).
+    #[arg(long, default_value_t = 7878)]
+    port: u16,
+    /// Open the UI in the default browser.
+    #[arg(long)]
+    open: bool,
+    /// Configuration file instead of the global one.
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Include suites ignored by .gitignore.
+    #[arg(long)]
+    no_gitignore: bool,
+    /// Run `<python> -m robot`.
+    #[arg(long, conflicts_with = "robot")]
+    python: Option<String>,
+    /// The Robot Framework command.
+    #[arg(long)]
+    robot: Option<String>,
+    /// Where runs are kept (replaces history.dir).
+    #[arg(long)]
+    output_dir: Option<PathBuf>,
+}
+
+fn main() -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(run());
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    result
+}
+
+async fn run() -> Result<()> {
+    let cli = Cli::parse();
+    let options = OpenOptions {
+        config: cli.config.clone(),
+        no_gitignore: cli.no_gitignore,
+        overrides: ConfigOverrides {
+            robot: cli.robot.clone(),
+            python: cli.python.clone(),
+            output_dir: cli.output_dir.clone(),
+            ..Default::default()
+        },
+    };
+    // Without a path: the test suite opened last, as the desktop app does.
+    let (path, python) = match cli.path {
+        Some(path) => (path, None),
+        None => robotrun_web::last_suite().unwrap_or((PathBuf::from("."), None)),
+    };
+    eprintln!("robotrun-web: discovering {}", path.display());
+    let running = robotrun_web::start(&path, python, cli.port, options).await?;
+    eprintln!(
+        "robotrun-web: {} · {} tests · serving {}  (Ctrl-C stops the server and any run)",
+        running.project, running.tests, running.url
+    );
+    if cli.open {
+        let _ = open::that_detached(&running.url);
+    }
+    running
+        .serve_until(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await;
+    Ok(())
+}

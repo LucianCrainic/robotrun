@@ -522,6 +522,39 @@ fn a_pinned_run_whose_sidecar_has_one_bad_value_is_never_pruned() {
 }
 
 #[test]
+fn sidecars_of_large_runs_read_back() {
+    // A full run of a big suite plans thousands of tests, each id carrying its
+    // file's absolute path: its record must still read, or the run shows as
+    // broken (an execution error) in history.
+    let temp = tempfile::tempdir().unwrap();
+    let planned: Vec<String> = (0..20_000)
+        .map(|i| format!("/home/ci/workspace/acceptance/suites/area_{:02}/suite_{:03}.robot::Acceptance.Area {:02}.Suite {:03}::Case {i:05} Validates Something Long::1", i % 40, i % 100, i % 40, i % 100))
+        .collect();
+    let meta = RunMeta {
+        format: 1,
+        start: "2026-12-06T18:48:03Z".into(),
+        start_unix_ms: 1_765_046_883_000,
+        elapsed_ms: Some(30_000_000),
+        exit_code: Some(75),
+        verdict: "failed".into(),
+        scope: "All tests".into(),
+        planned: planned.clone(),
+        command: "python -m robot".into(),
+        merged_from: vec![],
+        pinned: false,
+        counts: None,
+        environment: None,
+    };
+    write_meta(temp.path(), &meta).unwrap();
+    assert!(fs::metadata(temp.path().join(SIDECAR)).unwrap().len() > 2 * 1024 * 1024);
+    let read = read_meta(temp.path()).unwrap().unwrap();
+    assert_eq!(
+        (read.verdict.as_str(), read.planned.len()),
+        ("failed", planned.len())
+    );
+}
+
+#[test]
 fn sidecars_that_are_not_small_regular_files_are_not_read() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("results");
@@ -531,12 +564,12 @@ fn sidecars_that_are_not_small_regular_files_are_not_read() {
     for (run, extra) in [(&at_limit, 0), (&too_large, 1)] {
         write_run(run, None, true);
         let mut text = "verdict = \"passed\"\n#".to_owned();
-        text.push_str(&"x".repeat(64 * 1024 - text.len() + extra));
+        text.push_str(&"x".repeat(16 * 1024 * 1024 - text.len() + extra));
         fs::write(run.join(SIDECAR), text).unwrap();
     }
     assert_eq!(read_meta(&at_limit).unwrap().unwrap().verdict, "passed");
     let error = format!("{:#}", read_meta(&too_large).unwrap_err());
-    assert!(error.contains("larger than 64 KiB"), "{error}");
+    assert!(error.contains("larger than 16 MiB"), "{error}");
     #[cfg(unix)]
     {
         // A link to a valid sidecar elsewhere, and a FIFO no one writes to.

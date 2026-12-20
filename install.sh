@@ -3,8 +3,7 @@
 #
 # Downloads a release from GitHub, checks its SHA-256 and installs it.
 #
-#   Terminal UI:  curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh
-#   Desktop app:  curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh -s -- --gui
+#   curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh
 #
 # Run with --help for the options.
 set -eu
@@ -12,21 +11,17 @@ set -eu
 repo=${ROBOTRUN_REPO:-LucianCrainic/robotrun}
 version=${ROBOTRUN_VERSION:-}
 bin_dir=${ROBOTRUN_BIN_DIR:-$HOME/.local/bin}
-product=tui
 
 usage() {
     cat <<EOF
 Install RobotRun from https://github.com/$repo/releases
 
-Usage: install.sh [--gui] [--version X.Y.Z] [--bin-dir DIR]
+Usage: install.sh [--version X.Y.Z] [--bin-dir DIR]
 
-  --gui            Install the desktop app (RobotRun.app on macOS,
-                   a launcher entry on Linux) instead of the terminal UI
   --version X.Y.Z  Install this version instead of the latest release
   --bin-dir DIR    Where to put the command (default: ~/.local/bin)
 
-Environment: ROBOTRUN_VERSION, ROBOTRUN_BIN_DIR, ROBOTRUN_DOWNLOAD_URL,
-             ROBOTRUN_APP_DIR (macOS app folder, default /Applications or ~/Applications)
+Environment: ROBOTRUN_VERSION, ROBOTRUN_BIN_DIR, ROBOTRUN_DOWNLOAD_URL
 EOF
 }
 
@@ -39,8 +34,7 @@ need() { command -v "$1" >/dev/null 2>&1 || die "'$1' is required"; }
 
 while [ $# -gt 0 ]; do
     case $1 in
-    --gui) product=gui ;;
-    --tui) product=tui ;;
+    --tui) ;; # the only product; kept so older instructions still work
     --version)
         [ $# -ge 2 ] || die "--version needs a value"
         version=${2#v}
@@ -77,25 +71,22 @@ if [ "$os" = Darwin ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || ec
     arch=aarch64
 fi
 
-case $product-$os in
-tui-Linux) asset=robotrun-$arch-unknown-linux-musl.tar.gz ;;
-tui-Darwin) asset=robotrun-$arch-apple-darwin.tar.gz ;;
-gui-Linux) asset=robotrun-gui-$arch-unknown-linux-gnu.tar.gz ;;
-gui-Darwin) asset=robotrun-gui-macos-universal.tar.gz ;;
+case $os in
+Linux) asset=robotrun-$arch-unknown-linux-musl.tar.gz ;;
+Darwin) asset=robotrun-$arch-apple-darwin.tar.gz ;;
 *) die "unsupported system '$os' (RobotRun ships for macOS and Linux)" ;;
 esac
 
-# TUI and GUI are released under their own tags (tui-vX.Y.Z, gui-vX.Y.Z), so
-# GitHub's single "latest release" is not enough: take the newest stable tag
-# of this product. Pre-release tags (with a '-') are skipped.
+# Releases are tagged tui-vX.Y.Z. Take the newest stable one rather than
+# GitHub's "latest release"; pre-release tags (with a '-') are skipped.
 if [ -n "$version" ]; then
-    tag=$product-v$version
+    tag=tui-v$version
 else
     tag=$(curl -fsSL "https://api.github.com/repos/$repo/releases?per_page=100" |
-        grep -o "\"tag_name\": *\"$product-v[0-9][0-9.]*\"" |
+        grep -o "\"tag_name\": *\"tui-v[0-9][0-9.]*\"" |
         head -n 1 | sed 's/.*"\([^"]*\)"$/\1/') ||
         die "cannot list releases of $repo"
-    [ -n "$tag" ] || die "no $product release found at https://github.com/$repo/releases"
+    [ -n "$tag" ] || die "no release found at https://github.com/$repo/releases"
 fi
 
 tmp=$(mktemp -d)
@@ -122,54 +113,14 @@ tar -xzf "$tmp/$asset" -C "$tmp"
 unpacked=$tmp/${asset%.tar.gz}
 mkdir -p "$bin_dir"
 
-case $product-$os in
-tui-*)
-    cp "$unpacked/robotrun" "$bin_dir/robotrun.new"
-    chmod 755 "$bin_dir/robotrun.new"
-    mv -f "$bin_dir/robotrun.new" "$bin_dir/robotrun"
-    command_name=robotrun
-    say "installed $bin_dir/robotrun"
-    ;;
-gui-Darwin)
-    apps=${ROBOTRUN_APP_DIR:-/Applications}
-    [ -n "${ROBOTRUN_APP_DIR:-}" ] || [ -w "$apps" ] || apps=$HOME/Applications
-    mkdir -p "$apps"
-    rm -rf "$apps/RobotRun.app"
-    mv "$tmp/RobotRun.app" "$apps/RobotRun.app"
-    # curl sets no quarantine flag, but a copy fetched another way may carry one.
-    xattr -dr com.apple.quarantine "$apps/RobotRun.app" 2>/dev/null || true
-    ln -sf "$apps/RobotRun.app/Contents/MacOS/robotrun-gui" "$bin_dir/robotrun-gui"
-    command_name=robotrun-gui
-    say "installed $apps/RobotRun.app (open it from Launchpad or Spotlight)"
-    ;;
-gui-Linux)
-    share=${XDG_DATA_HOME:-$HOME/.local/share}
-    dest=$share/robotrun-gui
-    rm -rf "$dest"
-    mkdir -p "$dest" "$share/applications" "$share/icons/hicolor/512x512/apps"
-    cp -R "$unpacked/." "$dest/"
-    chmod 755 "$dest/robotrun-gui"
-    ln -sf "$dest/robotrun-gui" "$bin_dir/robotrun-gui"
-    cp "$dest/robotrun.png" "$share/icons/hicolor/512x512/apps/robotrun.png"
-    sed "s|^Exec=.*|Exec=$dest/robotrun-gui|" "$dest/robotrun-gui.desktop" \
-        >"$share/applications/robotrun-gui.desktop"
-    if command -v update-desktop-database >/dev/null 2>&1; then
-        update-desktop-database "$share/applications" 2>/dev/null || true
-    fi
-    command_name=robotrun-gui
-    say "installed $dest and a RobotRun entry in your applications menu"
-    missing=$(ldd "$dest/robotrun-gui" 2>/dev/null | awk '/not found/ { print $1 }' | tr '\n' ' ')
-    if [ -n "$missing" ] || ! (ldconfig -p 2>/dev/null | grep -q 'libvulkan\.so\.1'); then
-        say "the desktop app needs Vulkan, xkbcommon, Wayland/X11 and fontconfig libraries;"
-        say "on Debian/Ubuntu: sudo apt install libvulkan1 mesa-vulkan-drivers libxkbcommon-x11-0 libwayland-client0 libfontconfig1"
-        [ -z "$missing" ] || say "missing now: $missing"
-    fi
-    ;;
-esac
+cp "$unpacked/robotrun" "$bin_dir/robotrun.new"
+chmod 755 "$bin_dir/robotrun.new"
+mv -f "$bin_dir/robotrun.new" "$bin_dir/robotrun"
+say "installed $bin_dir/robotrun"
 
 case ":$PATH:" in
 *":$bin_dir:"*) ;;
-*) say "add $bin_dir to your PATH to run '$command_name' from a terminal: export PATH=\"$bin_dir:\$PATH\"" ;;
+*) say "add $bin_dir to your PATH to run 'robotrun' from a terminal: export PATH=\"$bin_dir:\$PATH\"" ;;
 esac
 if ! command -v robot >/dev/null 2>&1; then
     say "Robot Framework was not found on PATH; RobotRun needs it to run tests:"

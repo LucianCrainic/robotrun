@@ -1,0 +1,102 @@
+/* Design tokens: RobotRun's base palette, as CSS custom properties. `data-theme` on <html>
+   is `light` or `dark`; "system" resolves in App.tsx from prefers-color-scheme. */
+
+:root,
+:root[data-theme="light"] {
+  --canvas: #eef0f4;
+  --surface: #f8f9fb;
+  --raised: #ffffff;
+  --sunken: #f1f3f6;
+  --border: #e1e4ea;
+  --border-strong: #c9ced8;
+  --text: #1b1f24;
+  --muted: #5b6573;
+  --subtle: #8a93a1;
+  --accent: #4f5bd5;
+  --accent-soft: rgb(79 91 213 / 0.12);
+  --on-accent: #ffffff;
+  --hover: rgb(27 31 36 / 0.05);
+  --pass: #1a7f37;
+  --fail: #cf222e;
+  --skip: #bf8700;
+  --idle: #b4bcc8;
+  --pass-soft: rgb(26 127 55 / 0.12);
+  --fail-soft: rgb(207 34 46 / 0.12);
+  --skip-soft: rgb(191 135 0 / 0.12);
+  --running-soft: rgb(79 91 213 / 0.12);
+  --idle-soft: rgb(180 188 200 / 0.35);
+  --shadow: rgb(27 31 36 / 0.1);
+  --scrim: rgb(0 0 0 / 0.28);
+  --selection: rgb(79 91 213 / 0.28);
+  --scroll-thumb: rgb(91 101 115 / 0.35);
+  --scroll-thumb-hover: rgb(91 101 115 / 0.55);
+  /* Source highlighting */
+  --syn-header: #8250df;
+  --syn-setting: #0969da;
+  --syn-name: #1b1f24;
+  --syn-keyword: #4f5bd5;
+  --syn-argument: #3f4a58;
+  --syn-variable: #b35900;
+  --syn-comment: #8a93a1;
+  --syn-control: #cf222e;
+  --syn-tag: #1b7c83;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --canvas: #0b0e13;
+  --surface: #11151c;
+  --raised: #171c24;
+  --sunken: #0d1117;
+  --border: #232a35;
+  --border-strong: #313a47;
+  --text: #e6eaf0;
+  --muted: #98a2b3;
+  --subtle: #667085;
+  --accent: #8b93ff;
+  --accent-soft: rgb(139 147 255 / 0.16);
+  --on-accent: #0b0e13;
+  --hover: rgb(255 255 255 / 0.05);
+  --pass: #3fb950;
+  --fail: #f85149;
+  --skip: #d29922;
+  --idle: #3a4350;
+  --pass-soft: rgb(63 185 80 / 0.18);
+  --fail-soft: rgb(248 81 73 / 0.18);
+  --skip-soft: rgb(210 153 34 / 0.18);
+  --running-soft: rgb(139 147 255 / 0.18);
+  --idle-soft: rgb(58 67 80 / 0.35);
+  --shadow: rgb(0 0 0 / 0.45);
+  --scrim: rgb(0 0 0 / 0.55);
+  --selection: rgb(139 147 255 / 0.28);
+  --scroll-thumb: rgb(152 162 179 / 0.35);
+  --scroll-thumb-hover: rgb(152 162 179 / 0.55);
+  --syn-header: #d2a8ff;
+  --syn-setting: #79c0ff;
+  --syn-name: #e6eaf0;
+  --syn-keyword: #8b93ff;
+  --syn-argument: #c3cad5;
+  --syn-variable: #ffa657;
+  --syn-comment: #667085;
+  --syn-control: #ff7b72;
+  --syn-tag: #56d4dd;
+  color-scheme: dark;
+}
+
+:root {
+  --font-ui: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "Ubuntu", "Cantarell",
+    "Noto Sans", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", "Fira Code",
+    "DejaVu Sans Mono", Menlo, Consolas, monospace;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-lg: 18px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
+  --radius-panel: 10px;
+  --radius-sheet: 12px;
+  --radius-card: 8px;
+  --radius-row: 6px;
+  --radius-badge: 5px;
+}

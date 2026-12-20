@@ -1,0 +1,195 @@
+//! Messages from the browser. Each maps to exactly one core `Command`
+//! (front-ends send commands and nothing else, ADR 0001), plus a few host
+//! requests that are not session state (source text, opening a project).
+use robotrun_core::protocol::{Command, FilterField, Operator};
+use serde::Deserialize;
+use std::path::PathBuf;
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ClientMessage {
+    Command {
+        command: WireCommand,
+    },
+    /// Answered by a `source` message.
+    Source {
+        test: usize,
+    },
+    /// Switch to another project folder (refused during a run); `python`
+    /// is an interpreter or a virtual environment folder.
+    OpenProject {
+        path: String,
+        #[serde(default)]
+        python: Option<String>,
+    },
+    /// Answered by a `profiles` message.
+    Profiles,
+    SaveProfile {
+        #[serde(default)]
+        editing: Option<String>,
+        profile: crate::profiles::Profile,
+    },
+    RemoveProfile {
+        name: String,
+    },
+    /// Environments found for a suite folder; answered by `suiteEnvironments`.
+    DiscoverEnvironments {
+        path: String,
+    },
+    /// Pick a scope directly; the host cycles the session to it.
+    SetScope {
+        scope: String,
+    },
+    /// Answered by a `settings` message.
+    Settings,
+    /// Store the UI's preferences and pass them to every other browser;
+    /// `from` lets the sender skip its own echo.
+    SaveSettings {
+        settings: serde_json::Value,
+        #[serde(default)]
+        from: Option<String>,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum WireCommand {
+    ToggleExpanded { key: String },
+    SetExpanded { key: String, expanded: bool },
+    ExpandAll,
+    CollapseAll,
+    ToggleSelection { key: String },
+    SelectAllMatching,
+    ClearSelection,
+    CycleScope { forward: bool },
+    BeginFilterEdit,
+    SetFilterField { field: String, value: String },
+    AddTag { tag: String },
+    AppendOperator { operator: String },
+    RemoveLastTerm,
+    ClearFilter,
+    ApplyFilterEdit,
+    CancelFilterEdit,
+    ReviewSelection,
+    ReviewNode { key: String },
+    ReviewResult { index: usize },
+    ReviewFailed,
+    ReviewLastRun,
+    CloseReview,
+    ConfirmRun,
+    RequestCancel,
+    ConfirmCancel,
+    DismissCancel,
+    Refresh,
+    RefreshEnvironments,
+    SelectEnvironment { interpreter: PathBuf },
+    SelectRobotCommand,
+    RefreshHistory,
+    ViewRun { id: String },
+    FocusRun { id: String },
+    ResetResults,
+    MergeRuns { ids: Vec<String> },
+    TogglePin { id: String },
+    DeleteRuns { ids: Vec<String> },
+    ConfirmDelete,
+    DismissDelete,
+}
+
+impl WireCommand {
+    pub fn into_command(self) -> Result<Command, String> {
+        use WireCommand as W;
+        Ok(match self {
+            W::ToggleExpanded { key } => Command::ToggleExpanded { key },
+            W::SetExpanded { key, expanded } => Command::SetExpanded { key, expanded },
+            W::ExpandAll => Command::ExpandAll,
+            W::CollapseAll => Command::CollapseAll,
+            W::ToggleSelection { key } => Command::ToggleSelection { key },
+            W::SelectAllMatching => Command::SelectAllMatching,
+            W::ClearSelection => Command::ClearSelection,
+            W::CycleScope { forward } => Command::CycleScope { forward },
+            W::BeginFilterEdit => Command::BeginFilterEdit,
+            W::SetFilterField { field, value } => Command::SetFilterField {
+                field: match field.as_str() {
+                    "search" => FilterField::Search,
+                    "suite" => FilterField::Suite,
+                    "directory" => FilterField::Directory,
+                    "expression" => FilterField::Expression,
+                    other => return Err(format!("unknown filter field {other:?}")),
+                },
+                value,
+            },
+            W::AddTag { tag } => Command::AddTag { tag },
+            W::AppendOperator { operator } => Command::AppendOperator(match operator.as_str() {
+                "AND" => Operator::And,
+                "OR" => Operator::Or,
+                "NOT" => Operator::Not,
+                "(" => Operator::Open,
+                ")" => Operator::Close,
+                other => return Err(format!("unknown operator {other:?}")),
+            }),
+            W::RemoveLastTerm => Command::RemoveLastTerm,
+            W::ClearFilter => Command::ClearFilter,
+            W::ApplyFilterEdit => Command::ApplyFilterEdit,
+            W::CancelFilterEdit => Command::CancelFilterEdit,
+            W::ReviewSelection => Command::ReviewSelection,
+            W::ReviewNode { key } => Command::ReviewNode { key },
+            W::ReviewResult { index } => Command::ReviewResult { index },
+            W::ReviewFailed => Command::ReviewFailed,
+            W::ReviewLastRun => Command::ReviewLastRun,
+            W::CloseReview => Command::CloseReview,
+            W::ConfirmRun => Command::ConfirmRun,
+            W::RequestCancel => Command::RequestCancel,
+            W::ConfirmCancel => Command::ConfirmCancel,
+            W::DismissCancel => Command::DismissCancel,
+            W::Refresh => Command::Refresh,
+            W::RefreshEnvironments => Command::RefreshEnvironments,
+            W::SelectEnvironment { interpreter } => Command::SelectEnvironment { interpreter },
+            W::SelectRobotCommand => Command::SelectRobotCommand,
+            W::RefreshHistory => Command::RefreshHistory,
+            W::ViewRun { id } => Command::ViewRun { id },
+            W::FocusRun { id } => Command::FocusRun { id },
+            W::ResetResults => Command::ResetResults,
+            W::MergeRuns { ids } => Command::MergeRuns { ids },
+            W::TogglePin { id } => Command::TogglePin { id },
+            W::DeleteRuns { ids } => Command::DeleteRuns { ids },
+            W::ConfirmDelete => Command::ConfirmDelete,
+            W::DismissDelete => Command::DismissDelete,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_decode_from_tagged_json() {
+        let message: ClientMessage = serde_json::from_str(
+            r#"{"type":"command","command":{"kind":"setFilterField","field":"expression","value":"smoke AND NOT slow"}}"#,
+        )
+        .unwrap();
+        let ClientMessage::Command { command } = message else {
+            panic!("not a command")
+        };
+        assert_eq!(
+            command.into_command().unwrap(),
+            Command::SetFilterField {
+                field: FilterField::Expression,
+                value: "smoke AND NOT slow".into()
+            }
+        );
+    }
+
+    #[test]
+    fn unknown_fields_and_operators_are_errors_not_panics() {
+        let bad = WireCommand::SetFilterField {
+            field: "bogus".into(),
+            value: String::new(),
+        };
+        assert!(bad.into_command().is_err());
+        let bad = WireCommand::AppendOperator {
+            operator: "XOR".into(),
+        };
+        assert!(bad.into_command().is_err());
+    }
+}
