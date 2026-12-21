@@ -971,7 +971,7 @@ fn slowest(app: &App, data: &Data) -> Vec<Item> {
             previous = *at;
         }
     }
-    timed.sort_by(|a, b| b.1.cmp(&a.1));
+    timed.sort_by_key(|a| std::cmp::Reverse(a.1));
     timed
         .into_iter()
         .take(5)
@@ -1097,7 +1097,7 @@ fn pace(data: &Data, width: u16, height: usize) -> Vec<Line<'static>> {
             let mut sum = 0;
             for (status, end) in ends.iter_mut().enumerate() {
                 sum += bucket[status];
-                *end = if total == 0 { 0 } else { sum * height / total };
+                *end = (sum * height).checked_div(total).unwrap_or(0);
             }
             ends[2] = height;
             ends
