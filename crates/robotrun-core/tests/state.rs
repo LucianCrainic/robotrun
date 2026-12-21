@@ -34,6 +34,7 @@ fn sample_state() -> ProjectState {
         results_reset: true,
         collapsed: vec!["dir:tests/api".into()],
         rerun_failed: 1,
+        overrides: Default::default(),
         frontends: BTreeMap::from([("tui".into(), tui_table("stacked"))]),
     }
 }

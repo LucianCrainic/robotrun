@@ -30,10 +30,16 @@ pub enum Context {
     /// A filter field (the popup's or the explorer's search) in edit.
     FilterInput,
     Help,
+    /// The run environment editor (`E`).
+    Overrides,
+    /// A text field of the run environment editor in edit.
+    OverrideInput,
+    /// The list of other runs in progress (`a` in History).
+    Attach,
 }
 impl Context {
     /// Help-screen order.
-    pub const ALL: [Context; 14] = [
+    pub const ALL: [Context; 17] = [
         Context::Global,
         Context::Explorer,
         Context::Source,
@@ -47,6 +53,9 @@ impl Context {
         Context::Cancel,
         Context::Filters,
         Context::FilterInput,
+        Context::Overrides,
+        Context::OverrideInput,
+        Context::Attach,
         Context::Help,
     ];
     /// The help screen's group title.
@@ -66,6 +75,9 @@ impl Context {
             Context::Filters => "Filters",
             Context::FilterInput => "Filter text",
             Context::Help => "Help",
+            Context::Overrides => "Run environment",
+            Context::OverrideInput => "Run environment text",
+            Context::Attach => "Runs in progress",
         }
     }
 }
@@ -167,6 +179,8 @@ pub enum Action {
     Copy,
     /// `M`: monitor mode.
     OpenMonitor,
+    /// The run environment editor.
+    OpenOverrides,
     /// `A`: how many times failures are rerun automatically.
     CycleRerun,
     // ---- movement, read by the context ----
@@ -220,6 +234,30 @@ pub enum Action {
     // ---- stop dialog ----
     StopRun,
     KeepRunning,
+    /// Quit, and the run goes on (ADR 0003 D6).
+    LeaveRunning,
+    // ---- run environment ----
+    CloseOverrides,
+    /// Switch between the next-run and every-run layers.
+    OverridesScope,
+    OverridesOnlyChanged,
+    OverridesAdd,
+    OverridesEdit,
+    OverridesUnset,
+    /// Remove the row's override from the layer.
+    OverridesReset,
+    /// Remove every override of the layer.
+    OverridesClear,
+    /// Remove every override of both layers.
+    OverridesRestore,
+    InputType,
+    InputErase,
+    InputApply,
+    InputCancel,
+    // ---- runs in progress ----
+    OpenAttach,
+    AttachRun,
+    CloseAttach,
     // ---- filters ----
     CancelFilters,
     ApplyFilters,
@@ -265,6 +303,14 @@ pub enum When {
     Merging,
     /// The open review has a scope to change (not a fixed target).
     Scoped,
+    /// The stop dialog was opened by quitting.
+    Quitting,
+    /// Other runs of the project are in progress.
+    LiveRuns,
+    /// The editor's cursor is on an environment variable.
+    EnvRow,
+    /// The editor's text field filters the variables.
+    Searching,
 }
 impl When {
     pub fn holds(self, app: &App) -> bool {
@@ -291,6 +337,17 @@ impl When {
             When::Scoped => session
                 .review()
                 .is_some_and(|review| review.target.is_none()),
+            When::Quitting => session.cancel_prompt().is_some_and(|prompt| prompt.quit),
+            When::LiveRuns => !session.live_runs().is_empty(),
+            When::EnvRow => (app.overrides.as_ref()).is_some_and(|view| {
+                matches!(
+                    app.override_rows().get(view.cursor),
+                    Some(crate::app::overrides::Row::Env(_))
+                )
+            }),
+            When::Searching => (app.overrides.as_ref())
+                .and_then(|view| view.input.as_ref())
+                .is_some_and(|input| input.target == crate::app::overrides::Target::Search),
         }
     }
 }
@@ -580,6 +637,15 @@ pub static BINDINGS: &[Binding] = &[
         "",
         When::Running,
     ),
+    f(
+        C::Global,
+        &[Ch('E')],
+        A::OpenOverrides,
+        "run env",
+        11,
+        "",
+        When::ExplorerFocused,
+    ),
     b(
         C::Global,
         &[Ch('A')],
@@ -758,6 +824,15 @@ pub static BINDINGS: &[Binding] = &[
         8,
         "l",
         When::Always,
+    ),
+    f(
+        C::HistoryList,
+        &[Ch('a')],
+        A::OpenAttach,
+        "attach",
+        2,
+        "",
+        When::LiveRuns,
     ),
     b(C::HistoryList, &[Ch('j'), Code(Down)], A::Down, "move", 0),
     b(C::HistoryList, &[Ch('k'), Code(Up)], A::Up, "move", 0),
@@ -1012,10 +1087,19 @@ pub static BINDINGS: &[Binding] = &[
     ),
     f(
         C::Cancel,
+        &[Ch('l')],
+        A::LeaveRunning,
+        "quit, leave it running",
+        2,
+        "l",
+        When::Quitting,
+    ),
+    f(
+        C::Cancel,
         &[Code(Esc), Ch('n')],
         A::KeepRunning,
         "keep running",
-        2,
+        3,
         "Esc/n",
         When::Always,
     ),
@@ -1184,6 +1268,185 @@ pub static BINDINGS: &[Binding] = &[
     b(C::Help, &[Ch('g'), Code(Home)], A::Top, "top", 0),
     b(C::Help, &[Ch('G'), Code(End)], A::Bottom, "bottom", 0),
     b(C::Help, &[Ctrl('c')], A::Quit, "quit", 0),
+    // ---- run environment ----
+    f(
+        C::Overrides,
+        &[Code(Enter)],
+        A::OverridesEdit,
+        "edit",
+        1,
+        "",
+        When::Always,
+    ),
+    f(
+        C::Overrides,
+        &[Code(Tab)],
+        A::OverridesScope,
+        "next run / every run",
+        2,
+        "",
+        When::Always,
+    ),
+    f(
+        C::Overrides,
+        &[Ch('a')],
+        A::OverridesAdd,
+        "add variable",
+        3,
+        "",
+        When::Always,
+    ),
+    f(
+        C::Overrides,
+        &[Ch('u')],
+        A::OverridesUnset,
+        "unset",
+        5,
+        "",
+        When::EnvRow,
+    ),
+    f(
+        C::Overrides,
+        &[Ch('x')],
+        A::OverridesReset,
+        "reset",
+        6,
+        "",
+        When::Always,
+    ),
+    f(
+        C::Overrides,
+        &[Ch('/')],
+        A::Search,
+        "filter",
+        7,
+        "",
+        When::Always,
+    ),
+    f(
+        C::Overrides,
+        &[Ch('o')],
+        A::OverridesOnlyChanged,
+        "only overridden",
+        8,
+        "",
+        When::Always,
+    ),
+    f(
+        C::Overrides,
+        &[Ch('C')],
+        A::OverridesClear,
+        "clear this layer",
+        10,
+        "",
+        When::Always,
+    ),
+    b(
+        C::Overrides,
+        &[Ch('X')],
+        A::OverridesRestore,
+        "restore original (clear both layers)",
+        0,
+    ),
+    f(
+        C::Overrides,
+        &[Ch('j'), Code(Down)],
+        A::Down,
+        "move",
+        9,
+        "j/k",
+        When::Always,
+    ),
+    b(C::Overrides, &[Ch('k'), Code(Up)], A::Up, "move", 0),
+    b(C::Overrides, &[Code(PageDown)], A::PageDown, "page", 0),
+    b(C::Overrides, &[Code(PageUp)], A::PageUp, "page", 0),
+    b(C::Overrides, &[Ch('g'), Code(Home)], A::Top, "top", 0),
+    b(C::Overrides, &[Ch('G'), Code(End)], A::Bottom, "bottom", 0),
+    f(
+        C::Overrides,
+        &[Ch('?')],
+        A::OpenHelp,
+        "help",
+        11,
+        "",
+        When::Always,
+    ),
+    f(
+        C::Overrides,
+        &[Code(Esc), Ch('E'), Ch('q')],
+        A::CloseOverrides,
+        "close",
+        4,
+        "Esc",
+        When::Always,
+    ),
+    b(C::Overrides, &[Ctrl('c')], A::Quit, "quit", 0),
+    // ---- run environment text ----
+    f(
+        C::OverrideInput,
+        &[Code(Enter)],
+        A::InputApply,
+        "apply",
+        1,
+        "",
+        When::Always,
+    )
+    .or(When::Searching, "done"),
+    f(
+        C::OverrideInput,
+        &[Code(Esc)],
+        A::InputCancel,
+        "cancel",
+        2,
+        "",
+        When::Always,
+    )
+    .or(When::Searching, "clear the filter"),
+    b(
+        C::OverrideInput,
+        &[Code(Backspace)],
+        A::InputErase,
+        "erase",
+        0,
+    ),
+    f(
+        C::OverrideInput,
+        &[AnyChar],
+        A::InputType,
+        "text",
+        3,
+        "type",
+        When::Always,
+    ),
+    // ---- runs in progress ----
+    f(
+        C::Attach,
+        &[Code(Enter)],
+        A::AttachRun,
+        "attach",
+        1,
+        "",
+        When::Always,
+    ),
+    f(
+        C::Attach,
+        &[Ch('j'), Code(Down), Ctrl('n')],
+        A::Down,
+        "move",
+        2,
+        "↑/↓",
+        When::Always,
+    ),
+    b(C::Attach, &[Ch('k'), Code(Up), Ctrl('p')], A::Up, "move", 0),
+    f(
+        C::Attach,
+        &[Code(Esc), Ch('q')],
+        A::CloseAttach,
+        "close",
+        3,
+        "Esc",
+        When::Always,
+    ),
 ];
 
 /// The first binding of `contexts` (in order) whose keys match `key`.

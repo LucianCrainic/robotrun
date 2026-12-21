@@ -76,6 +76,13 @@ follow_running = true
 mouse = false
 # When a run finishes: "off", "bell" (terminal bell) or "osc" (desktop notification, OSC 9).
 notify = "off"
+# Explorer order of directories and suite files: "lexical" (by character code, T10 before T2),
+# "natural" (T2 before T10) or "modified" (by modification time). Tests keep their source order.
+sort = "lexical"
+# Reverse the order (with "modified": newest first).
+sort_descending = false
+# Directories before suite files, whatever the sort.
+directories_first = true
 
 # Colors, laid out as Alacritty's [colors]. RobotRun draws with your
 # terminal's palette; a color set here ("#rrggbb" or "0xrrggbb") replaces that
@@ -118,6 +125,14 @@ pub struct Config {
     pub python_paths: Vec<PathBuf>,
     pub variables: Vec<String>,
     pub extra_args: Vec<String>,
+    /// `--listener` values (from execution overrides).
+    pub listeners: Vec<String>,
+    /// Robot tag patterns the planner applies itself (from execution overrides).
+    pub include_tags: Vec<String>,
+    pub exclude_tags: Vec<String>,
+    /// Environment changes for the child only, by name: `None` removes it
+    /// (from execution overrides, see `overrides::env_changes`).
+    pub env: Vec<(String, Option<String>)>,
     /// `[environments]`.
     pub environments: EnvironmentsConfig,
     /// `history.keep`: runs kept when a run starts; 0 keeps every run.
@@ -497,6 +512,10 @@ impl Default for Config {
             python_paths: vec![],
             variables: vec![],
             extra_args: vec![],
+            listeners: vec![],
+            include_tags: vec![],
+            exclude_tags: vec![],
+            env: vec![],
             environments: EnvironmentsConfig::default(),
             history_keep: 100,
             executable_override: false,
@@ -651,6 +670,10 @@ impl Config {
             python_paths,
             variables,
             extra_args,
+            listeners: vec![],
+            include_tags: vec![],
+            exclude_tags: vec![],
+            env: vec![],
             environments: EnvironmentsConfig {
                 auto_detect: environments.auto_detect,
                 search_paths: environments.search_paths,

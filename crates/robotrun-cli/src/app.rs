@@ -18,6 +18,7 @@ use robotrun_core::{
     },
     filter::Filter,
     model::{Project, Test},
+    overrides::OverrideScope,
     protocol::{Command, CoreEvent, Effect, FilterField, Notice, RunOutcome},
     session::{Restore, Session},
     tree::{Node, NodeKind},
@@ -32,11 +33,13 @@ pub mod history;
 pub mod layout;
 pub mod monitor;
 mod mouse;
+pub mod overrides;
 pub mod picker;
 
 pub use history::{HistoryFocus, HistoryView, Opener};
 pub use layout::LayoutView;
 pub use monitor::MonitorView;
+pub use overrides::OverridesView;
 pub use picker::PickerView;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +141,10 @@ pub struct App {
     pub history: HistoryView,
     /// `Some` while the environment picker is open.
     pub picker: Option<PickerView>,
+    /// `Some` while the run environment editor is open (`E`).
+    pub overrides: Option<OverridesView>,
+    /// `Some(cursor)` while the list of runs in progress is open (`a` in History).
+    pub attach: Option<usize>,
     pub layout: LayoutView,
     /// What monitor mode records of the active run.
     pub monitor: MonitorView,
@@ -195,6 +202,8 @@ impl App {
             dialog_scroll: 0,
             history: HistoryView::default(),
             picker: None,
+            overrides: None,
+            attach: None,
             notice: "Select tests with Space · r reviews a run · ? shows help".into(),
             toast: None,
             flashes: HashMap::new(),
@@ -210,6 +219,12 @@ impl App {
             delete_shown: false,
             prompt_deferred: false,
         };
+        // The explorer's order (`[tui] sort`…); the default keeps the session's.
+        let sort = app.tui.tree_sort();
+        app.session.apply(
+            robotrun_core::protocol::Command::SetTreeSort(sort),
+            Instant::now(),
+        );
         app.init_layout();
         app
     }
@@ -478,6 +493,10 @@ impl App {
                 self.picker_paste(&text);
                 vec![]
             }
+            Context::OverrideInput => {
+                self.overrides_paste(&text);
+                vec![]
+            }
             _ => vec![],
         };
         self.apply(commands, now)
@@ -506,6 +525,7 @@ impl App {
             }
         }
         self.clamp_history();
+        self.refresh_overrides();
         self.open_deferred_prompt();
         out
     }
@@ -659,6 +679,18 @@ impl App {
         if self.picker.is_some() {
             return vec![Context::Picker];
         }
+        if self.attach.is_some() {
+            return vec![Context::Attach];
+        }
+        if self.view != View::Help
+            && let Some(view) = &self.overrides
+        {
+            return vec![if view.input.is_some() {
+                Context::OverrideInput
+            } else {
+                Context::Overrides
+            }];
+        }
         match self.view {
             View::Help => return vec![Context::Help],
             View::Filters => return vec![Context::Filters],
@@ -690,6 +722,8 @@ impl App {
             Context::Picker => "ENVIRONMENT",
             Context::Help => "HELP",
             Context::Monitor => "MONITOR",
+            Context::Overrides | Context::OverrideInput => "RUN ENV",
+            Context::Attach => "ATTACH",
             Context::Filters => "FILTERS",
             Context::Explorer | Context::Global => "EXPLORER",
             Context::Source => "SOURCE",
@@ -738,18 +772,39 @@ impl App {
             Context::Explorer => self.explorer(action),
             Context::Source => self.source(action),
             Context::Output => self.output(action),
+            Context::HistoryList if action == Action::OpenAttach => {
+                self.open_attach();
+                vec![]
+            }
             Context::HistoryList | Context::HistoryDetail => self.history_action(action),
             Context::Picker => self.picker_action(action, key),
             Context::DeleteConfirm => self.delete_confirm(action),
             Context::Review => self.review(action),
             Context::Cancel => match action {
                 Action::StopRun => vec![Command::ConfirmCancel],
+                // Only quitting leaves the run going; the stop dialog stays.
+                Action::LeaveRunning if self.session.cancel_prompt().is_some_and(|p| p.quit) => {
+                    vec![Command::QuitLeavingRun]
+                }
+                Action::LeaveRunning => vec![],
                 _ => vec![Command::DismissCancel],
             },
             Context::Filters => self.filters(action),
             Context::FilterInput => self.filter_input(action, key),
             Context::Help => self.help(action),
             Context::Monitor => self.monitor_action(action),
+            Context::Overrides => match action {
+                Action::OpenHelp => {
+                    self.view = View::Help;
+                    self.help_back = View::Explorer;
+                    self.help_scroll = 0;
+                    vec![]
+                }
+                Action::Quit => vec![Command::Quit],
+                _ => self.overrides_action(action),
+            },
+            Context::OverrideInput => self.override_input_action(action, key),
+            Context::Attach => self.attach_action(action),
         }
     }
 
@@ -793,6 +848,7 @@ impl App {
                 self.help_scroll = 0;
             }
             Action::OpenMonitor => self.view = View::Monitor,
+            Action::OpenOverrides => self.open_overrides(),
             Action::CycleRerun => return self.cycle_rerun(),
             Action::ShowPane(pane) => {
                 self.show_pane(pane);
@@ -1257,7 +1313,10 @@ pub fn is_error(notice: &Notice) -> bool {
         | Notice::RunUnavailable { .. }
         | Notice::HistoryFailed { .. }
         | Notice::StateUnreadable { .. }
-        | Notice::StateSaveFailed { .. } => true,
+        | Notice::StateSaveFailed { .. }
+        | Notice::OverridesInvalid { .. }
+        | Notice::AdoptFailed { .. }
+        | Notice::LiveRunUnreadable { .. } => true,
         Notice::RunsDeleted { errors, .. } => !errors.is_empty(),
         _ => false,
     }
@@ -1296,6 +1355,53 @@ pub fn notice_text(notice: &Notice) -> String {
         }
         Notice::NoFailuresToRerun => "No uniquely associated failed tests to rerun".into(),
         Notice::NoPreviousRun => "No previous execution to rerun".into(),
+        Notice::OverridesSet { scope } => match scope {
+            OverrideScope::Persistent => "Saved overrides updated: every run uses them".into(),
+            OverrideScope::Run => "Next-run overrides updated".into(),
+        },
+        Notice::OverridesReset { scope } => match scope {
+            Some(OverrideScope::Persistent) => "Saved overrides cleared".into(),
+            Some(OverrideScope::Run) => "Next-run overrides cleared".into(),
+            None => "Overrides cleared: runs use the configuration as it is".into(),
+        },
+        Notice::OverridesInvalid { error } => format!("Overrides not applied: {error}"),
+        Notice::RunAdopted {
+            label,
+            running,
+            owner,
+        } => {
+            let label = if label.is_empty() {
+                "a run"
+            } else {
+                label.as_str()
+            };
+            match (running, owner) {
+                (true, true) => format!("Reconnected to {label}, still running"),
+                (true, false) => {
+                    format!("Watching {label}, still running; another RobotRun records it")
+                }
+                (false, _) => format!("{label} finished while RobotRun was closed"),
+            }
+        }
+        Notice::AdoptFailed { error } => format!("Cannot reconnect to the run: {error}"),
+        Notice::LeavingRun => "The run goes on: the next RobotRun reconnects to it".into(),
+        Notice::RunsRecovered { count } => format!(
+            "{count} run{} that ended while RobotRun was closed {} in History",
+            plural(*count),
+            if *count == 1 { "is" } else { "are" }
+        ),
+        Notice::LiveRunUnreadable { id, reason } => {
+            format!("Run {id} cannot be recovered: {reason}")
+        }
+        Notice::OtherRunsInProgress { count } => format!(
+            "{count} other run{} of this project {} in progress · 3 History, then a, attaches to one",
+            plural(*count),
+            if *count == 1 { "is" } else { "are" }
+        ),
+        Notice::RunOverridesApplied { count } => format!(
+            "This run uses {count} next-run override{}; the next run has none",
+            plural(*count)
+        ),
         Notice::RerunFailedSet { attempts: 0 } => "Failed tests are not rerun automatically".into(),
         Notice::RerunFailedSet { attempts } => format!(
             "Failures rerun automatically, up to {attempts} time{}",

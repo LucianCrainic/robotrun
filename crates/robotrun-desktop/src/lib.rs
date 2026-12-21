@@ -97,23 +97,29 @@ impl Running {
     /// Stop serving, cancel and reap any run, and let the project state save
     /// land (at most ~12 s).
     pub async fn shutdown(self) {
+        self.close(false).await;
+    }
+
+    /// Stop serving and leave any run going: the next RobotRun reconnects to
+    /// it (ADR 0003 D6). The project state save lands first.
+    pub async fn detach(self) {
+        self.close(true).await;
+    }
+
+    async fn close(self, leave_run: bool) {
         let _ = self.stop.send(());
         let _ = tokio::time::timeout(Duration::from_secs(2), self.server).await;
         let (done, wait) = oneshot::channel();
-        if self
-            .requests
-            .send(host::Request::Shutdown(done))
-            .await
-            .is_ok()
-        {
+        let request = host::Request::Shutdown { done, leave_run };
+        if self.requests.send(request).await.is_ok() {
             let _ = tokio::time::timeout(Duration::from_secs(12), wait).await;
         }
     }
 
-    /// Serve until `signal` completes, then shut down.
+    /// Serve until `signal` completes, then shut down leaving any run going.
     pub async fn serve_until(self, signal: impl std::future::Future<Output = ()>) {
         signal.await;
-        self.shutdown().await;
+        self.detach().await;
     }
 }
 

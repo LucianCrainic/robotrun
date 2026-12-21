@@ -16,6 +16,7 @@ pub mod execution;
 pub mod filter;
 pub mod history;
 pub mod model;
+pub mod overrides;
 pub mod protocol;
 pub mod session;
 pub mod startup;

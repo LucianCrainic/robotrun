@@ -1,7 +1,10 @@
 //! The TUI's own `[tui]` section (ADR 0002 D2, §4) and the configuration
 //! commands `--init-config` and `--print-config`.
 use anyhow::{Context, Result, anyhow};
-use robotrun_core::config::{Accent, Config, DEFAULT_FILE, IconStyle};
+use robotrun_core::{
+    config::{Accent, Config, DEFAULT_FILE, IconStyle},
+    tree::{SortBy, TreeSort},
+};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use std::{ops::RangeInclusive, path::Path};
 
@@ -55,6 +58,12 @@ pub struct TuiConfig {
     /// needs Shift, or Option in iTerm2).
     pub mouse: bool,
     pub notify: Notify,
+    /// The explorer's order of directories and suite files (tests keep their
+    /// source order): `natural`, `lexical` or `modified`.
+    pub sort: SortBy,
+    pub sort_descending: bool,
+    /// Directories before suite files, whatever the sort.
+    pub directories_first: bool,
     /// The palette to draw with; empty, the terminal's own.
     #[serde(skip_serializing_if = "Colors::is_empty")]
     pub colors: Colors,
@@ -181,6 +190,9 @@ impl Default for TuiConfig {
             follow_running: true,
             mouse: false,
             notify: Notify::Off,
+            sort: TreeSort::default().by,
+            sort_descending: TreeSort::default().descending,
+            directories_first: TreeSort::default().directories_first,
             colors: Colors::default(),
         }
     }
@@ -245,6 +257,15 @@ impl TuiConfig {
             Some(table) => Self::deserialize(table.clone())
                 .map_err(|error| anyhow!("Invalid configuration [tui]: {}", error.message())),
             None => Ok(Self::default()),
+        }
+    }
+
+    /// The explorer's order.
+    pub fn tree_sort(&self) -> TreeSort {
+        TreeSort {
+            by: self.sort,
+            descending: self.sort_descending,
+            directories_first: self.directories_first,
         }
     }
 

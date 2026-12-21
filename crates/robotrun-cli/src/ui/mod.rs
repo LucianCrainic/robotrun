@@ -18,6 +18,7 @@ mod monitor;
 pub mod mouse;
 pub mod osc;
 mod output;
+mod overrides;
 pub mod picker;
 #[cfg(test)]
 mod render_tests;
@@ -161,7 +162,8 @@ pub fn dispatch(
     Ok(exit)
 }
 
-/// The terminating signals that end the session like a confirmed quit.
+/// The terminating signals end the session like a quit that leaves the run
+/// going (ADR 0003 D6): the next RobotRun reconnects to it.
 struct Signals {
     listeners: Vec<(i32, tokio::signal::unix::Signal)>,
 }
@@ -230,8 +232,13 @@ pub async fn run_with_filter(
         }
     }
     let result = event_loop(&mut terminal, &mut app, &engine, &mut events, &mut signals).await;
-    // Reap the process before the Tokio runtime and terminal ownership are released.
-    engine.shutdown().await;
+    // Reap the process before the Tokio runtime and terminal ownership are
+    // released. After a failure the run is left going, as after a crash.
+    if result.is_err() {
+        engine.detach().await;
+    } else {
+        engine.shutdown().await;
+    }
     match result? {
         Ended::Exit => Ok(()),
         Ended::Signal(signal) => Err(Interrupted(signal).into()),
@@ -313,10 +320,10 @@ async fn event_loop(
                 dirty = true;
                 vec![]
             }
-            // Quit and confirm the stop: the state is saved when idle, a run
-            // is cancelled; `Engine::shutdown` then reaps it.
+            // Quit leaving the run going: the state is saved, a run is
+            // detached (not stopped); `Engine::shutdown` then lets it be.
             signal = signals.recv() => {
-                let effects = app.apply(vec![Command::Quit, Command::ConfirmCancel], Instant::now());
+                let effects = app.apply(vec![Command::QuitLeavingRun], Instant::now());
                 dispatch(terminal.backend_mut(), &mut app.escapes, effects, |effect| {
                     engine.execute(effect)
                 })
@@ -359,6 +366,10 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App) {
         if let Some(detail) = areas.detail {
             chrome::detail(frame, app, detail);
         }
+    }
+    // The run environment editor covers the body; help still opens over it.
+    if app.overrides.is_some() && !app.monitor_open() {
+        overrides::render(frame, app, areas.body);
     }
     // Header and body; the footer stays lit, since it drives the modal.
     let screen = Rect {

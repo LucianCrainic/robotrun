@@ -179,8 +179,8 @@ export function SuiteForm(props: {
         <button
           className="btn primary"
           type="button"
-          disabled={!ready || active}
-          title={active ? "Stop the run before opening another test suite" : undefined}
+          disabled={!ready}
+          title={active ? "The run goes on; reopening its suite reconnects to it" : undefined}
           onClick={() => save(true)}
         >
           <Play size={13} /> Save and open
@@ -241,8 +241,8 @@ export function SuiteList(props: { onEdit: (profile: ProfileView) => void; onOpe
             <>
               <button
                 className="btn sm primary"
-                disabled={!!p.problem || active}
-                title={active ? "Stop the run before opening another test suite" : (p.problem ?? undefined)}
+                disabled={!!p.problem}
+                title={active ? "The run goes on; reopening its suite reconnects to it" : (p.problem ?? undefined)}
                 onClick={() => {
                   openSuite(p);
                   props.onOpen?.();

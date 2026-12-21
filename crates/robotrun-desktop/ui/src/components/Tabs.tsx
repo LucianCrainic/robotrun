@@ -21,6 +21,7 @@ import {
   Undo2,
   X,
   Info,
+  Radio,
 } from "lucide-react";
 import type { HistoryEntry } from "../protocol";
 import { artifactUrl, countRoles } from "../derive";
@@ -400,6 +401,34 @@ function History() {
           <RefreshCw size={14} />
         </button>
       </div>
+      {s.run.adopted && s.run.active && (
+        <div className="history-adopted" role="status">
+          <Radio size={13} />
+          {s.run.adopted.owner
+            ? "Reconnected to a run started before this window opened: it is recorded here when it ends."
+            : "Watching a run another RobotRun records: stopping it here still stops it."}
+        </div>
+      )}
+      {(s.history.live ?? []).length > 0 && (
+        <div className="history-live">
+          <span className="history-live-title">In progress, not watched here</span>
+          {s.history.live.map((run) => (
+            <div className="history-live-row" key={run.id}>
+              <Radio size={13} />
+              <span className="history-live-label">{run.label || run.id}</span>
+              <span className="history-live-meta">{ago(run.startedMs)}</span>
+              <button
+                className="btn sm"
+                disabled={s.run.active || s.run.adopting}
+                title={s.run.active ? "Wait for the active run to finish" : "Show this run's progress and console here"}
+                onClick={() => command({ kind: "attachRun", id: run.id })}
+              >
+                Attach
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       {entries.length === 0 ? (
         <div className="empty">
           <HistoryIcon size={26} />

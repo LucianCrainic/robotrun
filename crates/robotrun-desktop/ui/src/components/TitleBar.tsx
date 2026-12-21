@@ -152,8 +152,8 @@ function SuiteSwitcher(props: { label: string; busy: boolean; root: string }) {
               key={p.name}
               role="menuitemradio"
               aria-checked={p.open}
-              disabled={!!p.problem || (active && !p.open)}
-              title={p.problem ?? (active && !p.open ? "Stop the run before switching" : p.root)}
+              disabled={!!p.problem}
+              title={p.problem ?? (active && !p.open ? "The run goes on; reopening this suite reconnects to it" : p.root)}
               onClick={() => {
                 if (!p.open) openSuite(p);
                 setOpen(false);

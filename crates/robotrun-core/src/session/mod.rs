@@ -26,6 +26,8 @@ use std::{
 
 mod environments;
 mod history;
+mod live;
+mod overrides;
 mod state;
 
 /// A run of something other than the selection: one test, one node, or the
@@ -119,6 +121,8 @@ pub struct RunState {
     tracker: ProgressTracker,
     /// Per result: the project test `result_by_id` maps to it.
     result_tests: Vec<Option<usize>>,
+    /// Set for a run this session adopted rather than started (ADR 0003 D5).
+    pub adoption: Option<live::Adoption>,
 }
 impl RunState {
     /// The run's verdict, most important first.
@@ -158,6 +162,7 @@ impl RunState {
             carried: HashMap::new(),
             tracker: ProgressTracker::default(),
             result_tests: vec![],
+            adoption: None,
         }
     }
     pub fn active(&self) -> bool {
@@ -185,6 +190,9 @@ pub struct Restore {
     /// instead. It becomes `environment_warning` only while runs use
     /// `robot.command` (resolution fell back to `PATH`).
     pub command_warning: Option<String>,
+    /// Look for runs a previous RobotRun left running or unrecorded, and
+    /// adopt one (ADR 0003 D5). The front-ends set it; embedders opt in.
+    pub live_runs: bool,
 }
 
 /// The applied filter state restored when a filter edit is cancelled.
@@ -232,6 +240,18 @@ pub struct Session {
     /// Run ids of the current chain: the user's run, then each automatic
     /// rerun; merged into one run when the chain ends.
     rerun_chain: Vec<String>,
+    /// Run overrides for the next run the user starts (`overrides.rs`).
+    run_overrides: crate::overrides::Overrides,
+    /// The run overrides the current chain took, for its automatic reruns.
+    chain_overrides: crate::overrides::Overrides,
+    // Live runs (`live.rs`)
+    /// Running runs of the project this session does not watch.
+    live_runs: Vec<crate::execution::live::LiveRun>,
+    /// The run `AdoptRun` was sent for, until `RunAdopted` or `AdoptFailed`.
+    adopting: Option<PathBuf>,
+    /// `FinalizeRun`s not answered yet, and how many recorded a run.
+    finalizing: usize,
+    recovered: usize,
     /// Entries inserted at `Finished` whose `RunRecorded` has not arrived.
     unrecorded: HashSet<String>,
     /// Run ids awaiting `ConfirmDelete`.
@@ -295,6 +315,12 @@ impl Session {
             run_label: String::new(),
             rerun_attempt: 0,
             rerun_chain: vec![],
+            run_overrides: Default::default(),
+            chain_overrides: Default::default(),
+            live_runs: vec![],
+            adopting: None,
+            finalizing: 0,
+            recovered: 0,
             unrecorded: HashSet::new(),
             pending_delete: None,
             meta_updates: HashMap::new(),
@@ -317,10 +343,14 @@ impl Session {
             discovery,
             notices,
             command_warning,
+            live_runs,
         } = restore;
         let mut effects = self.restore_state(state_path, state, state_warning, notices, now);
         effects.extend(self.restore_environments(discovery, command_warning, now));
         effects.extend(self.restore_history(now));
+        if live_runs {
+            effects.push(self.discover_live_runs());
+        }
         effects
     }
 
@@ -345,6 +375,9 @@ impl Session {
                 let mut effects = notify(Notice::CollapsedAll);
                 effects.extend(self.expansion_changed());
                 return effects;
+            }
+            Command::SetTreeSort(sort) => {
+                self.tree.set_sort(&self.project, sort);
             }
             Command::ToggleSelection { key } => return self.toggle_selection(&key),
             Command::SelectAllMatching => {
@@ -431,6 +464,10 @@ impl Session {
                 effects.extend(self.save_state());
                 return effects;
             }
+            Command::SetOverrides { scope, overrides } => {
+                return self.set_overrides(scope, *overrides);
+            }
+            Command::ResetOverrides { scope } => return self.reset_overrides(scope),
             Command::RequestCancel => {
                 if self.run.active() {
                     self.cancel_prompt = Some(CancelPrompt { quit: false });
@@ -443,6 +480,8 @@ impl Session {
                 }
             }
             Command::DismissCancel => self.cancel_prompt = None,
+            Command::QuitLeavingRun => return self.quit_leaving_run(),
+            Command::AttachRun { id } => return self.attach_run(&id),
             Command::Quit => {
                 if !self.run.active() {
                     let mut effects = self.save_state();
@@ -551,6 +590,11 @@ impl Session {
             | CoreEvent::EnvironmentProbed { .. }
             | CoreEvent::EnvironmentChecked { .. }) => self.handle_environments(event, now),
             event @ CoreEvent::StateSaved { .. } => self.handle_state(event, now),
+            event @ (CoreEvent::LiveRuns(_)
+            | CoreEvent::RunAdopted(_)
+            | CoreEvent::AdoptFailed { .. }
+            | CoreEvent::RunOwnership { .. }
+            | CoreEvent::RunFinalized { .. }) => self.handle_live(event, now),
         }
     }
 
@@ -858,7 +902,7 @@ impl Session {
         notify(notice)
     }
     fn open_confirmation(&mut self, target: Option<RunTarget>) -> Vec<Effect> {
-        if self.run.active() {
+        if self.busy() {
             return vec![Effect::Notify(Notice::RunAlreadyActive), Effect::ShowOutput];
         }
         self.update_preview(target)
@@ -951,7 +995,7 @@ impl Session {
     /// Review a run of every test with the project scope (no selectors), as a
     /// target: the review's scope is fixed and the session's scope stays.
     fn review_project(&mut self) -> Vec<Effect> {
-        if self.run.active() {
+        if self.busy() {
             return vec![Effect::Notify(Notice::RunAlreadyActive), Effect::ShowOutput];
         }
         let ids: HashSet<String> = (self.project.tests.iter()).map(|t| t.id.clone()).collect();
@@ -985,13 +1029,25 @@ impl Session {
     }
     /// Review a fresh copy of the last plan; it keeps the current notice.
     fn review_last_run(&mut self) -> Vec<Effect> {
-        if self.run.active() {
+        if self.busy() {
             return notify(Notice::RunAlreadyActive);
         }
         let Some(previous) = &self.run.last_plan else {
             return notify(Notice::NoPreviousRun);
         };
-        match previous.fresh_run() {
+        // An adopted run's plan has its secrets masked: plan its tests anew.
+        let next = if previous.info.restored {
+            match previous.kind {
+                PlanKind::Run => {
+                    let ids: HashSet<String> = previous.test_ids.iter().cloned().collect();
+                    self.plan_for(&ids, Scope::Selected)
+                }
+                PlanKind::Merge { .. } => return notify(Notice::NoPreviousRun),
+            }
+        } else {
+            previous.fresh_run()
+        };
+        match next {
             Ok(next) => {
                 self.scope = next.scope;
                 self.review = Some(Review {
@@ -1005,7 +1061,14 @@ impl Session {
             }),
         }
     }
+    /// A run is active, or one found at startup is being adopted.
+    pub(super) fn busy(&self) -> bool {
+        self.run.active() || self.adopting.is_some()
+    }
     fn confirm_run(&mut self, now: Instant) -> Vec<Effect> {
+        if self.adopting.is_some() {
+            return notify(Notice::RunAlreadyActive);
+        }
         match self.review.take() {
             Some(Review {
                 plan: Ok(plan),
@@ -1020,8 +1083,14 @@ impl Session {
                 };
                 self.rerun_attempt = 0;
                 self.rerun_chain.clear();
+                let taken = match plan.kind {
+                    PlanKind::Run => self.take_run_overrides(),
+                    PlanKind::Merge { .. } => vec![],
+                };
+                let plan = self.stamped(plan);
                 self.start_state(plan.clone(), now);
                 let mut effects = vec![Effect::RunStarted, Effect::Notify(Notice::Launching)];
+                effects.extend(taken);
                 effects.extend(self.history_run_started(&plan));
                 effects.push(Effect::Start(Box::new(plan)));
                 effects
@@ -1031,6 +1100,13 @@ impl Session {
                 vec![]
             }
         }
+    }
+    /// `plan` with what its run directory's manifest records: the label the
+    /// run is started under and the environment it runs in.
+    fn stamped(&self, mut plan: ExecutionPlan) -> ExecutionPlan {
+        plan.info.label = self.run_label.clone();
+        plan.info.environment = self.run_env_record();
+        plan
     }
     fn start_state(&mut self, plan: ExecutionPlan, now: Instant) {
         let planned: HashSet<String> = plan.test_ids.iter().cloned().collect();
@@ -1062,6 +1138,7 @@ impl Session {
         run.result_tests.clear();
         run.logs.clear();
         run.pending = None;
+        run.adoption = None;
         run.last_plan = Some(plan);
         self.review = None;
         self.cancel_prompt = None;
@@ -1168,7 +1245,9 @@ impl Session {
         let is_run = plan.is_some_and(|plan| matches!(plan.kind, PlanKind::Run));
         let id = (plan.and_then(|plan| plan.output_dir.file_name()))
             .map(|name| name.to_string_lossy().into_owned());
-        let rerun = (outcome == RunOutcome::Failures && !prompted)
+        // An adopted run never starts reruns: nobody asked this RobotRun to.
+        let adopted = self.run.adoption.is_some();
+        let rerun = (outcome == RunOutcome::Failures && !prompted && !adopted)
             .then(|| self.failures_to_rerun())
             .flatten();
         let failed = self.run.results.iter().filter(|r| r.status == Status::Fail);
@@ -1213,6 +1292,7 @@ impl Session {
         self.rerun_attempt = 0;
         self.rerun_chain.clear();
         self.run_label = format!("run with its reruns merged · {runs} runs");
+        let plan = self.stamped(plan);
         self.start_state(plan.clone(), now);
         let mut effects = vec![Effect::RunStarted];
         effects.extend(self.history_run_started(&plan));
@@ -1237,7 +1317,7 @@ impl Session {
     /// asked for it when turning reruns on. A plan that cannot be made ends
     /// the chain with its error.
     fn start_rerun(&mut self, ids: HashSet<String>, now: Instant) -> Vec<Effect> {
-        let plan = match self.plan_for(&ids, Scope::Selected) {
+        let plan = match self.plan_with(&ids, Scope::Selected, &self.chain_overrides) {
             Ok(plan) => plan,
             Err(error) => {
                 return notify(Notice::PlanFailed {
@@ -1253,6 +1333,7 @@ impl Session {
             self.rerun_attempt,
             self.rerun_failed()
         );
+        let plan = self.stamped(plan);
         self.start_state(plan.clone(), now);
         let mut effects = vec![Effect::RunStarted];
         effects.extend(self.history_run_started(&plan));

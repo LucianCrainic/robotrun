@@ -509,6 +509,8 @@ pub fn merge_plan(
             sources: sources.iter().map(|source| source.id.clone()).collect(),
         },
         virtual_env,
+        env: vec![],
+        info: Default::default(),
     })
 }
 

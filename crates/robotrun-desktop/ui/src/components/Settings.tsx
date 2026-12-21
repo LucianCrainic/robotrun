@@ -15,6 +15,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  FolderTree,
   Grid3x3,
   GripVertical,
   Keyboard,
@@ -25,6 +26,7 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  SlidersHorizontal,
   Sun,
   Monitor as SystemIcon,
   Terminal,
@@ -37,6 +39,7 @@ import {
 import {
   allThemes,
   DEFAULT_LAYOUT,
+  DEFAULT_TREE_SORT,
   DEFAULTS,
   type Dock,
   DOCKS,
@@ -46,6 +49,7 @@ import {
   type PaneId,
   PANES,
   type Prefs,
+  type SortBy,
   resetPrefs,
   sanitizePrefs,
   setPrefs,
@@ -67,6 +71,7 @@ import {
 } from "../themes/themes";
 import { normalize } from "../themes/color";
 import { Logo } from "./Logo";
+import { RunEnvironmentSection } from "./RunEnvironment";
 import { BuildBadge } from "./BuildBadge";
 import { DOCK_ICONS, DOCK_NAMES, docked, movePane, setPaneHidden, shiftPane } from "./Workspace";
 import { keyLabel, keyParts } from "../keys";
@@ -86,6 +91,8 @@ function editTheme(theme: Theme, original: string | null, format: string | null 
 const SECTIONS: { id: string; title: string; Icon: typeof Palette }[] = [
   { id: "appearance", title: "Appearance", Icon: Palette },
   { id: "layout", title: "Layout", Icon: LayoutDashboard },
+  { id: "explorer", title: "Explorer", Icon: FolderTree },
+  { id: "environment", title: "Run environment", Icon: SlidersHorizontal },
   { id: "map", title: "Test map", Icon: Grid3x3 },
   { id: "console", title: "Console & runs", Icon: Terminal },
   { id: "monitor", title: "Monitor", Icon: MonitorPlay },
@@ -154,6 +161,8 @@ export function Settings() {
         <div className="settings-content">
           {current.id === "appearance" && (draft ? <ThemeEditor /> : <Appearance />)}
           {current.id === "layout" && <LayoutSection />}
+          {current.id === "explorer" && <ExplorerSection />}
+          {current.id === "environment" && <RunEnvironmentSection />}
           {current.id === "map" && <MapSection />}
           {current.id === "console" && <ConsoleSection />}
           {current.id === "monitor" && <MonitorSection />}
@@ -167,7 +176,7 @@ export function Settings() {
 
 // ---- building blocks ----
 
-function Section(props: { title: string; intro?: ReactNode; children: ReactNode; actions?: ReactNode }) {
+export function Section(props: { title: string; intro?: ReactNode; children: ReactNode; actions?: ReactNode }) {
   return (
     <section className="set-section">
       <header>
@@ -182,7 +191,7 @@ function Section(props: { title: string; intro?: ReactNode; children: ReactNode;
   );
 }
 
-function Row(props: { label: string; hint?: ReactNode; children: ReactNode }) {
+export function Row(props: { label: string; hint?: ReactNode; children: ReactNode }) {
   return (
     <div className="set-row">
       <div className="text">
@@ -208,7 +217,7 @@ export function Switch(props: { on: boolean; onChange: (on: boolean) => void; la
   );
 }
 
-function Segmented<T extends string>(props: {
+export function Segmented<T extends string>(props: {
   value: T;
   options: [T, string, typeof Sun?][];
   onChange: (value: T) => void;
@@ -806,6 +815,79 @@ function PaneChip({ pane }: { pane: PaneId }) {
 }
 
 // ---- other sections ----
+
+const SORT_EXAMPLES: Record<SortBy, string> = {
+  natural: "T1, T2, T10, T20, T123",
+  lexical: "T1, T10, T123, T2, T20",
+  modified: "By the date each suite file was last changed",
+};
+
+function ExplorerSection() {
+  const sort = usePrefs((p) => p.treeSort);
+  const change = (partial: Partial<typeof sort>) => setPrefs((p) => ({ treeSort: { ...p.treeSort, ...partial } }));
+  const isDefault =
+    sort.by === DEFAULT_TREE_SORT.by &&
+    sort.descending === DEFAULT_TREE_SORT.descending &&
+    sort.directoriesFirst === DEFAULT_TREE_SORT.directoriesFirst;
+  return (
+    <div className="set-stack">
+      <Section
+        title="Explorer order"
+        intro="How folders and suite files are sorted, at every level of the test explorer. Tests stay in the order Robot runs them. Open folders and the selection are kept when the order changes."
+        actions={
+          <button
+            className="btn sm"
+            disabled={isDefault}
+            title="Back to the default order: by name (character code), A to Z, folders first"
+            onClick={() => {
+              setPrefs({ treeSort: { ...DEFAULT_TREE_SORT } });
+              toast("Explorer order reset");
+            }}
+          >
+            <RotateCcw size={13} /> Default order
+          </button>
+        }
+      >
+        <Row label="Sort by" hint={SORT_EXAMPLES[sort.by]}>
+          <Segmented
+            label="Sort by"
+            value={sort.by}
+            onChange={(by) => change({ by })}
+            options={[
+              ["natural", "Natural"],
+              ["lexical", "Name"],
+              ["modified", "Last modified"],
+            ]}
+          />
+        </Row>
+        <Row
+          label="Direction"
+          hint={sort.by === "modified" ? "Oldest first, or newest first." : "A to Z (and 0 to 9), or the reverse."}
+        >
+          <Segmented
+            label="Direction"
+            value={sort.descending ? "descending" : "ascending"}
+            onChange={(value) => change({ descending: value === "descending" })}
+            options={
+              sort.by === "modified"
+                ? [
+                    ["ascending", "Oldest first", ArrowUp],
+                    ["descending", "Newest first", ArrowDown],
+                  ]
+                : [
+                    ["ascending", "Ascending", ArrowUp],
+                    ["descending", "Descending", ArrowDown],
+                  ]
+            }
+          />
+        </Row>
+        <Row label="Folders first" hint="Folders above suite files at each level, whatever the order. Off, they mix by the same order.">
+          <Switch label="Folders first" on={sort.directoriesFirst} onChange={(directoriesFirst) => change({ directoriesFirst })} />
+        </Row>
+      </Section>
+    </div>
+  );
+}
 
 function MapSection() {
   const prefs = usePrefs();

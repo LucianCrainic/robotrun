@@ -163,7 +163,62 @@ pub fn sections(session: &Session, extra: &Extra, now: Instant) -> Vec<(&'static
         ("dialogs", dialogs(session)),
         ("history", history(session)),
         ("environments", environments(session)),
+        ("overrides", overrides(session)),
     ]
+}
+
+/// Execution overrides (ADR 0003 D2): both layers as the browser edits them,
+/// with sensitive values masked, and every Robot setting per layer.
+fn overrides(session: &Session) -> Value {
+    use robotrun_core::overrides::{OverrideScope, masked};
+    let persistent = session.overrides(OverrideScope::Persistent);
+    let run = session.overrides(OverrideScope::Run);
+    let active = session.active_run_overrides();
+    json!({
+        "persistent": masked(persistent),
+        "run": masked(run),
+        "counts": { "persistent": persistent.count(), "run": run.count() },
+        // What the active run took, so the panel can say the next run has none.
+        "active": (session.run().active() && !active.is_empty()).then(|| masked(active)),
+        "settings": session.override_settings(),
+    })
+}
+
+/// The next run's environment, by name, with sensitive values masked.
+pub fn run_environment(session: &Session) -> Vec<Value> {
+    use robotrun_core::overrides::{MASK, Origin};
+    let show = |value: &Option<String>, sensitive: bool| {
+        value.as_ref().map(|value| {
+            if sensitive {
+                MASK.to_owned()
+            } else {
+                value.clone()
+            }
+        })
+    };
+    let change = |change: &Option<Option<String>>, sensitive: bool| {
+        change
+            .as_ref()
+            .map(|value| json!({ "value": show(value, sensitive) }))
+    };
+    (session.run_environment_view().iter())
+        .map(|entry| {
+            json!({
+                "name": entry.name,
+                "value": show(&entry.value, entry.sensitive),
+                "inherited": show(&entry.inherited, entry.sensitive),
+                "origin": match entry.origin {
+                    Origin::Inherited => "inherited",
+                    Origin::Persistent => "persistent",
+                    Origin::Run => "run",
+                    Origin::Managed => "managed",
+                },
+                "persistent": change(&entry.persistent, entry.sensitive),
+                "run": change(&entry.run, entry.sensitive),
+                "sensitive": entry.sensitive,
+            })
+        })
+        .collect()
 }
 
 fn tree(session: &Session) -> Value {
@@ -327,6 +382,12 @@ fn run(session: &Session, extra: &Extra, now: Instant) -> Value {
         "refreshing": session.refreshing(),
         "command": run.last_plan.as_ref().map(command_line),
         "artifacts": artifacts(session),
+        // A run this RobotRun reconnected to (ADR 0003 D5): whether it records
+        // it, and whether it had ended before.
+        "adopted": run.adoption.as_ref().map(|adoption| json!({
+            "owner": adoption.owner, "ended": adoption.ended,
+        })),
+        "adopting": session.adopting(),
     })
 }
 
@@ -358,11 +419,36 @@ fn command_line(plan: &robotrun_core::execution::ExecutionPlan) -> String {
             arg.to_string()
         }
     };
-    std::iter::once(plan.program.as_str())
-        .chain(plan.args.iter().map(String::as_str))
-        .map(quote)
-        .collect::<Vec<_>>()
-        .join(" ")
+    // Values of variables with sensitive names are masked, as in
+    // `ExecutionPlan::command_display`.
+    let mut previous = "";
+    let mut shown = vec![quote(&plan.program)];
+    for arg in &plan.args {
+        shown.push(if previous == "--variable" {
+            quote(&robotrun_core::overrides::masked_variable(arg))
+        } else {
+            quote(arg)
+        });
+        previous = arg;
+    }
+    shown.join(" ")
+}
+
+/// The plan's environment changes for the review, values masked when sensitive.
+fn env_changes(plan: &robotrun_core::execution::ExecutionPlan) -> Vec<Value> {
+    use robotrun_core::overrides::{MASK, is_sensitive};
+    (plan.env.iter())
+        .map(|(name, value)| {
+            let value = value.as_ref().map(|value| {
+                if is_sensitive(name) {
+                    MASK
+                } else {
+                    value.as_str()
+                }
+            });
+            json!({ "name": name, "value": value })
+        })
+        .collect()
 }
 
 fn dialogs(session: &Session) -> Value {
@@ -388,6 +474,7 @@ fn dialogs(session: &Session) -> Value {
                     "cwd": plan.cwd.display().to_string(),
                     "outputDir": plan.output_dir.display().to_string(),
                     "virtualEnv": plan.virtual_env.as_ref().map(|p| p.display().to_string()),
+                    "env": env_changes(plan),
                 })
             }
             Err(blocked) => {
@@ -447,8 +534,20 @@ fn history_entry(entry: &HistoryEntry) -> Value {
 }
 
 fn history(session: &Session) -> Value {
+    // Other runs of the project in progress, which `attachRun` watches.
+    let live: Vec<Value> = (session.live_runs().iter())
+        .map(|run| {
+            let manifest = run.manifest.as_deref();
+            json!({
+                "id": run.id,
+                "label": manifest.map(|manifest| manifest.label.clone()),
+                "startedMs": manifest.map(|manifest| manifest.started_unix_ms),
+            })
+        })
+        .collect();
     json!({
         "entries": session.history().iter().map(history_entry).collect::<Vec<_>>(),
+        "live": live,
     })
 }
 

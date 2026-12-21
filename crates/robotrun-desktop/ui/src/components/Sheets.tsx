@@ -102,6 +102,16 @@ function ReviewSheet() {
                 })}
               </ol>
             )}
+            {review.env.length > 0 && (
+              <>
+                <div className="section-label">ENVIRONMENT OVERRIDES</div>
+                <div className="cmd">
+                  {review.env.map(({ name, value }) => (
+                    <div key={name}>{value === null ? `unset ${name}` : `${name}=${value}`}</div>
+                  ))}
+                </div>
+              </>
+            )}
             <div className="section-label">COMMAND</div>
             <div className="cmd">{review.command}</div>
             <div style={{ fontSize: "var(--text-xs)", color: "var(--muted)" }}>

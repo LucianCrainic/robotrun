@@ -12,6 +12,17 @@ export type ThemePref = "system" | "light" | "dark";
 export type PaneSize = "split" | "tall" | "full";
 export type MapView = "family" | "whole";
 
+/** The explorer's order of directories and suite files (tests keep their
+ * source order). The server applies it: it builds the tree (ADR 0003 D1). */
+export type SortBy = "natural" | "lexical" | "modified";
+export interface TreeSort {
+  by: SortBy;
+  descending: boolean;
+  directoriesFirst: boolean;
+}
+/** The order of every earlier version. */
+export const DEFAULT_TREE_SORT: TreeSort = { by: "lexical", descending: false, directoriesFirst: true };
+
 /** Panes that can move; the tabs (details, console, results…) stay central. */
 export type PaneId = "explorer" | "dashboard" | "failures";
 export const PANES: PaneId[] = ["explorer", "dashboard", "failures"];
@@ -67,6 +78,7 @@ export interface Prefs {
   autoResults: boolean;
   monitorCards: Record<MonitorCard, boolean>;
   monitorWakeLock: boolean;
+  treeSort: TreeSort;
 }
 
 export const DEFAULT_LAYOUT: Layout = {
@@ -92,6 +104,7 @@ export const DEFAULTS: Prefs = {
   autoResults: true,
   monitorCards: { now: true, failures: true, pace: true, latest: true, stats: true, slowest: true, suites: true, trend: true },
   monitorWakeLock: true,
+  treeSort: DEFAULT_TREE_SORT,
 };
 
 /** Whatever was stored, made whole and valid: unknown keys dropped, wrong
@@ -134,6 +147,12 @@ export function sanitizePrefs(input: unknown): Prefs {
     for (const key of Object.keys(out.monitorCards) as MonitorCard[]) {
       if (typeof cards[key] === "boolean") out.monitorCards[key] = cards[key] as boolean;
     }
+  }
+  const sort = raw.treeSort as Partial<TreeSort> | undefined;
+  if (sort && typeof sort === "object") {
+    if (["natural", "lexical", "modified"].includes(sort.by as string)) out.treeSort.by = sort.by as SortBy;
+    if (typeof sort.descending === "boolean") out.treeSort.descending = sort.descending;
+    if (typeof sort.directoriesFirst === "boolean") out.treeSort.directoriesFirst = sort.directoriesFirst;
   }
   const layout = raw.layout as Partial<Layout> | undefined;
   if (layout && typeof layout === "object") {

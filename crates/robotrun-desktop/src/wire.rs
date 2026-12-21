@@ -1,7 +1,10 @@
 //! Messages from the browser. Each maps to exactly one core `Command`
 //! (front-ends send commands and nothing else, ADR 0001), plus a few host
 //! requests that are not session state (source text, opening a project).
-use robotrun_core::protocol::{Command, FilterField, Operator};
+use robotrun_core::{
+    overrides::{OverrideScope, Overrides},
+    protocol::{Command, FilterField, Operator},
+};
 use serde::Deserialize;
 use std::path::PathBuf;
 
@@ -51,6 +54,9 @@ pub enum ClientMessage {
     SetScope {
         scope: String,
     },
+    /// The environment the next run's process gets; answered by a
+    /// `runEnvironment` message (sensitive values masked).
+    RunEnvironment,
     /// Answered by a `settings` message.
     Settings,
     /// Store the UI's preferences and pass them to every other browser;
@@ -65,45 +71,92 @@ pub enum ClientMessage {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum WireCommand {
-    ToggleExpanded { key: String },
-    SetExpanded { key: String, expanded: bool },
+    ToggleExpanded {
+        key: String,
+    },
+    SetExpanded {
+        key: String,
+        expanded: bool,
+    },
     ExpandAll,
     CollapseAll,
-    ToggleSelection { key: String },
+    ToggleSelection {
+        key: String,
+    },
     SelectAllMatching,
     ClearSelection,
-    CycleScope { forward: bool },
+    CycleScope {
+        forward: bool,
+    },
     BeginFilterEdit,
-    SetFilterField { field: String, value: String },
-    AddTag { tag: String },
-    AppendOperator { operator: String },
+    SetFilterField {
+        field: String,
+        value: String,
+    },
+    AddTag {
+        tag: String,
+    },
+    AppendOperator {
+        operator: String,
+    },
     RemoveLastTerm,
     ClearFilter,
     ApplyFilterEdit,
     CancelFilterEdit,
     ReviewSelection,
-    ReviewNode { key: String },
-    ReviewResult { index: usize },
+    ReviewNode {
+        key: String,
+    },
+    ReviewResult {
+        index: usize,
+    },
     ReviewFailed,
     ReviewProject,
     ReviewLastRun,
     CloseReview,
     ConfirmRun,
-    SetRerunFailed { attempts: u32 },
+    SetRerunFailed {
+        attempts: u32,
+    },
+    /// Masked values (`overrides::MASK`) keep what the layer has: the host
+    /// restores them before the session sees the layer.
+    SetOverrides {
+        scope: OverrideScope,
+        overrides: Box<Overrides>,
+    },
+    ResetOverrides {
+        scope: Option<OverrideScope>,
+    },
+    /// Watch another run of the project in progress (ADR 0003 D5).
+    AttachRun {
+        id: String,
+    },
     RequestCancel,
     ConfirmCancel,
     DismissCancel,
     Refresh,
     RefreshEnvironments,
-    SelectEnvironment { interpreter: PathBuf },
+    SelectEnvironment {
+        interpreter: PathBuf,
+    },
     SelectRobotCommand,
     RefreshHistory,
-    ViewRun { id: String },
-    FocusRun { id: String },
+    ViewRun {
+        id: String,
+    },
+    FocusRun {
+        id: String,
+    },
     ResetResults,
-    MergeRuns { ids: Vec<String> },
-    TogglePin { id: String },
-    DeleteRuns { ids: Vec<String> },
+    MergeRuns {
+        ids: Vec<String>,
+    },
+    TogglePin {
+        id: String,
+    },
+    DeleteRuns {
+        ids: Vec<String>,
+    },
     ConfirmDelete,
     DismissDelete,
 }
@@ -153,6 +206,9 @@ impl WireCommand {
             W::CloseReview => Command::CloseReview,
             W::ConfirmRun => Command::ConfirmRun,
             W::SetRerunFailed { attempts } => Command::SetRerunFailed { attempts },
+            W::SetOverrides { scope, overrides } => Command::SetOverrides { scope, overrides },
+            W::ResetOverrides { scope } => Command::ResetOverrides { scope },
+            W::AttachRun { id } => Command::AttachRun { id },
             W::RequestCancel => Command::RequestCancel,
             W::ConfirmCancel => Command::ConfirmCancel,
             W::DismissCancel => Command::DismissCancel,
@@ -206,5 +262,42 @@ mod tests {
             operator: "XOR".into(),
         };
         assert!(bad.into_command().is_err());
+    }
+
+    #[test]
+    fn overrides_decode_with_camel_case_fields() {
+        let message: ClientMessage = serde_json::from_str(
+            r#"{"type":"command","command":{"kind":"setOverrides","scope":"run","overrides":{"env":{"A":"1"},"unsetEnv":["B"],"splitLog":true,"extraArgs":["--nostatusrc"]}}}"#,
+        )
+        .unwrap();
+        let ClientMessage::Command { command } = message else {
+            panic!("not a command")
+        };
+        let Command::SetOverrides { scope, overrides } = command.into_command().unwrap() else {
+            panic!("not SetOverrides")
+        };
+        assert_eq!(scope, OverrideScope::Run);
+        assert_eq!(overrides.env["A"], "1");
+        assert!(overrides.unset_env.contains("B"));
+        assert_eq!(overrides.split_log, Some(true));
+        let reset: WireCommand =
+            serde_json::from_str(r#"{"kind":"resetOverrides","scope":null}"#).unwrap();
+        assert_eq!(
+            reset.into_command().unwrap(),
+            Command::ResetOverrides { scope: None }
+        );
+    }
+
+    #[test]
+    fn attaching_to_a_run_decodes() {
+        let attach: WireCommand =
+            serde_json::from_str(r#"{"kind":"attachRun","id":"run-20260101-000000-0001"}"#)
+                .unwrap();
+        assert_eq!(
+            attach.into_command().unwrap(),
+            Command::AttachRun {
+                id: "run-20260101-000000-0001".into()
+            }
+        );
     }
 }

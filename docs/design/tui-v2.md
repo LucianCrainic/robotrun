@@ -173,6 +173,12 @@ or skip message under it. A directory row shows its counts and the failed tests.
 
 - Delete confirm lists the directories that will be removed and names merged entries
   whose sources disappear; `y` deletes (never `Enter`, and not in the first 150 ms after the dialog opens), `n`/`Esc` keep; the list scrolls and the summary counts every run and pinned run.
+- Other runs of the project in progress (another TUI's, or one left running) put a line
+  on top of the pane: `2 other runs in progress  a attach`; while a reconnected run is
+  live it says so first (`● Reconnected run: recorded here when it ends · …`, or
+  *Watching a run another RobotRun records* when another RobotRun owns it). `a` opens *Runs in progress*,
+  a modal listing each run's label and start time; `Enter` watches the chosen one here
+  (`Command::AttachRun`), `Esc`/`q` close.
 
 ## 6. Environment picker
 
@@ -195,6 +201,38 @@ or skip message under it. A directory row shows its counts and the failed tests.
 - Empty state: "No virtual environments found in the project, $VIRTUAL_ENV, ~/.virtualenvs,
   pyenv, Poetry, Pipenv, conda or Hatch. Add directories to environments.search_paths."
 
+## 6b. Run environment (`E`)
+
+`E` from the explorer replaces the body with the run environment editor
+(`ui/overrides.rs`): the two override layers of ADR 0003 D2, the one being edited in the
+title (`Tab` switches *next run* / *every run*). Below 80 columns the title shows only
+the layer; below 16 rows the two intro lines go.
+
+```
+╭─ Run environment ─────────────────────── changing  next run   every run  Tab ─╮
+│ Next run: used by the next run you start (and its automatic reruns), then     │
+│ cleared; never saved.                                                         │
+│ ROBOT SETTINGS                                                                │
+│    Log level               default                                            │
+│ ▌● Log title               Nightly                                 next run   │
+│    Include tags            smoke                                   every run  │
+│ ROBOT VARIABLES                                                               │
+│  ● PASSWORD                ••••••                                  next run   │
+│ ENVIRONMENT VARIABLES                                                         │
+│    HOME                    /Users/me                               inherited  │
+│ next run: Nightly                                                             │
+╰───────────────────────────────────────────────────────────────────────────────╯
+ RUN ENV  Enter edit  Tab next run / every run  a add variable  Esc close  ? help
+```
+
+- Row: cursor `▌` · `●` when the layer being edited changes it · name · the value the
+  run gets (sensitive names masked) · where it comes from (inherited, config, every run,
+  next run, managed). The bottom line lists both layers' values for the cursor row.
+- `Enter` opens a text field at the bottom (prefilled, lists as shell words, a secret
+  empty and masked while typing); a refused value keeps it open with the reason in red.
+- `/` filters the variables by name, `o` only overridden rows, `x` resets the row in the
+  layer, `u` unsets an environment variable, `C` clears the layer, `X` both.
+
 ## 7. Layout modes
 
 - `split` (default ≥ 100 columns): explorer left `split`% wide.
@@ -206,7 +244,7 @@ or skip message under it. A directory row shows its counts and the failed tests.
 
 ## 8. Footer and toasts
 
-`MODE` pill (EXPLORER, SOURCE, OUTPUT, HISTORY, FILTERS, HELP, ENVIRONMENT, REVIEW…), then
+`MODE` pill (EXPLORER, SOURCE, OUTPUT, HISTORY, FILTERS, HELP, ENVIRONMENT, RUN ENV, ATTACH, REVIEW…), then
 keys by priority until the width runs out, then the toast right-aligned. Info toasts
 fade after 4 s; error toasts (start failures, plan errors, refresh/history/state failures)
 stay until the next key and are red.

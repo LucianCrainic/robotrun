@@ -1,6 +1,7 @@
 //! Resolve the browsing model into an explicit, shell-free native Robot selection.
 use crate::{
     config::Config,
+    execution::tags::TagSelection,
     filter::CompiledFilter,
     model::{Project, normalize},
 };
@@ -60,6 +61,12 @@ pub struct ExecutionPlan {
     /// The selected environment's root: the child gets `VIRTUAL_ENV` and its
     /// scripts directory first on `PATH`.
     pub virtual_env: Option<PathBuf>,
+    /// Environment changes for the child only (execution overrides), by name:
+    /// `None` removes the variable. Applied before what RobotRun manages.
+    pub env: Vec<(String, Option<String>)>,
+    /// What the session says about the run (its label, its environment), for
+    /// the run directory's manifest; `restored` for a plan read back from one.
+    pub info: super::live::RunInfo,
 }
 
 impl ExecutionPlan {
@@ -94,13 +101,20 @@ impl ExecutionPlan {
         }
         Ok(next)
     }
-    /// A readable preview only. Execution always passes the original arguments separately.
+    /// A readable preview only. Execution always passes the original arguments
+    /// separately. Values of variables with sensitive names are masked.
     pub fn command_display(&self) -> String {
-        std::iter::once(self.program.as_str())
-            .chain(self.args.iter().map(String::as_str))
-            .map(display_arg)
-            .collect::<Vec<_>>()
-            .join(" ")
+        let mut previous = "";
+        let mut shown = vec![display_arg(&self.program)];
+        for arg in &self.args {
+            shown.push(if previous == "--variable" {
+                display_arg(&crate::overrides::masked_variable(arg))
+            } else {
+                display_arg(arg)
+            });
+            previous = arg;
+        }
+        shown.join(" ")
     }
 }
 
@@ -169,6 +183,31 @@ pub fn plan(
     if tests.is_empty() {
         bail!("Execution scope contains zero tests. No process was started");
     }
+    // Include and exclude tags are resolved here, as Robot would, so the plan
+    // names exactly the tests that run and results reconcile against it.
+    let tags = TagSelection::new(&config.include_tags, &config.exclude_tags)?;
+    let tests = if tags.is_empty() {
+        tests
+    } else {
+        if let Some(test) = tests.iter().find(|test| test.dynamic_metadata) {
+            bail!(
+                "Cannot apply include/exclude tags safely for '{}' ({}:{}): metadata contains variables or unsupported static syntax",
+                test.name,
+                test.path.display(),
+                test.start_line
+            );
+        }
+        let kept: Vec<_> = tests
+            .into_iter()
+            .filter(|test| tags.allows(&test.tags))
+            .collect();
+        if kept.is_empty() {
+            bail!(
+                "The include/exclude tag overrides leave zero tests in the execution scope. No process was started"
+            );
+        }
+        kept
+    };
 
     // Robot's --test matches both a short and a fully qualified name, ignoring case,
     // spaces and underscores. Check both indexes, including unselected tests.
@@ -277,6 +316,12 @@ pub fn plan(
         }
         args.extend(["--variable".into(), variable.clone()]);
     }
+    for listener in &config.listeners {
+        if listener.trim().is_empty() || listener.chars().any(char::is_control) {
+            bail!("Invalid listener {listener:?}");
+        }
+        args.extend(["--listener".into(), listener.clone()]);
+    }
     args.extend(config.extra_args.iter().cloned());
     for selector in selectors {
         args.extend(["--test".into(), selector]);
@@ -327,6 +372,8 @@ pub fn plan(
         selection_file,
         kind: PlanKind::Run,
         virtual_env: None,
+        env: config.env.clone(),
+        info: Default::default(),
     })
 }
 

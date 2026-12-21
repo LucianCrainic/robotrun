@@ -9,10 +9,15 @@
 use robotrun_desktop::{Initial, OpenOptions, PickRequest, Picker, Running};
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{
+    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+};
 
 /// The server, once started; taken on exit to shut it down.
 #[derive(Default, Clone)]
@@ -49,6 +54,8 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("cannot start RobotRun");
 
+    // Closing leaves a run going unless the user chose to stop it (ADR 0003 D6).
+    let stop_run = Arc::new(AtomicBool::new(false));
     app.run(move |handle, event| match event {
         RunEvent::WindowEvent {
             label,
@@ -59,31 +66,49 @@ fn main() {
             if active {
                 api.prevent_close();
                 let handle = handle.clone();
+                let stop_run = stop_run.clone();
                 handle
                     .dialog()
-                    .message("Closing RobotRun stops the active run. Its results so far are kept.")
+                    .message(
+                        "The run can go on without the window: the next RobotRun reconnects \
+                         to it and keeps its results. Or stop it now; its results so far are kept.",
+                    )
                     .title("A run is still active")
                     .kind(MessageDialogKind::Warning)
-                    .buttons(MessageDialogButtons::OkCancelCustom(
-                        "Stop and quit".into(),
-                        "Keep running".into(),
+                    .buttons(MessageDialogButtons::YesNoCancelCustom(
+                        KEEP.into(),
+                        STOP.into(),
+                        "Cancel".into(),
                     ))
-                    .show(move |quit| {
-                        if quit {
-                            handle.exit(0);
-                        }
+                    .show_with_result(move |result| {
+                        let stop = match result {
+                            MessageDialogResult::Yes => false,
+                            MessageDialogResult::No => true,
+                            MessageDialogResult::Custom(label) if label == KEEP => false,
+                            MessageDialogResult::Custom(label) if label == STOP => true,
+                            _ => return,
+                        };
+                        stop_run.store(stop, Ordering::Relaxed);
+                        handle.exit(0);
                     });
             }
         }
         RunEvent::Exit => {
-            // Cancel and reap any run and let the project state save land.
+            // Stop or leave any run, and let the project state save land.
             if let Some(running) = server.0.lock().unwrap().take() {
-                tauri::async_runtime::block_on(running.shutdown());
+                if stop_run.load(Ordering::Relaxed) {
+                    tauri::async_runtime::block_on(running.shutdown());
+                } else {
+                    tauri::async_runtime::block_on(running.detach());
+                }
             }
         }
         _ => {}
     });
 }
+
+const KEEP: &str = "Quit, keep it running";
+const STOP: &str = "Stop and quit";
 
 /// Start the server and open the window. The initial test suite opens in
 /// the background, so the window shows at once; a suite that cannot be

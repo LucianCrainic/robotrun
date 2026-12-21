@@ -202,12 +202,40 @@ The title bar's gear, `⌘,` or `#settings` opens the settings page:
   right, above or below the tabs, or hide. Move them by dragging the grip
   in a pane's header onto a side of the window, from the grip's menu, or on
   the Layout page. The title bar's panes button shows and hides them.
+- **Explorer.** How the test tree is ordered: natural, lexicographical
+  (the default) or last modified, ascending or descending, with folders
+  first or mixed in. It applies at once, at every level, and keeps what is
+  expanded and selected; **Default order** restores the default.
+- **Run environment.** What the next run, or every run, gets on top of the
+  configuration: environment variables (the inherited ones listed with
+  where each effective value comes from, set, unset or reset one by one),
+  Robot variables, log level, log and report titles, split log, include
+  and exclude tags, Python paths, listeners and extra arguments. *Next
+  run* overrides are used once and never saved; *every run* overrides are
+  kept in the project state. **Clear next run**, **Clear every run** and
+  **Restore original** reset them. Values whose names suggest a secret are
+  never shown or sent back to the window. The run review lists the
+  overrides a run uses. See
+  [Execution overrides](../../docs/configuration.md#execution-overrides).
 - Test map, console, run and monitor options, and a shortcut list.
 
 Settings are stored by the server in
 `<config_home>/robotrun/web-settings.json`: the desktop app gets a new port
 each launch, so the browser's `localStorage` (per origin) would forget them.
 Every open window follows a change made in another.
+
+### Closing the window during a run
+
+A run does not stop when the window closes: the close dialog offers
+**Quit, keep it running**, **Stop and quit** and **Cancel**, and quitting
+any other way leaves the run going. Opening another test suite during a
+run leaves it going too. The next time its suite opens, RobotRun
+reconnects to it: the console from the start, the live statuses, the
+monitor and **Stop**. Runs that ended while RobotRun was closed are listed
+in History. If more than one run of the suite is in progress, History
+lists the others with **Attach**. `robotrun-web` leaves the run going on
+Ctrl-C. See
+[Runs that outlive RobotRun](../../docs/configuration.md#runs-that-outlive-robotrun).
 
 ## Why a native server, not WebAssembly
 
@@ -226,7 +254,7 @@ dmg without changes.
   project, profiles. It never changes state itself.
 - **Section diffs.** `src/view.rs` serializes the session into independent
   sections (`tree`, `selection`, `filter`, `statuses`, `plan`, `run`,
-  `dialogs`, `history`, `environments`). The host re-sends only the sections
+  `dialogs`, `history`, `environments`, `overrides`). The host re-sends only the sections
   whose JSON changed, at most every 60 ms.
 - **Increments for what grows.** Results go out as per-test patches
   (`resultsPatch`). The `timeline` (when each test of the live run finished)

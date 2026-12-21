@@ -21,6 +21,7 @@ pub fn open(app: &App) -> bool {
         || session.pending_delete().is_some()
         || session.review().is_some()
         || app.picker.is_some()
+        || app.attach.is_some()
 }
 
 pub fn render(frame: &mut Frame<'_>, app: &mut App, screen: Rect) {
@@ -39,6 +40,8 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App, screen: Rect) {
         }
     } else if app.picker.is_some() {
         picker::render(frame, app, screen);
+    } else if app.attach.is_some() {
+        super::overrides::attach(frame, app, screen);
     }
 }
 
@@ -47,6 +50,13 @@ fn padded_block(title: &str) -> ratatui::widgets::Block<'static> {
 }
 
 fn cancel(frame: &mut Frame<'_>, quit: bool, screen: Rect) {
+    let mut buttons = chrome::button("Enter", "stop", theme::FAIL);
+    if quit {
+        buttons.push(Span::raw("    "));
+        buttons.extend(chrome::button("l", "quit, leave it running", theme::INFO));
+    }
+    buttons.push(Span::raw("    "));
+    buttons.extend(chrome::button("Esc", "keep running", theme::MUTED));
     let lines = vec![
         Line::styled(
             "Terminate the active Robot Framework process group?",
@@ -58,23 +68,22 @@ fn cancel(frame: &mut Frame<'_>, quit: bool, screen: Rect) {
         ),
         Line::styled(
             if quit {
-                "RobotRun will quit after the process has stopped."
+                "RobotRun will quit after the process has stopped. Leave it running and the next RobotRun reconnects to it."
             } else {
                 "The explorer and previous source selection will remain available."
             },
             theme::muted(),
         ),
         Line::raw(""),
-        Line::from(
-            [
-                chrome::button("Enter", "stop", theme::FAIL),
-                vec![Span::raw("    ")],
-                chrome::button("Esc", "keep running", theme::MUTED),
-            ]
-            .concat(),
-        ),
+        Line::from(buttons),
     ];
-    let inner = chrome::modal(frame, screen, 80, 9, padded_block("Stop the run?"));
+    let inner = chrome::modal(
+        frame,
+        screen,
+        80,
+        if quit { 10 } else { 9 },
+        padded_block("Stop the run?"),
+    );
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
@@ -158,6 +167,20 @@ fn review(frame: &mut Frame<'_>, app: &App, review: &Review, screen: Rect) {
                 ),
                 Span::styled("  ·  A changes", theme::dim()),
             ]));
+        }
+        // Execution overrides set in the GUI (or the project state): stated
+        // here, values of sensitive names masked.
+        if !plan.env.is_empty() {
+            let shown: Vec<String> = (plan.env.iter())
+                .map(|(name, value)| match value {
+                    None => format!("-{name}"),
+                    Some(_) if robotrun_core::overrides::is_sensitive(name) => {
+                        format!("{name}={}", robotrun_core::overrides::MASK)
+                    }
+                    Some(value) => format!("{name}={value}"),
+                })
+                .collect();
+            lines.push(chrome::field("Env", app.display_text(&shown.join("  "))));
         }
         if let Some((path, _)) = &plan.selection_file {
             lines.push(chrome::field(

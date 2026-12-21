@@ -74,7 +74,7 @@ async fn run() -> Result<()> {
         None => "no test suite yet".into(),
     };
     eprintln!(
-        "robotrun-web: {opened} · serving {}  (Ctrl-C stops the server and any run)",
+        "robotrun-web: {opened} · serving {}  (Ctrl-C stops the server; a run goes on and the next RobotRun reconnects to it)",
         running.url
     );
     if cli.open {

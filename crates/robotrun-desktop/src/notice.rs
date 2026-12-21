@@ -1,6 +1,9 @@
 //! How the web front-end words session notices (each front-end words its own;
 //! the text follows the TUI's, minus its key hints).
-use robotrun_core::protocol::{Notice, RunOutcome};
+use robotrun_core::{
+    overrides::OverrideScope,
+    protocol::{Notice, RunOutcome},
+};
 
 fn plural(count: usize) -> &'static str {
     if count == 1 { "" } else { "s" }
@@ -23,7 +26,10 @@ pub fn is_error(notice: &Notice) -> bool {
         | Notice::RunUnavailable { .. }
         | Notice::HistoryFailed { .. }
         | Notice::StateUnreadable { .. }
-        | Notice::StateSaveFailed { .. } => true,
+        | Notice::StateSaveFailed { .. }
+        | Notice::OverridesInvalid { .. }
+        | Notice::AdoptFailed { .. }
+        | Notice::LiveRunUnreadable { .. } => true,
         Notice::RunsDeleted { errors, .. } => !errors.is_empty(),
         _ => false,
     }
@@ -70,6 +76,53 @@ pub fn text(notice: &Notice) -> String {
         }
         Notice::NoFailuresToRerun => "No uniquely associated failed tests to rerun".into(),
         Notice::NoPreviousRun => "No previous execution to rerun".into(),
+        Notice::OverridesSet { scope } => match scope {
+            OverrideScope::Persistent => "Saved overrides updated: every run uses them".into(),
+            OverrideScope::Run => "Next-run overrides updated".into(),
+        },
+        Notice::OverridesReset { scope } => match scope {
+            Some(OverrideScope::Persistent) => "Saved overrides cleared".into(),
+            Some(OverrideScope::Run) => "Next-run overrides cleared".into(),
+            None => "Overrides cleared: runs use the configuration as it is".into(),
+        },
+        Notice::OverridesInvalid { error } => format!("Overrides not applied: {error}"),
+        Notice::RunAdopted {
+            label,
+            running,
+            owner,
+        } => {
+            let label = if label.is_empty() {
+                "a run"
+            } else {
+                label.as_str()
+            };
+            match (running, owner) {
+                (true, true) => format!("Reconnected to {label}, still running"),
+                (true, false) => {
+                    format!("Watching {label}, still running; another RobotRun records it")
+                }
+                (false, _) => format!("{label} finished while RobotRun was closed"),
+            }
+        }
+        Notice::AdoptFailed { error } => format!("Cannot reconnect to the run: {error}"),
+        Notice::LeavingRun => "The run goes on: the next RobotRun reconnects to it".into(),
+        Notice::RunsRecovered { count } => format!(
+            "{count} run{} that ended while RobotRun was closed {} in History",
+            plural(*count),
+            if *count == 1 { "is" } else { "are" }
+        ),
+        Notice::LiveRunUnreadable { id, reason } => {
+            format!("Run {id} cannot be recovered: {reason}")
+        }
+        Notice::OtherRunsInProgress { count } => format!(
+            "{count} other run{} of this project {} in progress · History lists them: Attach watches one here",
+            plural(*count),
+            if *count == 1 { "is" } else { "are" }
+        ),
+        Notice::RunOverridesApplied { count } => format!(
+            "This run uses {count} next-run override{}; the next run has none",
+            plural(*count)
+        ),
         Notice::RerunFailedSet { attempts: 0 } => {
             "Failed tests are no longer rerun automatically".into()
         }

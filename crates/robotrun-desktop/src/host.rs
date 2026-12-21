@@ -18,6 +18,7 @@ use robotrun_core::{
     protocol::{Command, CoreEvent, Effect},
     session::{Restore, Session},
     startup,
+    tree::TreeSort,
 };
 use serde_json::{Value, json};
 use std::{
@@ -47,7 +48,12 @@ pub enum Request {
     Client(ClientMessage),
     /// The directory of a history run, for serving its artifacts.
     RunDir(String, oneshot::Sender<Option<PathBuf>>),
-    Shutdown(oneshot::Sender<()>),
+    /// Stop serving; `leave_run` leaves a run going (ADR 0003 D6), else it
+    /// is stopped.
+    Shutdown {
+        done: oneshot::Sender<()>,
+        leave_run: bool,
+    },
 }
 
 /// How projects are opened: the command-line options every open shares,
@@ -176,6 +182,17 @@ pub struct Host {
     /// Toasts sent before any browser connected (an initial suite that
     /// cannot be opened), delivered to the first one.
     queued: Vec<Outgoing>,
+    /// The explorer's order from the UI's settings (`treeSort`), applied to
+    /// every project this host opens (ADR 0003 D1).
+    tree_sort: TreeSort,
+}
+
+/// The explorer order kept in the UI's settings document; anything missing or
+/// invalid is the default order.
+pub fn tree_sort_of(settings: &Value) -> TreeSort {
+    (settings.get("treeSort").cloned())
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
 }
 
 /// An empty project's session: what the host holds before a suite is open.
@@ -225,7 +242,12 @@ impl Host {
             active,
             configured,
             queued: vec![],
+            tree_sort: settings::load(&Dirs::from_env())
+                .map(|settings| tree_sort_of(&settings))
+                .unwrap_or_default(),
         };
+        let sort = host.tree_sort;
+        host.apply(Command::SetTreeSort(sort));
         if let Some(restore) = restore {
             let effects = host.session.restore(restore, Instant::now());
             host.route(effects);
@@ -242,14 +264,14 @@ impl Host {
             let flush_at = self.last_flush + FLUSH_INTERVAL;
             tokio::select! {
                 request = requests.recv() => match request {
-                    Some(Request::Shutdown(done)) => {
-                        self.shutdown().await;
+                    Some(Request::Shutdown { done, leave_run }) => {
+                        self.shutdown(leave_run).await;
                         let _ = done.send(());
                         return;
                     }
                     Some(request) => self.request(request),
                     None => {
-                        self.shutdown().await;
+                        self.shutdown(true).await;
                         return;
                     }
                 },
@@ -273,10 +295,24 @@ impl Host {
         }
     }
 
-    async fn shutdown(self) {
-        let report = self.engine.shutdown().await;
-        if report.had_run {
-            eprintln!("robotrun-web: stopped the active run");
+    async fn shutdown(mut self, leave_run: bool) {
+        if leave_run {
+            // Saves the state; a run is detached, not stopped.
+            let effects = self.session.apply(Command::QuitLeavingRun, Instant::now());
+            let run = effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Detach));
+            for effect in effects {
+                if effect.is_engine() {
+                    self.engine.execute(effect);
+                }
+            }
+            self.engine.shutdown().await;
+            if run {
+                eprintln!("robotrun: the run goes on; the next RobotRun reconnects to it");
+            }
+        } else if self.engine.shutdown().await.had_run {
+            eprintln!("robotrun: stopped the active run");
         }
     }
 
@@ -301,7 +337,7 @@ impl Host {
                     });
                 let _ = reply.send(dir);
             }
-            Request::Shutdown(_) => unreachable!("handled in run"),
+            Request::Shutdown { .. } => unreachable!("handled in run"),
         }
     }
 
@@ -313,15 +349,28 @@ impl Host {
                 ClientMessage::Command { .. }
                     | ClientMessage::SetScope { .. }
                     | ClientMessage::Source { .. }
+                    | ClientMessage::RunEnvironment
             )
         {
             return self.toast("Add or open a test suite first".into(), true);
         }
         match message {
             ClientMessage::Command { command } => match command.into_command() {
+                Ok(Command::SetOverrides {
+                    scope,
+                    mut overrides,
+                }) => {
+                    // The browser only ever sees masked secrets.
+                    robotrun_core::overrides::unmask(&mut overrides, self.session.overrides(scope));
+                    self.apply(Command::SetOverrides { scope, overrides });
+                }
                 Ok(command) => self.apply(command),
                 Err(error) => self.toast(error, true),
             },
+            ClientMessage::RunEnvironment => {
+                let entries = view::run_environment(&self.session);
+                self.send(json!({ "type": "runEnvironment", "entries": entries }));
+            }
             ClientMessage::SetScope { scope } => {
                 // The session cycles through its four scopes.
                 for _ in 0..4 {
@@ -385,7 +434,10 @@ impl Host {
                 settings: value,
                 from,
             } => match settings::save(&Dirs::from_env(), &value) {
-                Ok(()) => self.send(json!({ "type": "settings", "settings": value, "from": from })),
+                Ok(()) => {
+                    self.set_tree_sort(tree_sort_of(&value));
+                    self.send(json!({ "type": "settings", "settings": value, "from": from }));
+                }
                 Err(error) => self.toast(format!("{error:#}"), true),
             },
             ClientMessage::PickPath {
@@ -437,6 +489,16 @@ impl Host {
         });
     }
 
+    /// Reorder the explorer; the nodes travel in the project message, so a
+    /// change re-sends it (with the same version: views keep their focus).
+    fn set_tree_sort(&mut self, sort: TreeSort) {
+        self.tree_sort = sort;
+        if self.session.tree().sort() != sort {
+            self.apply(Command::SetTreeSort(sort));
+            self.project_dirty = true;
+        }
+    }
+
     fn profiles(&mut self) {
         let dirs = Dirs::from_env();
         let message = match profiles::Profiles::load(&dirs) {
@@ -451,12 +513,7 @@ impl Host {
     }
 
     fn open_project(&mut self, path: String, python: Option<String>) {
-        if self.session.run().active() {
-            return self.toast(
-                "Stop the run before opening another test suite".into(),
-                true,
-            );
-        }
+        // A run goes on when another suite opens (ADR 0003 D6).
         if self.opening.is_some() {
             return self.toast("Another test suite is opening".into(), true);
         }
@@ -484,7 +541,23 @@ impl Host {
         let (engine, events) = Engine::spawn();
         let old = std::mem::replace(&mut self.engine, engine);
         self.events = events;
-        tokio::spawn(old.shutdown());
+        // A run of the old suite goes on, and reopening that suite reconnects
+        // to it (ADR 0003 D6); its state is saved first.
+        let leaving = self.session.run().active();
+        if leaving {
+            let effects = self.session.apply(Command::QuitLeavingRun, Instant::now());
+            for effect in effects.into_iter().filter(Effect::is_engine) {
+                old.execute(effect);
+            }
+            let label = view::project_name(self.session.project());
+            self.toast(
+                format!("The run of {label} goes on: reopening {label} reconnects to it"),
+                false,
+            );
+            tokio::spawn(old.detach());
+        } else {
+            tokio::spawn(old.shutdown());
+        }
         self.session = opened.session;
         self.configured = true;
         // Epochs keep counting across projects: a browser must never take
@@ -497,6 +570,8 @@ impl Host {
         self.project_version += 1;
         self.project_dirty = true;
         self.sent.clear();
+        let sort = self.tree_sort;
+        self.apply(Command::SetTreeSort(sort));
         let effects = self.session.restore(opened.restore, Instant::now());
         self.route(effects);
         let root = self.session.project().root.clone();
@@ -575,7 +650,11 @@ impl Host {
                         sent: 0,
                         pending_sent: None,
                     };
-                    self.extra.run_started_ms = view::unix_ms(SystemTime::now());
+                    // An adopted run started before this RobotRun did.
+                    self.extra.run_started_ms = match &self.session.run().adoption {
+                        Some(adoption) => Some(adoption.started_unix_ms),
+                        None => view::unix_ms(SystemTime::now()),
+                    };
                     self.extra.running_since_ms = None;
                     self.timeline = Timeline {
                         run: self.timeline.run + 1,

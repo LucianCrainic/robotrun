@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type {
   ClientMessage,
   Command,
+  EnvEntryView,
   ProfileView,
   ProjectView,
   ResultsPatch,
@@ -53,6 +54,8 @@ interface Store {
   profilesError: string | null;
   suiteEnvironments: { path: string; list: SuiteEnvironment[] } | null;
   opening: string | null;
+  /** The next run's environment, when the overrides panel asked for it. */
+  runEnvironment: EnvEntryView[] | null;
 
   // View state: the browser's own, never sent to the session.
   focused: string | null;
@@ -89,6 +92,7 @@ export const useStore = create<Store>(() => ({
   profilesError: null,
   suiteEnvironments: null,
   opening: null,
+  runEnvironment: null,
   focused: null,
   tab: "details",
   runMarks: [],
@@ -247,6 +251,9 @@ function receive(message: ServerMessage) {
       break;
     case "promptEnvironment":
       set({ envPicker: true });
+      break;
+    case "runEnvironment":
+      set({ runEnvironment: message.entries });
       break;
     case "resync":
       socket?.close();

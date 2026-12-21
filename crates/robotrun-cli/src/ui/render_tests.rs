@@ -43,8 +43,14 @@ pub enum State {
     MonitorRunning,
     /// Monitor mode after a run with a failure.
     MonitorFinished,
+    /// The run environment editor with a next-run override.
+    Overrides,
+    /// Its text field, typing a secret.
+    OverrideInput,
+    /// The list of other runs in progress.
+    Attach,
 }
-pub const STATES: [State; 25] = [
+pub const STATES: [State; 28] = [
     State::Explorer,
     State::Source,
     State::Output,
@@ -70,6 +76,9 @@ pub const STATES: [State; 25] = [
     State::MonitorIdle,
     State::MonitorRunning,
     State::MonitorFinished,
+    State::Overrides,
+    State::OverrideInput,
+    State::Attach,
 ];
 
 fn key(app: &mut App, code: KeyCode) {
@@ -176,6 +185,22 @@ pub fn state(state: State) -> (TempDir, App) {
             key(&mut app, KeyCode::Char('M'));
             finished(&mut app);
         }
+        State::Overrides | State::OverrideInput => {
+            key(&mut app, KeyCode::Char('E'));
+            key(&mut app, KeyCode::Down);
+            key(&mut app, KeyCode::Enter);
+            typing(&mut app, "My log");
+            key(&mut app, KeyCode::Enter);
+            if state == State::OverrideInput {
+                key(&mut app, KeyCode::Char('a'));
+                typing(&mut app, "API_TOKEN=s3cret");
+            }
+        }
+        State::Attach => {
+            crate::testing::live_runs(&mut app, 2);
+            key(&mut app, KeyCode::Char('3'));
+            key(&mut app, KeyCode::Char('a'));
+        }
     }
     (directory, app)
 }
@@ -190,6 +215,7 @@ fn expected(state: State, width: u16, height: u16) -> Vec<&'static str> {
             State::Cancel | State::CancelQuit => &["Stop the"],
             State::Picker => &["Environ"],
             State::Delete => &["Delete"],
+            State::Attach => &["Runs in"],
             _ => &[],
         });
         return texts;
@@ -222,6 +248,9 @@ fn expected(state: State, width: u16, height: u16) -> Vec<&'static str> {
         State::MonitorIdle => &["MONITOR", "Waiting for a run", "Esc"],
         State::MonitorRunning => &["MONITOR", "Running · 1 failure", "Tests"],
         State::MonitorFinished => &["MONITOR", "1 test failed", "Tests"],
+        State::Overrides => &["RUN ENV", "Run environment", "My log"],
+        State::OverrideInput => &["RUN ENV", "API_TOKEN=••••••"],
+        State::Attach => &["ATTACH", "Runs in progress", "attach"],
     });
     let (wide, whole) = (width >= 70, width >= 96 && height >= 21);
     if wide {
@@ -238,6 +267,8 @@ fn expected(state: State, width: u16, height: u16) -> Vec<&'static str> {
             State::Merge => &["rebot merges in this order", "merge"],
             State::Stacked | State::Source => &["Explorer"],
             State::Reset => &["results cleared · H history"],
+            State::Overrides => &["ROBOT SETTINGS", "Log title", "next run"],
+            State::Attach => &["Selected tests · run 1", "started"],
             _ => &[],
         });
     }

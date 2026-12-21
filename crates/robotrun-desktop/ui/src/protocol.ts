@@ -92,13 +92,21 @@ export interface Sections {
     refreshing: boolean;
     command: string | null;
     artifacts: { id: string; dir: string; log: boolean; report: boolean } | null;
+    /** A run reconnected to after RobotRun was closed: whether this window records it, and whether it had ended. */
+    adopted: { owner: boolean; ended: boolean } | null;
+    /** A run found at startup is being reconnected to. */
+    adopting: boolean;
   };
   dialogs: {
     review: Review | null;
     cancelPrompt: { quit: boolean } | null;
     pendingDelete: string[] | null;
   };
-  history: { entries: HistoryEntry[] };
+  history: {
+    entries: HistoryEntry[];
+    /** Other runs of the project still in progress, which `attachRun` watches. */
+    live: LiveRunView[];
+  };
   environments: {
     list: EnvironmentView[];
     current:
@@ -108,6 +116,69 @@ export interface Sections {
     warning: string | null;
     scanning: boolean;
   };
+  overrides: OverridesSection;
+}
+
+export interface LiveRunView {
+  id: string;
+  label: string | null;
+  startedMs: number | null;
+}
+
+export type OverrideScope = "persistent" | "run";
+
+/** One layer of execution overrides (core `overrides::Overrides`); every
+ * field may be missing. Sensitive values arrive as `MASK` and may be sent
+ * back as `MASK` to keep them. */
+export interface Overrides {
+  env?: Record<string, string>;
+  unsetEnv?: string[];
+  variables?: Record<string, string>;
+  loglevel?: string | null;
+  logTitle?: string | null;
+  reportTitle?: string | null;
+  splitLog?: boolean | null;
+  include?: string[];
+  exclude?: string[];
+  pythonpath?: string[];
+  listeners?: string[];
+  extraArgs?: string[];
+}
+
+/** How the host shows a hidden value. */
+export const MASK = "••••••";
+
+export interface SettingRow {
+  key: string;
+  label: string;
+  base: string[];
+  persistent: string[];
+  run: string[];
+  effective: string[];
+  /** Lists extend the layers below; single values: the highest layer wins. */
+  list: boolean;
+}
+
+export interface OverridesSection {
+  persistent: Overrides;
+  run: Overrides;
+  counts: { persistent: number; run: number };
+  /** The run layer the active run took, while it runs. */
+  active: Overrides | null;
+  settings: SettingRow[];
+}
+
+/** One variable of the next run's environment (`runEnvironment`). */
+export interface EnvEntryView {
+  name: string;
+  /** What the run gets; `null`: removed. */
+  value: string | null;
+  inherited: string | null;
+  origin: "inherited" | "persistent" | "run" | "managed";
+  /** This layer's change; `value: null` unsets. */
+  persistent: { value: string | null } | null;
+  run: { value: string | null } | null;
+  sensitive: boolean;
 }
 
 export interface TestResultView {
@@ -140,6 +211,8 @@ export type Review =
       cwd: string;
       outputDir: string;
       virtualEnv: string | null;
+      /** Environment overrides of this run (`value: null` unsets). */
+      env: { name: string; value: string | null }[];
     }
   | { ok: false; target: string | null; error: string };
 
@@ -227,6 +300,7 @@ export type ServerMessage =
   | { type: "runEnded" }
   | { type: "showOutput" }
   | { type: "promptEnvironment" }
+  | { type: "runEnvironment"; entries: EnvEntryView[] }
   | { type: "resync" };
 
 /** A core `Command` (camelCase `kind`, see wire.rs). */
@@ -256,6 +330,9 @@ export type Command =
   | { kind: "closeReview" }
   | { kind: "confirmRun" }
   | { kind: "setRerunFailed"; attempts: number }
+  | { kind: "setOverrides"; scope: OverrideScope; overrides: Overrides }
+  | { kind: "resetOverrides"; scope: OverrideScope | null }
+  | { kind: "attachRun"; id: string }
   | { kind: "requestCancel" }
   | { kind: "confirmCancel" }
   | { kind: "dismissCancel" }
@@ -284,4 +361,5 @@ export type ClientMessage =
   | { type: "discoverEnvironments"; path: string }
   | { type: "pickPath"; purpose: string; directory: boolean; title: string; start?: string | null }
   | { type: "settings" }
+  | { type: "runEnvironment" }
   | { type: "saveSettings"; settings: unknown; from: string };

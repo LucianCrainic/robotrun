@@ -240,11 +240,22 @@ impl Session {
         effects
     }
 
-    /// Plan a test run of `selected` in `scope` with the active environment.
+    /// Plan a test run of `selected` in `scope` with the active environment
+    /// and the overrides the next run gets.
     pub(super) fn plan_for(
         &self,
         selected: &HashSet<String>,
         scope: Scope,
+    ) -> anyhow::Result<ExecutionPlan> {
+        self.plan_with(selected, scope, &self.run_overrides)
+    }
+
+    /// `plan_for` with `run` as the run layer of the overrides.
+    pub(super) fn plan_with(
+        &self,
+        selected: &HashSet<String>,
+        scope: Scope,
+        run: &crate::overrides::Overrides,
     ) -> anyhow::Result<ExecutionPlan> {
         let (program, python, virtual_env) = self.run_program();
         let config = if python {
@@ -263,6 +274,7 @@ impl Session {
             config.robot = program;
             Cow::Owned(config)
         };
+        let config = self.with_overrides(config, run);
         let mut plan = plan(&self.project, &config, selected, &self.compiled, scope)?;
         plan.virtual_env = virtual_env;
         Ok(plan)
