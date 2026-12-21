@@ -912,7 +912,10 @@ fn failures(app: &App, data: &Data) -> Vec<Item> {
         .map(|test| {
             let message = session
                 .test_result(test)
-                .and_then(|result| result.message.lines().next().map(str::to_owned))
+                .and_then(|result| {
+                    let plain = robotrun_core::execution::results::plain_message(&result.message);
+                    plain.lines().next().map(str::to_owned)
+                })
                 .filter(|message| !message.trim().is_empty());
             let tests = &project.tests[test];
             Item {

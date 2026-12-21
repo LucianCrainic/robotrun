@@ -239,11 +239,9 @@ pub fn parse(input: impl BufRead) -> Result<RunResults> {
                         if !got_status {
                             bail!("Test result has no final status");
                         }
-                        let mut done = test.take().context("Unmatched test result")?;
-                        if let Some(message) = merged_message(&done.message) {
-                            done.message = message;
-                        }
-                        result.tests.push(done);
+                        result
+                            .tests
+                            .push(test.take().context("Unmatched test result")?);
                     }
                     "suite" if suite_depths.last().copied() == Some(depth) => {
                         suites.pop();
@@ -274,11 +272,19 @@ fn parse_status(status: Option<&str>) -> Result<Status> {
         _ => bail!("Unsupported test status {status:?}"),
     }
 }
-/// The latest message of a test whose results `rebot --merge` combined: rebot
-/// replaces the message with an HTML note ("Test has been re-executed and
-/// results merged") that holds the new and the old statuses and messages.
-/// Front-ends show plain text, so keep only the new message. `None` when the
-/// message is not such a note.
+/// A test's message as plain text to show. Results keep Robot's message as
+/// it is, but `rebot --merge` replaces a rerun test's message with an HTML
+/// note ("Test has been re-executed and results merged") holding the new and
+/// old statuses and messages: shown, that is only the new message (empty when
+/// the new result has none). Any other message is returned unchanged.
+pub fn plain_message(message: &str) -> std::borrow::Cow<'_, str> {
+    match merged_message(message) {
+        Some(text) => std::borrow::Cow::Owned(text),
+        None => std::borrow::Cow::Borrowed(message),
+    }
+}
+
+/// The new message of a rebot merge note; `None` when `message` is not one.
 fn merged_message(message: &str) -> Option<String> {
     let note = message.strip_prefix("*HTML* ")?;
     if !note.starts_with("<span class=\"merge\">") {
@@ -396,6 +402,11 @@ mod tests {
         assert_eq!(merged_message(passed).as_deref(), Some(""));
         assert_eq!(merged_message("*HTML* <b>own html</b>"), None);
         assert_eq!(merged_message("plain"), None);
+        assert_eq!(plain_message(note), "a < b, see http://x");
+        assert_eq!(
+            plain_message("*HTML* <b>own html</b>"),
+            "*HTML* <b>own html</b>"
+        );
     }
 
     #[test]

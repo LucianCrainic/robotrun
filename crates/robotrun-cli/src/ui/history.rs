@@ -636,7 +636,8 @@ fn result_items<'a>(app: &App, entry: &'a HistoryEntry, width: usize) -> Vec<Ite
                 items.push(Item::Suite(suite));
                 for test in tests {
                     items.push(Item::Test(test));
-                    for text in message_lines(&test.message, width.saturating_sub(4)) {
+                    let plain = robotrun_core::execution::results::plain_message(&test.message);
+                    for text in message_lines(&plain, width.saturating_sub(4)) {
                         items.push(Item::Message(text, test.status));
                     }
                 }

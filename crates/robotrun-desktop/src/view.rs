@@ -273,7 +273,7 @@ pub fn result_entries(session: &Session) -> Vec<(usize, Value)> {
                 test,
                 json!({
                     "status": status_name(result.status),
-                    "message": result.message,
+                    "message": robotrun_core::execution::results::plain_message(&result.message),
                     "elapsedMs": result.elapsed.map(|e| e.as_millis() as u64),
                     "start": result.start,
                 }),

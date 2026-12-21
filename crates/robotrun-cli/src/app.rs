@@ -12,7 +12,10 @@ use crossterm::event::{KeyEvent, KeyEventKind};
 use robotrun_core::{
     config::Config,
     environments::{ActiveEnvironment, Probe},
-    execution::{PlanKind, results::Status},
+    execution::{
+        PlanKind,
+        results::{Status, plain_message},
+    },
     filter::Filter,
     model::{Project, Test},
     protocol::{Command, CoreEvent, Effect, FilterField, Notice, RunOutcome},
@@ -428,7 +431,7 @@ impl App {
         let message = (self.current_node())
             .filter(|node| node.kind == NodeKind::Test)
             .and_then(|node| self.session.test_result(node.tests[0]))
-            .map(|result| result.message.clone())
+            .map(|result| plain_message(&result.message).into_owned())
             .filter(|message| !message.trim().is_empty());
         match message {
             Some(message) => self.copy("the result message", &message, None, true),

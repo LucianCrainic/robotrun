@@ -363,9 +363,10 @@ fn banner(result: &TestResult, glyph: &str, width: usize) -> Vec<Line<'static>> 
         ));
     }
     let head_width: usize = head.iter().map(Span::width).sum();
+    let plain = robotrun_core::execution::results::plain_message(&result.message);
     let message = match status {
         Status::Pass => "",
-        _ => result.message.trim(),
+        _ => plain.trim(),
     };
     let beside = width >= head_width + 2 + MESSAGE_MIN;
     let column = if beside { head_width + 2 } else { 1 };
@@ -532,7 +533,8 @@ fn suite_view(app: &App, node: &Node, width: usize, height: usize, scroll: usize
     const STATUS: usize = 2;
     let message = |test: usize| -> Option<(Status, String)> {
         let result = session.test_result(test)?;
-        let text = result.message.trim();
+        let plain = robotrun_core::execution::results::plain_message(&result.message);
+        let text = plain.trim();
         (result.status != Status::Pass && !text.is_empty()).then(|| {
             (
                 result.status,
