@@ -1,4 +1,10 @@
 /target/
+
+# Rust/JavaScript build artifacts and installed dependencies.
+**/node_modules/
+**/ui/dist/
+*.tsbuildinfo
+
 # RobotRun's default history directory, wherever a project is run.
 .robotrun/
 output.xml
