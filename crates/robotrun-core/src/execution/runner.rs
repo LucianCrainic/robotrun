@@ -48,6 +48,8 @@ pub enum RunEvent {
 pub struct RunHandle {
     pub events: mpsc::Receiver<RunEvent>,
     cancel: Option<oneshot::Sender<()>>,
+    /// The task watching the run; it holds the run's lease while it watches.
+    watcher: Option<tokio::task::JoinHandle<()>>,
 }
 impl RunHandle {
     /// A handle around existing channels, for engine tests with injected launchers.
@@ -60,6 +62,7 @@ impl RunHandle {
         RunHandle {
             events,
             cancel: Some(cancel),
+            watcher: None,
         }
     }
     pub fn request_cancel(&mut self) -> Result<()> {
@@ -68,7 +71,40 @@ impl RunHandle {
         }
         Ok(())
     }
+    /// Stop watching and leave the run going. Returns once the watcher has
+    /// let go of the run's lease (at most `DETACH_GRACE`), so a RobotRun that
+    /// adopts the run right after owns it, instead of only watching it.
+    pub async fn detach(self) {
+        let Self {
+            events,
+            cancel,
+            watcher,
+        } = self;
+        // A closed channel wakes the watcher and ends it without a stop.
+        drop(events);
+        drop(cancel);
+        if let Some(watcher) = watcher {
+            let _ = tokio::time::timeout(DETACH_GRACE, watcher).await;
+        }
+    }
 }
+
+/// The run's lease, if nobody owns the run. A lease just let go of can stay
+/// taken for a moment: a process another thread forks at that instant holds a
+/// copy of the lock file until it execs. So a held lease is tried again for
+/// up to 50 ms before the run is only watched (its owner then still records it).
+fn take_released_lease(dir: &Path) -> Result<Option<live::Lease>> {
+    for _ in 0..10 {
+        if let Some(lease) = live::Lease::try_take(dir)? {
+            return Ok(Some(lease));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    live::Lease::try_take(dir)
+}
+
+/// How long detaching waits for the watcher to let go of the run.
+const DETACH_GRACE: Duration = Duration::from_secs(2);
 /// Probe only the installed executable; never installs or imports project libraries.
 pub async fn check_environment(config: &crate::config::Config) -> Result<String> {
     let (program, prefix) = if let Some(python) = &config.python {
@@ -329,7 +365,7 @@ pub struct Adopted {
 pub fn adopt(dir: &Path) -> Result<(RunHandle, Adopted)> {
     let manifest = live::Manifest::read(dir)?;
     let state = live::classify(dir, &manifest);
-    let lease = live::Lease::try_take(dir)?;
+    let lease = take_released_lease(dir)?;
     let leader = manifest.leader.clone();
     let started_at = manifest.started();
     let ended_at = (state != live::LiveState::Running).then(|| {
@@ -384,10 +420,11 @@ struct Watched {
 fn watch(watched: Watched) -> RunHandle {
     let (tx, rx) = mpsc::channel(256);
     let (cancel_tx, cancel_rx) = oneshot::channel();
-    tokio::spawn(watch_run(watched, tx, cancel_rx));
+    let watcher = tokio::spawn(watch_run(watched, tx, cancel_rx));
     RunHandle {
         events: rx,
         cancel: Some(cancel_tx),
+        watcher: Some(watcher),
     }
 }
 

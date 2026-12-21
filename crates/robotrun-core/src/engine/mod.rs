@@ -449,9 +449,12 @@ impl<L: Launch> Actor<L> {
                 self.run = Some(handle);
             }
         }
-        if self.detached {
-            // Dropping the handle stops watching; the run goes on.
-            report.had_run = self.run.take().is_some();
+        if self.detached
+            && let Some(run) = self.run.take()
+        {
+            // Stop watching; the run goes on, free for the next RobotRun to own.
+            report.had_run = true;
+            run.detach().await;
         }
         if let Some(mut run) = self.run.take() {
             report.had_run = true;
