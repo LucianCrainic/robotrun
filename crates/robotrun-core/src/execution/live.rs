@@ -673,7 +673,17 @@ mod tests {
         // this process conflicts, as another process would.
         assert!(Lease::try_take(dir.path()).unwrap().is_none());
         drop(lease);
-        assert!(Lease::try_take(dir.path()).unwrap().is_some());
+        // A child that another test forks at that moment holds a copy of the
+        // lock file until it execs (the file is close-on-exec): give it a
+        // moment rather than flake under a parallel run.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while Lease::try_take(dir.path()).unwrap().is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the lease stayed taken"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     #[test]
