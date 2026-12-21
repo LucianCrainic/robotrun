@@ -7,6 +7,7 @@
 mod common;
 use common::{ChildGuard, Pty, assert_restored, demo};
 use robotrun_core::{
+    config::{Config, ConfigOverrides},
     dirs::Dirs,
     history::{self, RunMeta},
     state::{ProjectState, StateStore},
@@ -76,9 +77,18 @@ impl Flow {
             .unwrap_or_else(|error| panic!("{}: {error}", self.state_file().display()));
         toml::from_str(&text).unwrap()
     }
-    /// The default history directory (`history.dir`).
+    /// Where the binary keeps this project's runs (`history.dir`, by
+    /// default `~/.robotrun/{project}` in the flow's home), resolved by the
+    /// same configuration loader so the flows follow the default.
     fn results(&self) -> PathBuf {
-        self.project().join(".robotrun").join("results")
+        Config::load_with(
+            &self.project(),
+            None,
+            &self.dirs(),
+            &ConfigOverrides::default(),
+        )
+        .unwrap()
+        .output_dir
     }
     /// Run directories, oldest first (their names sort by start).
     fn runs(&self) -> Vec<PathBuf> {
