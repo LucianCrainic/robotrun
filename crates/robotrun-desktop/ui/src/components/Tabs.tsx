@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import type { HistoryEntry } from "../protocol";
 import { artifactUrl, countRoles } from "../derive";
+import { openArtifact } from "../desktop";
 import {
   ago,
   command,
@@ -510,7 +511,10 @@ function History() {
                     href={artifactUrl(entry.id, "log.html")}
                     target="_blank"
                     rel="noreferrer"
-                    onClick={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      openArtifact(event, entry.id, "log.html");
+                    }}
                   >
                     <ExternalLink size={14} />
                   </a>
@@ -548,7 +552,14 @@ function LogView({ id, report }: { id: string; report: boolean }) {
         <button className="icon-btn" title="Reload" onClick={() => setReload((n) => n + 1)}>
           <RefreshCw size={14} />
         </button>
-        <a className="icon-btn" title="Open in a new browser tab" href={url} target="_blank" rel="noreferrer">
+        <a
+          className="icon-btn"
+          title="Open in a new browser tab"
+          href={url}
+          target="_blank"
+          rel="noreferrer"
+          onClick={(event) => openArtifact(event, id, page)}
+        >
           <ExternalLink size={14} />
         </a>
       </div>

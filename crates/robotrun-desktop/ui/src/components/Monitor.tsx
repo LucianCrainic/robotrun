@@ -6,14 +6,14 @@
 // Open it with the title bar's monitor button, `M`, or `#monitor` in the URL
 // (a second browser window on a wall screen). Esc leaves, F goes full screen.
 // It keeps the screen awake while open, where the browser allows it.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Expand, Minimize, X } from "lucide-react";
 import { Logo } from "./Logo";
 import type { ProjectView, Sections } from "../protocol";
 import { elapsedMs, estimate, familiesOf, finishes, phase, type Finish, useNow, useTiles } from "../derive";
 import { clock, coarse, plural, setView, toast, useStore } from "../store";
 import { MONITOR_STRIP, setPrefs, usePrefs } from "../prefs";
-import { fullscreenState, isDesktopApp, onFullscreenChange, setFullscreen as setWindowFullscreen } from "../desktop";
+import { errorText, fullscreenState, onFullscreenChange, setFullscreen as setWindowFullscreen } from "../desktop";
 import { perMinuteLabel, Slowest, Stats, Suites, Trend } from "./MonitorInsights";
 import { type HeatGroup, HeatMap } from "./HeatMap";
 import { TestTip } from "./TestTip";
@@ -45,58 +45,46 @@ export function Monitor() {
   const idleCursor = useIdleCursor();
   useWakeLock(wakeLock);
 
-  const changeFullscreen = useCallback(async (next?: boolean) => {
-    try {
-      const current = isDesktopApp() ? await fullscreenState() : !!document.fullscreenElement;
-      const target = next ?? !current;
-      await setWindowFullscreen(target);
-      setFullscreen(target);
-    } catch (error) {
-      toast(`Could not ${next === false ? "leave" : "change"} full screen: ${error instanceof Error ? error.message : String(error)}`, true);
-    }
-  }, []);
-
-  const closeMonitor = useCallback(() => {
-    void changeFullscreen(false);
+  const changeFullscreen = (next: boolean) => {
+    setWindowFullscreen(next)
+      .then(() => setFullscreen(next))
+      .catch((error: unknown) => toast(`Could not ${next ? "enter" : "leave"} full screen: ${errorText(error)}`, true));
+  };
+  const closeMonitor = () => {
+    if (fullscreen) changeFullscreen(false);
     setView({ monitor: false });
-  }, [changeFullscreen]);
+  };
+
+  // Follow full screen entered or left outside the monitor (the browser's
+  // Escape, the window manager).
+  useEffect(() => {
+    let active = true;
+    const sync = () => {
+      fullscreenState()
+        .then((value) => active && setFullscreen(value))
+        .catch(() => {});
+    };
+    const stop = onFullscreenChange(sync);
+    sync();
+    return () => {
+      active = false;
+      stop();
+    };
+  }, []);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key === "Escape") {
+        // The desktop app's window leaves full screen first, as a browser does.
         event.preventDefault();
-        if (fullscreen) void changeFullscreen(false);
+        if (fullscreen) changeFullscreen(false);
         else closeMonitor();
-      } else if (event.key.toLowerCase() === "f") void changeFullscreen();
-    };
-    let active = true;
-    let unlisten: (() => void) | undefined;
-    const updateFullscreen = () => {
-      void fullscreenState()
-        .then((value) => {
-          if (active) setFullscreen(value);
-        })
-        .catch((error: unknown) => {
-          if (active) toast(`Could not read full screen state: ${error instanceof Error ? error.message : String(error)}`, true);
-        });
+      } else if (event.key.toLowerCase() === "f") changeFullscreen(!fullscreen);
     };
     window.addEventListener("keydown", onKey);
-    void onFullscreenChange(updateFullscreen)
-      .then((stop) => {
-        if (active) unlisten = stop;
-        else stop();
-      })
-      .catch((error: unknown) => {
-        if (active) toast(`Could not listen for full screen changes: ${error instanceof Error ? error.message : String(error)}`, true);
-      });
-    updateFullscreen();
-    return () => {
-      active = false;
-      unlisten?.();
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [changeFullscreen, closeMonitor, fullscreen]);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [fullscreen]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const runningTest = run.active ? s.statuses.running : null;
   const title = (() => {
@@ -141,7 +129,7 @@ export function Monitor() {
         </div>
         <div className="spacer" />
         <div className="mon-clock">{clock(now, true)}</div>
-        <button className="icon-btn" title={fullscreen ? "Leave full screen (F)" : "Full screen (F)"} onClick={() => void changeFullscreen()}>
+        <button className="icon-btn" title={fullscreen ? "Leave full screen (F)" : "Full screen (F)"} onClick={() => changeFullscreen(!fullscreen)}>
           {fullscreen ? <Minimize size={16} /> : <Expand size={16} />}
         </button>
         <button className="icon-btn" title="Close monitor (Esc)" onClick={closeMonitor}>

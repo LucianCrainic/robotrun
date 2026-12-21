@@ -15,9 +15,9 @@ import {
 } from "lucide-react";
 import type { ProjectView } from "../protocol";
 import { artifactUrl, countRoles, elapsedMs, estimate, familiesOf, phase, useNow, useTiles, viewingOlder } from "../derive";
-import { ago, clock, coarse, command, duration, plural, revealTest, setView, timestamp, toast, useStore } from "../store";
+import { ago, clock, coarse, command, duration, plural, revealTest, setView, timestamp, useStore } from "../store";
 import { setPrefs, usePrefs } from "../prefs";
-import { isDesktopApp, openReport } from "../desktop";
+import { openArtifact } from "../desktop";
 import { PaneGrip } from "./Workspace";
 import { HeatMap } from "./HeatMap";
 import { TestTip } from "./TestTip";
@@ -121,13 +121,7 @@ export function Dashboard() {
                   href={artifactUrl(artifacts.id, "report.html")}
                   target="_blank"
                   rel="noreferrer"
-                  onClick={(event) => {
-                    if (!isDesktopApp()) return;
-                    event.preventDefault();
-                    void openReport(artifacts.id).catch((error: unknown) =>
-                      toast(`Could not open report: ${error instanceof Error ? error.message : String(error)}`, true),
-                    );
-                  }}
+                  onClick={(event) => openArtifact(event, artifacts.id, "report.html")}
                 >
                   Report <ExternalLink size={12} />
                 </a>

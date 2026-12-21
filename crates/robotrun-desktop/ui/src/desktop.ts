@@ -1,25 +1,39 @@
+// What the desktop app's window does natively (src/main.rs). Its webview
+// (WebKitGTK on Linux) can crash the app on the Fullscreen API, and it opens
+// no new tab for a `target="_blank"` link, so there full screen and a run's
+// log and report go through Tauri commands. In a browser (robotrun-web) the
+// web APIs and the link itself do the same.
+import type { MouseEvent } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { toast } from "./store";
 
-export function isDesktopApp() {
-  return isTauri();
+export async function fullscreenState(): Promise<boolean> {
+  return isTauri() ? invoke<boolean>("fullscreen_state") : !!document.fullscreenElement;
 }
 
-export function fullscreenState() {
-  return isTauri() ? invoke<boolean>("fullscreen_state") : Promise.resolve(!!document.fullscreenElement);
+export async function setFullscreen(fullscreen: boolean): Promise<void> {
+  if (isTauri()) return invoke("set_fullscreen", { fullscreen });
+  if (fullscreen) await document.documentElement.requestFullscreen();
+  else if (document.fullscreenElement) await document.exitFullscreen();
 }
 
-export function setFullscreen(fullscreen: boolean) {
-  if (isTauri()) return invoke<void>("set_fullscreen", { fullscreen });
-  if (fullscreen) return document.documentElement.requestFullscreen();
-  return document.fullscreenElement ? document.exitFullscreen() : Promise.resolve();
+/** Calls `handler` when the window may have entered or left full screen:
+ * the browser says so; the desktop app's window only resizes. */
+export function onFullscreenChange(handler: () => void): () => void {
+  const target: EventTarget = isTauri() ? window : document;
+  const event = isTauri() ? "resize" : "fullscreenchange";
+  target.addEventListener(event, handler);
+  return () => target.removeEventListener(event, handler);
 }
 
-export function onFullscreenChange(handler: () => void) {
-  if (isTauri()) return Promise.resolve(() => {});
-  document.addEventListener("fullscreenchange", handler);
-  return Promise.resolve(() => document.removeEventListener("fullscreenchange", handler));
+/** The click handler of a link to a run's log or report: in the desktop app
+ * it opens the page in the default browser instead. */
+export function openArtifact(event: MouseEvent, id: string, file: "log.html" | "report.html") {
+  if (!isTauri()) return;
+  event.preventDefault();
+  invoke("open_artifact", { id, file }).catch((error: unknown) => toast(`Could not open ${file}: ${errorText(error)}`, true));
 }
 
-export function openReport(id: string) {
-  return invoke<void>("open_report", { id });
+export function errorText(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
 }

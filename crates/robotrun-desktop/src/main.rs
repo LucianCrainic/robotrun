@@ -48,7 +48,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             fullscreen_state,
             set_fullscreen,
-            open_report
+            open_artifact
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -159,24 +159,29 @@ fn launch(handle: tauri::AppHandle) {
     }
 }
 
+/// Open a run's log or report in the default browser: the webview opens no
+/// new window for a `target="_blank"` link.
 #[tauri::command]
-fn open_report(id: String, server: tauri::State<'_, Server>) -> Result<(), String> {
-    if !valid_run_id(&id) {
-        return Err("Invalid run ID".into());
-    }
+fn open_artifact(id: String, file: String, server: tauri::State<'_, Server>) -> Result<(), String> {
+    let path = artifact_path(&id, &file)
+        .ok_or_else(|| format!("not a run's log or report: {id}/{file}"))?;
     let url = {
         let server = server.0.lock().map_err(|error| error.to_string())?;
-        let running = server
-            .as_ref()
-            .ok_or_else(|| "The RobotRun server is not running".to_owned())?;
-        format!(
-            "{}/runs/{id}/report.html",
-            running.url.trim_end_matches('/')
-        )
+        let running = server.as_ref().ok_or("RobotRun's server is not running")?;
+        format!("{}/{path}", running.url.trim_end_matches('/'))
     };
     open::that_detached(url).map_err(|error| error.to_string())
 }
 
+/// The server path of a run's log or report. Only those, of a run named as
+/// RobotRun names them: the URL goes to the system's opener.
+fn artifact_path(id: &str, file: &str) -> Option<String> {
+    let page = matches!(file, "log.html" | "report.html");
+    (page && robotrun_core::history::is_run_dir_name(id)).then(|| format!("runs/{id}/{file}"))
+}
+
+/// Full screen through the window: the Fullscreen API of WebKitGTK's webview
+/// crashed the app on RHEL 9.
 #[tauri::command]
 fn fullscreen_state(window: tauri::WebviewWindow) -> Result<bool, String> {
     window.is_fullscreen().map_err(|error| error.to_string())
@@ -187,15 +192,6 @@ fn set_fullscreen(window: tauri::WebviewWindow, fullscreen: bool) -> Result<(), 
     window
         .set_fullscreen(fullscreen)
         .map_err(|error| error.to_string())
-}
-
-fn valid_run_id(id: &str) -> bool {
-    id.strip_prefix("run-").is_some_and(|rest| {
-        !rest.is_empty()
-            && rest
-                .split('-')
-                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-    })
 }
 
 /// `RobotRun`, or `RobotRun Dev 0.2.0-dev+1411dd7` for a development build,
@@ -282,12 +278,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn report_run_ids_are_single_generated_run_names() {
-        assert!(valid_run_id("run-20261221-141216-0001"));
-        assert!(valid_run_id("run-123456789-1"));
-        assert!(!valid_run_id("../report.html"));
-        assert!(!valid_run_id("run-20261221/../../secret"));
-        assert!(!valid_run_id("run--0001"));
+    fn only_a_runs_log_or_report_is_opened() {
+        let run = "run-20261221-141216-0001";
+        assert_eq!(
+            artifact_path(run, "log.html").as_deref(),
+            Some("runs/run-20261221-141216-0001/log.html")
+        );
+        assert!(artifact_path(run, "report.html").is_some());
+        assert!(artifact_path(run, "output.xml").is_none());
+        assert!(artifact_path(run, "../log.html").is_none());
+        assert!(artifact_path("run-20261221/../../secret", "log.html").is_none());
+        assert!(artifact_path("../report.html", "report.html").is_none());
     }
 
     #[test]
