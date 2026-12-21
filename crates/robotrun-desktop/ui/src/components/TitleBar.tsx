@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { phase } from "../derive";
 import { Logo } from "./Logo";
+import { BuildBadge } from "./BuildBadge";
 import { send, setView, useStore } from "../store";
 import { DEFAULT_LAYOUT, PANE_NAMES, PANES, setPrefs, type ThemePref, usePrefs } from "../prefs";
 import { DOCK_ICONS, DOCK_NAMES, Menu, setPaneHidden } from "./Workspace";
@@ -57,6 +58,7 @@ export function TitleBar() {
           <Logo />
         </div>
         RobotRun
+        <BuildBadge />
       </div>
       <span className="slash">/</span>
       <SuiteSwitcher label={opening ? `Opening ${opening}…` : (open?.name ?? project.name)} busy={!!opening} root={project.root} />

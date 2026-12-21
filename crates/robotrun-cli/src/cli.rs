@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 /// Robot Framework test explorer and interactive runner.
 #[derive(Debug, Parser)]
-#[command(version, about)]
+#[command(version = robotrun_core::build::VERSION_LABEL, about)]
 pub struct Cli {
     /// Project directory or suite; defaults to the current directory.
     #[arg(default_value = ".")]

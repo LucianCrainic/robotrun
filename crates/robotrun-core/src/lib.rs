@@ -5,6 +5,7 @@
 //! password database are used directly.
 #[cfg(not(unix))]
 compile_error!("RobotRun supports macOS and Linux only");
+pub mod build;
 pub mod child_env;
 pub mod config;
 pub mod dirs;

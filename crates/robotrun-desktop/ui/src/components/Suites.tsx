@@ -6,6 +6,7 @@ import { CircleCheck, FolderOpen, Loader2, Package, Pencil, Play, Plus, Settings
 import type { ProfileView } from "../protocol";
 import { pickPath, send, setView, useStore } from "../store";
 import { Logo } from "./Logo";
+import { BuildBadge } from "./BuildBadge";
 import { Toasts } from "./Toasts";
 
 /** The last folder of a path: `/work/api-tests/` → `api-tests`. */
@@ -287,7 +288,10 @@ export function Welcome() {
             <Logo scale={2} />
           </div>
           <div>
-            <h1>{list.length === 0 ? "Welcome to RobotRun" : "Open a test suite"}</h1>
+            <h1>
+              {list.length === 0 ? "Welcome to RobotRun" : "Open a test suite"}
+              <BuildBadge />
+            </h1>
             <p>
               {list.length === 0
                 ? "Add a test suite to start: a folder of Robot Framework tests and the Python environment that runs them. You can add as many as you like and switch between them from the title bar."

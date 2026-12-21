@@ -114,7 +114,7 @@ fn launch(handle: tauri::AppHandle) {
     let url = running.url.parse().expect("server URL");
     handle.state::<Server>().0.lock().unwrap().replace(running);
     let window = WebviewWindowBuilder::new(&handle, "main", WebviewUrl::External(url))
-        .title("RobotRun")
+        .title(window_title())
         .inner_size(1480.0, 920.0)
         .min_inner_size(1040.0, 640.0)
         .center()
@@ -126,6 +126,17 @@ fn launch(handle: tauri::AppHandle) {
             .kind(MessageDialogKind::Error)
             .blocking_show();
         handle.exit(1);
+    }
+}
+
+/// `RobotRun`, or `RobotRun Dev 0.2.0-dev+1411dd7` for a development build,
+/// so its window is told apart from an installed release's.
+fn window_title() -> String {
+    use robotrun_core::build;
+    if build::is_dev() {
+        format!("RobotRun Dev {}", build::VERSION_LABEL)
+    } else {
+        "RobotRun".to_owned()
     }
 }
 

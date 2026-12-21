@@ -13,6 +13,7 @@ import { Monitor } from "./components/Monitor";
 import { Workspace } from "./components/Workspace";
 import { Settings, useThemeDraft } from "./components/Settings";
 import { Welcome } from "./components/Suites";
+import { appName, useBuild } from "./build";
 
 /** Apply the theme of the current mode ("system" follows the OS live); a
  * theme being edited in Settings shows instead while it is edited. */
@@ -39,9 +40,10 @@ function useTheme() {
 /** The browser tab's title follows the run, so a long run can be watched
  * from another tab. */
 function useDocumentTitle() {
+  const name = appName(useBuild());
   const title = useStore((state) => {
     const { project, s } = state;
-    if (!project || !s || !state.configured) return "RobotRun";
+    if (!project || !s || !state.configured) return name;
     const run = s.run;
     const done = run.passed + run.failed + run.skipped;
     const failed = run.failed > 0 ? ` · ${run.failed} failed` : "";
@@ -60,7 +62,7 @@ function useDocumentTitle() {
       case "error":
         return `! Error — ${project.name}`;
       default:
-        return `${project.name} — RobotRun`;
+        return `${project.name} — ${name}`;
     }
   });
   useEffect(() => {

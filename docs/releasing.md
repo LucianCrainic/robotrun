@@ -86,6 +86,9 @@ and by hand:
 
 1. **ci**: the CI workflow (tags only).
 2. **version**: the tag must be `v` + the workspace version.
+   The workflow sets `ROBOTRUN_CHANNEL=release`: without it a build of a
+   checkout is a development build (`0.2.0-dev+<commit>`, the amber DEV
+   icon, *RobotRun Dev*), and the TUI smoke test fails on one.
 3. **tui**: builds the four TUI targets, smoke-tests them, makes the
    archives and, for Linux, the RPMs (`cargo generate-rpm`).
 4. **desktop-linux**: builds the AppImage, rpm and deb on Ubuntu 22.04

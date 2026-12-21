@@ -70,6 +70,21 @@ One script does it on either OS:
 [Rust](https://rustup.rs) and [pnpm](https://pnpm.io/installation) with
 Node 20+.
 
+### Development and release builds
+
+A build from a checkout is a **development build**: it is called
+*RobotRun Dev*, has the amber DEV icon
+([`icons/dev/`](icons/dev), from [`tauri.dev.conf.json`](tauri.dev.conf.json)),
+its own bundle id and its own command, `robotrun-desktop-dev`, so it installs
+next to a released RobotRun instead of over it. Its title bar, window title
+and favicon say `DEV` and its exact build, e.g. `v0.2.0-dev+1411dd7`; a
+release shows `v0.2.0`. The terminal UI does the same: a `DEV` badge and the
+version in its header, and in `robotrun --version`.
+
+`ROBOTRUN_CHANNEL=release scripts/desktop.sh …` builds the release app, as
+the release workflow does. Both builds share the configuration and test
+suites in `~/.config/robotrun`.
+
 ### Linux (RPM, deb, AppImage)
 
 ```bash
@@ -87,14 +102,15 @@ the packages land in `target/release/bundle/{rpm,deb,appimage}/`.
 | Installed | Where |
 | --- | --- |
 | RPM / deb | `/usr/bin/robotrun-desktop`, a `RobotRun` menu entry and icons; remove with `sudo dnf remove robot-run` or `sudo apt remove robot-run` |
-| AppImage (desktop.sh) | `~/.local/bin/RobotRun.AppImage` and `~/.local/share/applications/robotrun-desktop.desktop` |
+| AppImage (desktop.sh) | `~/.local/bin/RobotRun-Dev.AppImage` and `~/.local/share/applications/robotrun-desktop-dev.desktop` (a release build: `RobotRun.AppImage`, `robotrun-desktop.desktop`) |
 | install.sh | `~/.local/share/robotrun-desktop/`, `~/.local/bin/robotrun-desktop` and the same menu entry; remove with `install.sh --uninstall --desktop` |
 | EL9 RPM (release) | `/opt/robotrun-desktop/`, `/usr/bin/robotrun-desktop`, a `RobotRun` menu entry; remove with `sudo dnf remove robotrun-desktop` |
 
 ### macOS (.app, .dmg)
 
 ```bash
-scripts/desktop.sh install                                 # RobotRun.app → ~/Applications
+scripts/desktop.sh install                                 # RobotRun Dev.app → ~/Applications
+ROBOTRUN_CHANNEL=release scripts/desktop.sh install        # RobotRun.app → ~/Applications
 TARGET=universal-apple-darwin scripts/desktop.sh build     # Apple silicon + Intel
 ```
 

@@ -12,6 +12,12 @@
 # TARGET=universal-apple-darwin (or another Rust target) cross-builds for it.
 # Packages land in target/[<TARGET>/]release/bundle/<kind>/.
 #
+# A build here is a development build unless ROBOTRUN_CHANNEL=release (the
+# release workflow sets it): "RobotRun Dev", with the amber DEV icon, its own
+# bundle id and its own command (robotrun-desktop-dev), so it installs next to
+# a released RobotRun and is told apart from it in the Dock, the app menu and
+# its window title. ROBOTRUN_CHANNEL=release builds the release app.
+#
 # RHEL / Rocky / Alma 9 cannot build or run the rpm: they have no WebKitGTK 4.1.
 # Install the released app there instead: install.sh --desktop (see docs/releasing.md).
 set -euo pipefail
@@ -21,6 +27,12 @@ desktop=$root/crates/robotrun-desktop
 target=${TARGET:-}
 bundle=$root/target/${target:+$target/}release/bundle
 os=$(uname -s)
+export ROBOTRUN_CHANNEL=${ROBOTRUN_CHANNEL:-dev}
+case $ROBOTRUN_CHANNEL in
+    release) app_name=RobotRun bin_name=robotrun-desktop tauri_config=() ;;
+    dev) app_name="RobotRun Dev" bin_name=robotrun-desktop-dev tauri_config=(--config tauri.dev.conf.json) ;;
+    *) printf 'error: ROBOTRUN_CHANNEL must be release or dev, not %s\n' "$ROBOTRUN_CHANNEL" >&2; exit 1 ;;
+esac
 
 say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -74,18 +86,18 @@ build() {
     esac
     say "Building the UI"
     (cd "$desktop" && pnpm install --frozen-lockfile && pnpm build)
-    say "Building RobotRun ($bundles)"
+    say "Building $app_name ($bundles, $ROBOTRUN_CHANNEL build)"
     # linuxdeploy (the AppImage tool) is itself an AppImage: run it without FUSE.
     if ! (cd "$desktop" && APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=${NO_STRIP:-} \
-        pnpm tauri build --bundles "$bundles" ${target:+--target "$target"}); then
+        pnpm tauri build ${tauri_config[@]+"${tauri_config[@]}"} --bundles "$bundles" ${target:+--target "$target"}); then
         [ "$os" = Darwin ] || die "the build failed"
         # hdiutil sometimes cannot unmount the dmg it is writing ("Resource
         # busy"). Bundle again from the built app; naming `app` too keeps
-        # RobotRun.app, which a dmg-only bundle run deletes.
+        # the .app, which a dmg-only bundle run deletes.
         for attempt in 2 3; do
             say "Bundling again (attempt $attempt)"
             sleep 5
-            if (cd "$desktop" && pnpm tauri bundle --bundles "$bundles" ${target:+--target "$target"}); then
+            if (cd "$desktop" && pnpm tauri bundle ${tauri_config[@]+"${tauri_config[@]}"} --bundles "$bundles" ${target:+--target "$target"}); then
                 break
             fi
             [ "$attempt" = 3 ] && die "bundling failed three times"
@@ -98,12 +110,14 @@ build() {
 install() {
     case $os in
         Darwin)
-            app=$bundle/macos/RobotRun.app
+            app=$bundle/macos/$app_name.app
             [ -d "$app" ] || die "no $app"
             mkdir -p "$HOME/Applications"
-            rm -rf "$HOME/Applications/RobotRun.app"
+            rm -rf "$HOME/Applications/$app_name.app"
             cp -R "$app" "$HOME/Applications/"
-            say "Installed ~/Applications/RobotRun.app"
+            # The Dock and Finder cache icons by path: have them read this one.
+            touch "$HOME/Applications/$app_name.app"
+            say "Installed ~/Applications/$app_name.app"
             ;;
         Linux)
             rpm=$(ls -t "$bundle"/rpm/*.rpm 2>/dev/null | head -1 || true)
@@ -117,20 +131,23 @@ install() {
                 sudo apt-get install -y "$deb"
             elif [ -n "$image" ]; then
                 mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" "$HOME/.local/share/icons/hicolor/512x512/apps"
-                install -m 755 "$image" "$HOME/.local/bin/RobotRun.AppImage"
-                cp "$desktop/icons/icon.png" "$HOME/.local/share/icons/hicolor/512x512/apps/robotrun-desktop.png"
-                cat >"$HOME/.local/share/applications/robotrun-desktop.desktop" <<DESKTOP
+                image_name=${app_name// /-}.AppImage
+                icon=$desktop/icons/icon.png
+                [ "$ROBOTRUN_CHANNEL" = dev ] && icon=$desktop/icons/dev/icon.png
+                install -m 755 "$image" "$HOME/.local/bin/$image_name"
+                cp "$icon" "$HOME/.local/share/icons/hicolor/512x512/apps/$bin_name.png"
+                cat >"$HOME/.local/share/applications/$bin_name.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=RobotRun
+Name=$app_name
 GenericName=Robot Framework Test Runner
 Comment=Explore, filter and run Robot Framework tests
-Exec=$HOME/.local/bin/RobotRun.AppImage %f
-Icon=robotrun-desktop
+Exec=$HOME/.local/bin/$image_name %f
+Icon=$bin_name
 Terminal=false
 Categories=Development;
 DESKTOP
-                say "Installed ~/.local/bin/RobotRun.AppImage and a menu entry"
+                say "Installed ~/.local/bin/$image_name and a menu entry"
             else
                 die "nothing to install: build first"
             fi

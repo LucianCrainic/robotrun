@@ -273,3 +273,21 @@ fn every_view_pane_overlay_and_dialog_renders_its_key_text_at_every_size() {
     }
     assert!(missing.is_empty(), "{}", missing.join("\n\n"));
 }
+
+#[test]
+fn the_header_names_the_build_a_dev_build_even_when_narrow() {
+    use robotrun_core::build;
+    let (_directory, mut app) = crate::testing::small();
+    let wide = screen(&mut app, 120, 35);
+    let header = wide.lines().next().unwrap();
+    assert!(
+        header.contains(&format!("v{}", build::VERSION_LABEL)),
+        "{header}"
+    );
+    assert_eq!(header.contains(" DEV "), build::is_dev(), "{header}");
+    // The version goes before the project name; the dev badge stays.
+    let narrow = screen(&mut app, 38, 12);
+    let header = narrow.lines().next().unwrap();
+    assert!(!header.contains(build::VERSION_LABEL), "{header}");
+    assert_eq!(header.contains(" DEV "), build::is_dev(), "{header}");
+}

@@ -392,6 +392,7 @@ fn header_parts(
         format!(" {} robotrun", icons.logo),
         theme::special(),
     )];
+    left.extend(build_badge(level));
     if level < 9 {
         let name = (project.root.file_name())
             .map(|name| name.to_string_lossy().into_owned())
@@ -425,6 +426,25 @@ fn header_parts(
         vec![]
     };
     (left, chip, run_state(app, level))
+}
+
+/// Which build is running, after the logo: ` DEV ` on a development build
+/// (kept until the very last level, so a dev build is never mistaken for a
+/// release), then the version, which goes early when room is short.
+fn build_badge(level: u8) -> Vec<Span<'static>> {
+    use robotrun_core::build;
+    let mut spans = vec![];
+    if build::is_dev() && level + 1 < HEADER_LEVELS {
+        spans.push(Span::raw(" "));
+        spans.push(theme::pill("DEV", theme::YELLOW));
+    }
+    if level < 3 {
+        spans.push(Span::styled(
+            format!(" v{}", build::VERSION_LABEL),
+            theme::muted(),
+        ));
+    }
+    spans
 }
 
 /// `⬢ .venv · RF 7.1.1 · project`: what a run uses now.

@@ -67,6 +67,7 @@ import {
 } from "../themes/themes";
 import { normalize } from "../themes/color";
 import { Logo } from "./Logo";
+import { BuildBadge } from "./BuildBadge";
 import { DOCK_ICONS, DOCK_NAMES, docked, movePane, setPaneHidden, shiftPane } from "./Workspace";
 import { keyLabel, keyParts } from "../keys";
 
@@ -122,6 +123,7 @@ export function Settings() {
             <Logo />
           </div>
           RobotRun
+          <BuildBadge />
         </div>
         <span className="slash">/</span>
         <strong>Settings</strong>

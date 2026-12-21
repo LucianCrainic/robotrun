@@ -26,6 +26,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   MACOSX_DEPLOYMENT_TARGET: '11.0'
+  # Release builds: the plain version and the release icon. A build of a
+  # checkout without it is a development build (robotrun_core::build).
+  ROBOTRUN_CHANNEL: release
 
 jobs:
   ci:
@@ -77,7 +80,10 @@ jobs:
         if: ${{ !matrix.cross }}
         run: |
           bin=target/${{ matrix.target }}/release/robotrun
-          "$bin" --version
+          version=$("$bin" --version)
+          echo "$version"
+          [ "$version" = "robotrun ${{ needs.version.outputs.version }}" ] ||
+            { echo "::error::expected a release build, got '$version'"; exit 1; }
           "$bin" examples/demo --list > /dev/null
       - name: Statically linked
         if: contains(matrix.target, 'musl')

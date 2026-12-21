@@ -38,6 +38,7 @@ pub fn router(state: AppState) -> Router {
         .route("/ws", get(ws))
         .route("/runs/{id}/{*file}", get(artifact))
         .route("/api/health", get(|| async { "ok" }))
+        .route("/api/build", get(build))
         .fallback(asset)
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
@@ -143,6 +144,18 @@ async fn connection(socket: WebSocket, host: mpsc::Sender<Request>) {
     }
 }
 
+/// Which build serves the UI, so it can show the version and mark a
+/// development build.
+async fn build() -> axum::Json<serde_json::Value> {
+    use robotrun_core::build;
+    axum::Json(serde_json::json!({
+        "version": build::VERSION,
+        "label": build::VERSION_LABEL,
+        "channel": build::CHANNEL.as_str(),
+        "commit": build::COMMIT,
+    }))
+}
+
 /// A file of a history run, by run id; never outside the run directory.
 async fn artifact(
     State(state): State<AppState>,
@@ -233,5 +246,15 @@ mod tests {
         assert!(resolve_inside(&run, "../secret.txt").is_none());
         assert!(resolve_inside(&run, "/etc/passwd").is_none());
         assert!(resolve_inside(&run, "missing.html").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_build_route_names_the_version_and_the_channel() {
+        use robotrun_core::build as b;
+        let axum::Json(body) = build().await;
+        assert_eq!(body["version"], b::VERSION);
+        assert_eq!(body["label"], b::VERSION_LABEL);
+        assert_eq!(body["channel"], if b::is_dev() { "dev" } else { "release" });
+        assert_eq!(body["commit"], b::COMMIT);
     }
 }
