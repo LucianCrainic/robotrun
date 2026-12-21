@@ -777,12 +777,27 @@ fn terminate_group(pid: Option<u32>) {
         }
     }
 }
-fn kill_group(pid: Option<u32>) {
-    if let Some(pid) = pid {
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
-        }
+/// SIGKILL a process group, then once more shortly after: on macOS a process
+/// the group forks at that instant can miss the first signal (Linux restarts
+/// such a fork), as a version probe's `sleep` did in CI. The group's id is not
+/// handed to another process that soon: pids are given out in order.
+pub(crate) fn kill_group(pid: Option<u32>) {
+    let Some(pid) = pid else {
+        return;
+    };
+    let group = -(pid as i32);
+    // SAFETY: plain syscalls; the negative pid addresses the group.
+    unsafe {
+        libc::kill(group, libc::SIGKILL);
     }
+    let _ = std::thread::Builder::new()
+        .name("robotrun-kill-group".into())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            unsafe {
+                libc::kill(group, libc::SIGKILL);
+            }
+        });
 }
 
 // Killing on task drop covers panic/runtime shutdown as well as requested cancellation.
