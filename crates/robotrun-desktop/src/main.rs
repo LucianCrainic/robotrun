@@ -45,6 +45,11 @@ fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(server.clone())
+        .invoke_handler(tauri::generate_handler![
+            fullscreen_state,
+            set_fullscreen,
+            open_report
+        ])
         .setup(|app| {
             let handle = app.handle().clone();
             // Dialogs block: they must not run on the main thread.
@@ -154,6 +159,45 @@ fn launch(handle: tauri::AppHandle) {
     }
 }
 
+#[tauri::command]
+fn open_report(id: String, server: tauri::State<'_, Server>) -> Result<(), String> {
+    if !valid_run_id(&id) {
+        return Err("Invalid run ID".into());
+    }
+    let url = {
+        let server = server.0.lock().map_err(|error| error.to_string())?;
+        let running = server
+            .as_ref()
+            .ok_or_else(|| "The RobotRun server is not running".to_owned())?;
+        format!(
+            "{}/runs/{id}/report.html",
+            running.url.trim_end_matches('/')
+        )
+    };
+    open::that_detached(url).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn fullscreen_state(window: tauri::WebviewWindow) -> Result<bool, String> {
+    window.is_fullscreen().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn set_fullscreen(window: tauri::WebviewWindow, fullscreen: bool) -> Result<(), String> {
+    window
+        .set_fullscreen(fullscreen)
+        .map_err(|error| error.to_string())
+}
+
+fn valid_run_id(id: &str) -> bool {
+    id.strip_prefix("run-").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .split('-')
+                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    })
+}
+
 /// `RobotRun`, or `RobotRun Dev 0.2.0-dev+1411dd7` for a development build,
 /// so its window is told apart from an installed release's.
 fn window_title() -> String {
@@ -236,6 +280,15 @@ fn path_from_env_dump(dump: &str, marker: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_run_ids_are_single_generated_run_names() {
+        assert!(valid_run_id("run-20261221-141216-0001"));
+        assert!(valid_run_id("run-123456789-1"));
+        assert!(!valid_run_id("../report.html"));
+        assert!(!valid_run_id("run-20261221/../../secret"));
+        assert!(!valid_run_id("run--0001"));
+    }
 
     #[test]
     fn login_shell_path_skips_startup_noise() {

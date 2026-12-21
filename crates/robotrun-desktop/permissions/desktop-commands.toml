@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "desktop-commands"
+description = "Allows the local RobotRun UI to open reports and control full-screen mode."
+commands.allow = ["open_report", "fullscreen_state", "set_fullscreen"]

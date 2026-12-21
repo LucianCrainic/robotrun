@@ -6,13 +6,14 @@
 // Open it with the title bar's monitor button, `M`, or `#monitor` in the URL
 // (a second browser window on a wall screen). Esc leaves, F goes full screen.
 // It keeps the screen awake while open, where the browser allows it.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Expand, Minimize, X } from "lucide-react";
 import { Logo } from "./Logo";
 import type { ProjectView, Sections } from "../protocol";
 import { elapsedMs, estimate, familiesOf, finishes, phase, type Finish, useNow, useTiles } from "../derive";
-import { clock, coarse, plural, setView, useStore } from "../store";
+import { clock, coarse, plural, setView, toast, useStore } from "../store";
 import { MONITOR_STRIP, setPrefs, usePrefs } from "../prefs";
+import { fullscreenState, isDesktopApp, onFullscreenChange, setFullscreen as setWindowFullscreen } from "../desktop";
 import { perMinuteLabel, Slowest, Stats, Suites, Trend } from "./MonitorInsights";
 import { type HeatGroup, HeatMap } from "./HeatMap";
 import { TestTip } from "./TestTip";
@@ -40,24 +41,62 @@ export function Monitor() {
   const strip = MONITOR_STRIP.some((card) => cards[card]);
   const decided = run.passed + run.failed;
   const timeline = useMemo(() => finishes(s), [s.timeline, s.results, s.run.viewedId, s.run.active, s.run.viewingActive]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [fullscreen, setFullscreen] = useState(!!document.fullscreenElement);
+  const [fullscreen, setFullscreen] = useState(false);
   const idleCursor = useIdleCursor();
   useWakeLock(wakeLock);
+
+  const changeFullscreen = useCallback(async (next?: boolean) => {
+    try {
+      const current = isDesktopApp() ? await fullscreenState() : !!document.fullscreenElement;
+      const target = next ?? !current;
+      await setWindowFullscreen(target);
+      setFullscreen(target);
+    } catch (error) {
+      toast(`Could not ${next === false ? "leave" : "change"} full screen: ${error instanceof Error ? error.message : String(error)}`, true);
+    }
+  }, []);
+
+  const closeMonitor = useCallback(() => {
+    void changeFullscreen(false);
+    setView({ monitor: false });
+  }, [changeFullscreen]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (event.key === "Escape" && !document.fullscreenElement) close();
-      else if (event.key.toLowerCase() === "f") toggleFullscreen();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (fullscreen) void changeFullscreen(false);
+        else closeMonitor();
+      } else if (event.key.toLowerCase() === "f") void changeFullscreen();
     };
-    const onFullscreen = () => setFullscreen(!!document.fullscreenElement);
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    const updateFullscreen = () => {
+      void fullscreenState()
+        .then((value) => {
+          if (active) setFullscreen(value);
+        })
+        .catch((error: unknown) => {
+          if (active) toast(`Could not read full screen state: ${error instanceof Error ? error.message : String(error)}`, true);
+        });
+    };
     window.addEventListener("keydown", onKey);
-    document.addEventListener("fullscreenchange", onFullscreen);
+    void onFullscreenChange(updateFullscreen)
+      .then((stop) => {
+        if (active) unlisten = stop;
+        else stop();
+      })
+      .catch((error: unknown) => {
+        if (active) toast(`Could not listen for full screen changes: ${error instanceof Error ? error.message : String(error)}`, true);
+      });
+    updateFullscreen();
     return () => {
+      active = false;
+      unlisten?.();
       window.removeEventListener("keydown", onKey);
-      document.removeEventListener("fullscreenchange", onFullscreen);
     };
-  }, []);
+  }, [changeFullscreen, closeMonitor, fullscreen]);
 
   const runningTest = run.active ? s.statuses.running : null;
   const title = (() => {
@@ -102,10 +141,10 @@ export function Monitor() {
         </div>
         <div className="spacer" />
         <div className="mon-clock">{clock(now, true)}</div>
-        <button className="icon-btn" title={fullscreen ? "Leave full screen (F)" : "Full screen (F)"} onClick={toggleFullscreen}>
+        <button className="icon-btn" title={fullscreen ? "Leave full screen (F)" : "Full screen (F)"} onClick={() => void changeFullscreen()}>
           {fullscreen ? <Minimize size={16} /> : <Expand size={16} />}
         </button>
-        <button className="icon-btn" title="Close monitor (Esc)" onClick={close}>
+        <button className="icon-btn" title="Close monitor (Esc)" onClick={closeMonitor}>
           <X size={16} />
         </button>
       </header>
@@ -197,16 +236,6 @@ export function Monitor() {
       </main>
     </div>
   );
-}
-
-function close() {
-  if (document.fullscreenElement) void document.exitFullscreen();
-  setView({ monitor: false });
-}
-
-function toggleFullscreen() {
-  if (document.fullscreenElement) void document.exitFullscreen();
-  else void document.documentElement.requestFullscreen?.().catch(() => {});
 }
 
 function rate(timeline: Finish[], elapsed: number) {
