@@ -2186,6 +2186,29 @@ fn the_delete_confirmation_answers_y_only_and_not_right_after_it_opens() {
     );
 }
 
+#[test]
+fn the_delete_pause_starts_when_the_confirmation_is_first_drawn() {
+    let (_directory, mut app) = small();
+    start(&mut app, "sub/");
+    finish(&mut app, results(vec![]));
+    app.show_pane(Pane::History);
+    let opened = Instant::now();
+    app.clock.instant = Some(opened);
+    key(&mut app, KeyCode::Char('d'));
+    // A frame slower than the pause: the key typed with `d` arrives after it.
+    let drawn = opened + DELETE_PAUSE * 3;
+    app.clock.instant = Some(drawn);
+    app.drawn();
+    assert_eq!(app.map_key(KeyEvent::from(KeyCode::Char('y'))), []);
+    // Later frames do not restart it.
+    app.clock.instant = Some(drawn + DELETE_PAUSE);
+    app.drawn();
+    assert_eq!(
+        app.map_key(KeyEvent::from(KeyCode::Char('y'))),
+        [Command::ConfirmDelete]
+    );
+}
+
 // ---- automatic reruns of failures ----
 
 #[test]

@@ -261,6 +261,7 @@ async fn event_loop(
                     theme::recolor(frame.buffer_mut());
                 })
                 .context("drawing the terminal")?;
+            app.drawn();
             dirty = false;
         }
         write_escapes(terminal.backend_mut(), &mut app.escapes)

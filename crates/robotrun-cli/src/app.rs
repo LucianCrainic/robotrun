@@ -80,8 +80,9 @@ pub const TOAST: Duration = Duration::from_secs(4);
 pub const TREE_PAGE: isize = 15;
 /// Lines `PageUp`/`PageDown` scroll the source, output and help.
 pub const PAGE: usize = 12;
-/// How long the delete confirmation ignores keys after it opens, so keys
-/// typed ahead (or pasted where bracketed paste is missing) cannot answer it.
+/// How long the delete confirmation ignores keys after it is first drawn, so
+/// keys typed ahead (or pasted where bracketed paste is missing) cannot
+/// answer it, however long that frame took.
 pub const DELETE_PAUSE: Duration = Duration::from_millis(150);
 
 /// A transient notice in the footer's right side.
@@ -160,8 +161,11 @@ pub struct App {
     /// after the next frame.
     pub escapes: Vec<String>,
     filter_view: Option<ViewSnapshot>,
-    /// When (`clock`) the delete confirmation opened.
+    /// When (`clock`) the delete confirmation opened, then when it was first
+    /// drawn (`drawn`): keys before `DELETE_PAUSE` after it are ignored.
     delete_opened: Option<Instant>,
+    /// The delete confirmation has been drawn since it opened.
+    delete_shown: bool,
     /// The first-run environment prompt waits for the text field in edit.
     prompt_deferred: bool,
 }
@@ -203,6 +207,7 @@ impl App {
             escapes: vec![],
             filter_view: None,
             delete_opened: None,
+            delete_shown: false,
             prompt_deferred: false,
         };
         app.init_layout();
@@ -487,6 +492,7 @@ impl App {
             let effects = self.session.apply(command, now);
             if !deleting && self.session.pending_delete().is_some() {
                 self.delete_opened = Some(self.clock.now());
+                self.delete_shown = false;
                 self.dialog_scroll = 0;
             }
             self.react(effects, now, &mut out);
@@ -689,6 +695,16 @@ impl App {
             Context::Source => "SOURCE",
             Context::Output => "OUTPUT",
             Context::HistoryList | Context::HistoryDetail => "HISTORY",
+        }
+    }
+
+    /// A frame was drawn. The delete confirmation's pause restarts when it is
+    /// first on screen: the loop draws between two keys, so a slow frame
+    /// after the key that opened it must not let a key typed with it answer.
+    pub fn drawn(&mut self) {
+        if self.session.pending_delete().is_some() && !self.delete_shown {
+            self.delete_opened = Some(self.clock.now());
+            self.delete_shown = true;
         }
     }
 
