@@ -3,7 +3,7 @@ use crate::{
     config::Config,
     execution::tags::TagSelection,
     filter::CompiledFilter,
-    model::{Project, normalize},
+    model::{Project, Test, normalize},
 };
 use anyhow::{Context, Result, bail};
 use std::{
@@ -232,7 +232,6 @@ pub fn plan(
             .or_default()
             .insert(&test.id);
     }
-    let mut selectors = Vec::with_capacity(tests.len());
     for test in &tests {
         let full = format!("{}.{}", test.suite_name, test.name);
         if [test.name.as_str(), test.suite_name.as_str()]
@@ -250,7 +249,6 @@ pub fn plan(
                 matches.len()
             );
         }
-        selectors.push(escape_selector(&full));
     }
     let base = if project.root.is_dir() {
         &project.root
@@ -271,6 +269,7 @@ pub fn plan(
     let output_dir = unique_output_dir(&output_root)?;
     let included_paths: HashSet<PathBuf> = tests.iter().map(|test| test.path.clone()).collect();
     audit_parseinclude_paths(&project.root, &included_paths)?;
+    let patterns = test_patterns(project, &tests, &included_paths);
     let mut args = Vec::new();
     let program = if let Some(python) = &config.python {
         args.extend(["-m".into(), "robot".into()]);
@@ -323,8 +322,8 @@ pub fn plan(
         args.extend(["--listener".into(), listener.clone()]);
     }
     args.extend(config.extra_args.iter().cloned());
-    for selector in selectors {
-        args.extend(["--test".into(), selector]);
+    for pattern in patterns {
+        args.extend(["--test".into(), pattern]);
     }
     // Robot walks every directory under its input before the first test
     // starts, so start it where the suites are. Named with the long name it
@@ -375,6 +374,69 @@ pub fn plan(
         env: config.env.clone(),
         info: Default::default(),
     })
+}
+
+/// The `--test` patterns that pick exactly `tests` out of the included files.
+///
+/// Robot tries every pattern on every test it parsed, so one per test makes a
+/// large run wait minutes before it starts. None are needed when the included
+/// files hold nothing else, and a complete suite needs one, `Suite.*`. (Not
+/// `--suite`: Robot runs only tests matching both it and `--test`.) Either
+/// would also run a test discovery did not see, so both need every included
+/// file to be exact; otherwise each test is named.
+fn test_patterns(project: &Project, tests: &[&Test], included: &HashSet<PathBuf>) -> Vec<String> {
+    let name = |test: &Test| escape_selector(&format!("{}.{}", test.suite_name, test.name));
+    if !included
+        .iter()
+        .all(|path| project.exact_files.contains(path))
+    {
+        return tests.iter().map(|test| name(test)).collect();
+    }
+    let selected: HashSet<&str> = tests.iter().map(|test| test.id.as_str()).collect();
+    let mut partial: HashSet<&Path> = HashSet::new();
+    // Every name Robot could match a pattern to that must not match, sorted.
+    let mut unselected = Vec::new();
+    for test in &project.tests {
+        if included.contains(&test.path) && !selected.contains(test.id.as_str()) {
+            partial.insert(&test.path);
+            unselected.push(normalize(&test.name));
+            unselected.push(normalize(&format!("{}.{}", test.suite_name, test.name)));
+        }
+    }
+    if unselected.is_empty() {
+        return Vec::new();
+    }
+    unselected.sort();
+    let matches_unselected = |suite: &str| {
+        let prefix = normalize(&format!("{suite}."));
+        let first = unselected.partition_point(|name| *name < prefix);
+        unselected
+            .get(first)
+            .is_some_and(|name| name.starts_with(&prefix))
+    };
+    let mut suites: HashMap<&str, bool> = HashMap::new();
+    let mut patterns = Vec::new();
+    for test in tests {
+        if partial.contains(test.path.as_path()) {
+            patterns.push(name(test));
+            continue;
+        }
+        let suite = test.suite_name.as_str();
+        match suites.get(suite) {
+            Some(true) => {}
+            Some(false) => patterns.push(name(test)),
+            None => {
+                let whole = !matches_unselected(suite);
+                suites.insert(suite, whole);
+                patterns.push(if whole {
+                    format!("{}.*", escape_selector(suite))
+                } else {
+                    name(test)
+                });
+            }
+        }
+    }
+    patterns
 }
 
 fn has_dynamic_name(name: &str) -> bool {
