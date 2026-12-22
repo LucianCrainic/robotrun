@@ -452,12 +452,17 @@ fn native_argument_file_selects_exact_large_project() {
         output_dir: directory.path().join("output"),
         ..Config::default()
     };
+    // A complete suite needs no selectors, so leave one test out.
+    let selected = project.tests[1..]
+        .iter()
+        .map(|test| test.id.clone())
+        .collect();
     let plan = plan(
         &project,
         &config,
-        &HashSet::new(),
+        &selected,
         &Filter::default().compile().unwrap(),
-        Scope::Project,
+        Scope::Selected,
     )
     .unwrap();
     let (path, content) = plan
@@ -480,8 +485,8 @@ fn native_argument_file_selects_exact_large_project() {
     );
     let results =
         robotrun_core::execution::results::parse_file(&plan.output_dir.join("output.xml")).unwrap();
-    assert_eq!(results.total(), 1000);
-    assert_eq!(results.passed(), 1000);
+    assert_eq!(results.total(), 999);
+    assert_eq!(results.passed(), 999);
 }
 
 #[test]
@@ -594,4 +599,181 @@ fn robot_starts_where_the_suites_are_under_the_long_name_it_has_at_the_root() {
     );
     // Selection still uses the full names discovery gave the tests.
     assert!(args.contains(&"Root.Tests.Suite0.One".to_owned()));
+}
+
+/// A project on disk, each file a path under the root and its test names.
+fn on_disk(files: &[(&str, &[&str])]) -> (tempfile::TempDir, Project) {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("root");
+    for (path, tests) in files {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut source = "*** Test Cases ***\n".to_owned();
+        for test in *tests {
+            source.push_str(&format!("{test}\n    No Operation\n"));
+        }
+        std::fs::write(path, source).unwrap();
+    }
+    let project = robotrun_core::discovery::discover(&root, true).unwrap();
+    (directory, project)
+}
+
+/// Plan every test but those named, then return the `--test` patterns. With
+/// `ROBOTRUN_TEST_PYTHON`, also check that Robot runs exactly the selection.
+fn patterns_without(directory: &tempfile::TempDir, project: &Project, out: &[&str]) -> Vec<String> {
+    let python = std::env::var("ROBOTRUN_TEST_PYTHON").ok();
+    let full_name = |test: &Test| format!("{}.{}", test.suite_name, test.name);
+    for name in out {
+        assert!(project.tests.iter().any(|test| full_name(test) == *name));
+    }
+    let selected = project
+        .tests
+        .iter()
+        .filter(|test| !out.contains(&full_name(test).as_str()))
+        .map(|test| test.id.clone())
+        .collect();
+    let config = Config {
+        python: python.clone(),
+        output_dir: directory.path().join("results"),
+        ..Config::default()
+    };
+    let plan = plan(
+        project,
+        &config,
+        &selected,
+        &Filter::default().compile().unwrap(),
+        Scope::Selected,
+    )
+    .unwrap();
+    assert!(plan.selection_file.is_none());
+    if python.is_some() {
+        let output = std::process::Command::new(&plan.program)
+            .args(&plan.args)
+            .current_dir(&plan.cwd)
+            .env_remove("ROBOT_OPTIONS")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let results =
+            robotrun_core::execution::results::parse_file(&plan.output_dir.join("output.xml"))
+                .unwrap();
+        let mut ran: Vec<_> = results
+            .tests
+            .iter()
+            .map(|test| test.long_name.clone())
+            .collect();
+        let mut planned: Vec<_> = plan
+            .expected_tests
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect();
+        ran.sort();
+        planned.sort();
+        assert_eq!(ran, planned);
+    }
+    plan.args
+        .windows(2)
+        .filter(|pair| pair[0] == "--test")
+        .map(|pair| pair[1].clone())
+        .collect()
+}
+
+#[test]
+fn complete_files_need_no_test_selectors() {
+    let (directory, project) = on_disk(&[
+        ("a.robot", &["One", "Two"]),
+        ("b.robot", &["One", "Two"]),
+        ("c.robot", &["One"]),
+    ]);
+    assert!(patterns_without(&directory, &project, &[]).is_empty());
+    // A file with nothing selected is not included at all.
+    assert!(patterns_without(&directory, &project, &["Root.C.One"]).is_empty());
+    // Starting below the root changes the input, not the selection.
+    let (directory, project) = on_disk(&[("tests/deep/a.robot", &["One", "Two"])]);
+    assert!(project.robot_root.is_some());
+    assert!(patterns_without(&directory, &project, &[]).is_empty());
+}
+
+#[test]
+fn a_partial_file_names_its_tests_and_complete_ones_use_one_pattern() {
+    let (directory, project) = on_disk(&[
+        ("a [x].robot", &["One", "Two"]),
+        ("b.robot", &["One", "Two", "Three"]),
+        ("c.robot", &["One", "Two"]),
+    ]);
+    assert_eq!(
+        patterns_without(&directory, &project, &["Root.B.Two"]),
+        ["Root.A [[]X[]].*", "Root.B.One", "Root.B.Three", "Root.C.*"]
+    );
+}
+
+#[test]
+fn a_suite_pattern_never_reaches_an_unselected_test() {
+    // `Root.A.*` would also match the tests of the suites in directory `a`.
+    let (directory, project) = on_disk(&[
+        ("a.robot", &["One", "Two"]),
+        ("a/sub.robot", &["Three", "Four"]),
+    ]);
+    assert_eq!(
+        patterns_without(&directory, &project, &["Root.A.Sub.Four"]),
+        ["Root.A.Sub.Three", "Root.A.One", "Root.A.Two"]
+    );
+    // Robot matches short names too, ignoring case, spaces and underscores.
+    let (directory, project) = on_disk(&[
+        ("a.robot", &["One", "Two"]),
+        ("b.robot", &["Three", "root. a.four"]),
+    ]);
+    assert_eq!(
+        patterns_without(&directory, &project, &["Root.B.root. a.four"]),
+        ["Root.A.One", "Root.A.Two", "Root.B.Three"]
+    );
+}
+
+#[test]
+fn tests_discovery_cannot_see_keep_every_selector() {
+    let (directory, _) = on_disk(&[("a.robot", &["One", "Two"]), ("b.robot", &["One"])]);
+    let root = directory.path().join("root");
+    // To Robot the second header is a test, and `Hidden` another.
+    std::fs::write(
+        root.join("b.robot"),
+        "*** Test Cases ***\nOne\n    No Operation\n *** Settings ***\nHidden\n    Fail\n",
+    )
+    .unwrap();
+    let project = robotrun_core::discovery::discover(&root, true).unwrap();
+    assert_eq!(
+        patterns_without(&directory, &project, &[]),
+        ["Root.A.One", "Root.A.Two", "Root.B.One"]
+    );
+    // One file's language applies to the files read after it.
+    std::fs::write(
+        root.join("b.robot"),
+        "Language: fi\n\n*** Test Cases ***\nOne\n    No Operation\n",
+    )
+    .unwrap();
+    let project = robotrun_core::discovery::discover(&root, true).unwrap();
+    assert_eq!(patterns_without(&directory, &project, &[]).len(), 3);
+}
+
+#[test]
+fn a_test_added_after_planning_stops_a_run_without_selectors() {
+    let (_directory, project) = on_disk(&[("a.robot", &["One"])]);
+    let plan = plan(
+        &project,
+        &Config::default(),
+        &HashSet::new(),
+        &Filter::default().compile().unwrap(),
+        Scope::Project,
+    )
+    .unwrap();
+    assert!(!plan.args.contains(&"--test".to_owned()));
+    let rerun = plan.fresh_run().unwrap();
+    std::fs::write(
+        project.root.join("a.robot"),
+        "*** Test Cases ***\nOne\n    No Operation\nNew\n    Fail\n",
+    )
+    .unwrap();
+    for plan in [plan, rerun] {
+        let error = robotrun_core::execution::planner::validate_plan(&plan).unwrap_err();
+        assert!(error.to_string().contains("changed since discovery"));
+    }
 }

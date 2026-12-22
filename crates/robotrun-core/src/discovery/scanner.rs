@@ -179,6 +179,20 @@ impl DiscoveryCache {
         project
             .source_stamps
             .sort_by(|left, right| left.0.cmp(&right.0));
+        // Without a modification time an edit could go unnoticed.
+        if !parsed.values().any(|file| file.sets_language) {
+            project.exact_files = parsed
+                .iter()
+                .filter(|(path, file)| {
+                    file.exact
+                        && self
+                            .files
+                            .get(*path)
+                            .is_some_and(|entry| entry.modified.is_some())
+                })
+                .map(|(path, _)| path.clone())
+                .collect();
+        }
         let mut directory_names: HashMap<PathBuf, String> = HashMap::new();
         let mut initializer_settings: HashMap<PathBuf, Settings> = HashMap::new();
         let mut tag_names: HashMap<String, String> = HashMap::new();
