@@ -4,10 +4,11 @@
 use super::{
     live,
     planner::{ExecutionPlan, PlanKind},
-    results::{self, RunResults},
+    results::{self, RunResults, TestResult},
 };
 use anyhow::{Context, Result, bail};
 use std::{
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, Instant, SystemTime},
@@ -548,7 +549,9 @@ async fn watch_run(mut run: Watched, tx: mpsc::Sender<RunEvent>, cancel: oneshot
     }
 }
 
-/// Results that do not match the plan are an error, not a mapping.
+/// Results that do not match the plan are an error, not a mapping. A test
+/// whose name Robot resolves has a name the plan cannot know: such tests are
+/// checked by how many their file reported.
 fn reconcile(
     plan: &ExecutionPlan,
     cancelled: bool,
@@ -560,18 +563,31 @@ fn reconcile(
     let Ok(results) = &parsed else {
         return parsed;
     };
-    let expected: std::collections::HashSet<_> = (plan.expected_tests.iter())
-        .map(|(name, source)| (crate::model::normalize(name), source.clone()))
+    fn source(test: &TestResult) -> &Path {
+        test.source.as_deref().unwrap_or(Path::new(""))
+    }
+    let (resolved, literal): (Vec<_>, Vec<_>) =
+        (plan.expected_tests.iter()).partition(|(name, _)| crate::model::resolved_by_robot(name));
+    let expected: HashSet<_> = (literal.iter())
+        .map(|(name, source)| (crate::model::normalize(name), source.as_path()))
         .collect();
-    let actual: std::collections::HashSet<_> = (results.tests.iter())
-        .map(|test| {
-            (
-                crate::model::normalize(&test.long_name),
-                test.source.clone().unwrap_or_default(),
-            )
-        })
+    let resolved: HashSet<_> = (resolved.iter())
+        .map(|(_, source)| source.as_path())
         .collect();
-    if actual != expected || results.total() != plan.test_ids.len() {
+    let actual: HashSet<_> = (results.tests.iter())
+        .map(|test| (crate::model::normalize(&test.long_name), source(test)))
+        .collect();
+    let names_match = expected.is_subset(&actual)
+        && (actual.difference(&expected)).all(|(_, source)| resolved.contains(source));
+    let mut per_file: HashMap<&Path, isize> = HashMap::new();
+    for (_, source) in &plan.expected_tests {
+        *per_file.entry(source).or_default() += 1;
+    }
+    for test in &results.tests {
+        *per_file.entry(source(test)).or_default() -= 1;
+    }
+    let counts_match = per_file.values().all(|&left| left == 0);
+    if !names_match || !counts_match || results.total() != plan.test_ids.len() {
         return Err(format!(
             "Execution results differ from the confirmed plan (planned {}, reported {}). Inspect {} before trusting the result mapping",
             plan.test_ids.len(),

@@ -7,6 +7,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use std::{
+    cell::LazyCell,
     collections::{HashMap, HashSet},
     fmt,
     path::{Path, PathBuf},
@@ -209,47 +210,6 @@ pub fn plan(
         kept
     };
 
-    // Robot's --test matches both a short and a fully qualified name, ignoring case,
-    // spaces and underscores. Check both indexes, including unselected tests.
-    let mut identities: HashMap<String, HashSet<&str>> = HashMap::new();
-    for test in &project.tests {
-        if [test.name.as_str(), test.suite_name.as_str()]
-            .iter()
-            .any(|name| has_dynamic_name(name))
-        {
-            bail!(
-                "Cannot safely select from a project containing dynamically resolved or escaped test/suite names: {}.{}",
-                test.suite_name,
-                test.name
-            );
-        }
-        identities
-            .entry(normalize(&test.name))
-            .or_default()
-            .insert(&test.id);
-        identities
-            .entry(normalize(&format!("{}.{}", test.suite_name, test.name)))
-            .or_default()
-            .insert(&test.id);
-    }
-    for test in &tests {
-        let full = format!("{}.{}", test.suite_name, test.name);
-        if [test.name.as_str(), test.suite_name.as_str()]
-            .iter()
-            .any(|v| has_dynamic_name(v))
-        {
-            bail!("Cannot safely select dynamically resolved or escaped test/suite name: {full}");
-        }
-        let matches = identities
-            .get(&normalize(&full))
-            .expect("identity indexed above");
-        if matches.len() != 1 {
-            bail!(
-                "Ambiguous Robot selector '{full}': {} tests share its normalized identity. Rename the conflicting test or suite",
-                matches.len()
-            );
-        }
-    }
     let base = if project.root.is_dir() {
         &project.root
     } else {
@@ -269,7 +229,7 @@ pub fn plan(
     let output_dir = unique_output_dir(&output_root)?;
     let included_paths: HashSet<PathBuf> = tests.iter().map(|test| test.path.clone()).collect();
     audit_parseinclude_paths(&project.root, &included_paths)?;
-    let patterns = test_patterns(project, &tests, &included_paths);
+    let patterns = test_patterns(project, &tests, &included_paths)?;
     let mut args = Vec::new();
     let program = if let Some(python) = &config.python {
         args.extend(["-m".into(), "robot".into()]);
@@ -384,15 +344,45 @@ pub fn plan(
 /// `--suite`: Robot runs only tests matching both it and `--test`.) Either
 /// would also run a test discovery did not see, so both need every included
 /// file to be exact; otherwise each test is named.
-fn test_patterns(project: &Project, tests: &[&Test], included: &HashSet<PathBuf>) -> Vec<String> {
-    let name = |test: &Test| escape_selector(&format!("{}.{}", test.suite_name, test.name));
+///
+/// Only a test named on its own can bring in others that share its name, so
+/// only such a test is refused: one duplicate name does not block the runs
+/// that do not need to tell the two apart.
+fn test_patterns(
+    project: &Project,
+    tests: &[&Test],
+    included: &HashSet<PathBuf>,
+) -> Result<Vec<String>> {
+    let selected: HashSet<&str> = tests.iter().map(|test| test.id.as_str()).collect();
+    // Robot's --test matches both a short and a fully qualified name, ignoring
+    // case, spaces and underscores: how many unselected tests have each name.
+    let others = LazyCell::new(|| {
+        let mut others: HashMap<String, usize> = HashMap::new();
+        for test in &project.tests {
+            if !selected.contains(test.id.as_str()) {
+                let full = format!("{}.{}", test.suite_name, test.name);
+                *others.entry(normalize(&test.name)).or_default() += 1;
+                *others.entry(normalize(&full)).or_default() += 1;
+            }
+        }
+        others
+    });
+    let name = |test: &Test| {
+        let full = format!("{}.{}", test.suite_name, test.name);
+        if let Some(count) = others.get(&normalize(&full)) {
+            bail!(
+                "Ambiguous Robot selector '{full}': it would also run {count} more test{} with that name (Robot ignores case, spaces and underscores). Rename one of them, or run them together",
+                if *count == 1 { "" } else { "s" }
+            );
+        }
+        Ok(escape_selector(&full))
+    };
     if !included
         .iter()
         .all(|path| project.exact_files.contains(path))
     {
         return tests.iter().map(|test| name(test)).collect();
     }
-    let selected: HashSet<&str> = tests.iter().map(|test| test.id.as_str()).collect();
     let mut partial: HashSet<&Path> = HashSet::new();
     // Every name Robot could match a pattern to that must not match, sorted.
     let mut unselected = Vec::new();
@@ -404,7 +394,7 @@ fn test_patterns(project: &Project, tests: &[&Test], included: &HashSet<PathBuf>
         }
     }
     if unselected.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     unselected.sort();
     let matches_unselected = |suite: &str| {
@@ -418,32 +408,25 @@ fn test_patterns(project: &Project, tests: &[&Test], included: &HashSet<PathBuf>
     let mut patterns = Vec::new();
     for test in tests {
         if partial.contains(test.path.as_path()) {
-            patterns.push(name(test));
+            patterns.push(name(test)?);
             continue;
         }
         let suite = test.suite_name.as_str();
         match suites.get(suite) {
             Some(true) => {}
-            Some(false) => patterns.push(name(test)),
+            Some(false) => patterns.push(name(test)?),
             None => {
                 let whole = !matches_unselected(suite);
                 suites.insert(suite, whole);
                 patterns.push(if whole {
                     format!("{}.*", escape_selector(suite))
                 } else {
-                    name(test)
+                    name(test)?
                 });
             }
         }
     }
-    patterns
-}
-
-fn has_dynamic_name(name: &str) -> bool {
-    name.contains(['\\', '\r', '\n'])
-        || ["${", "@{", "&{", "%{"]
-            .iter()
-            .any(|marker| name.contains(marker))
+    Ok(patterns)
 }
 
 /// Robot uses Python fnmatch-style patterns. Literal brackets and wildcards must

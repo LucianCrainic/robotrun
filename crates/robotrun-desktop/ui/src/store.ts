@@ -10,6 +10,7 @@ import type {
   ServerMessage,
   SourceView,
   SuiteEnvironment,
+  SuiteProfile,
 } from "./protocol";
 
 import { onDisconnect, receiveSettings, usePrefs } from "./prefs";
@@ -166,7 +167,10 @@ export function connect() {
     socket = null;
     pendingProject = null;
     onDisconnect();
-    set({ connected: false, seq: -1 });
+    for (const answer of saves.values()) answer(LOST);
+    saves.clear();
+    // Still opening, the server says so again on reconnect.
+    set({ connected: false, seq: -1, opening: null });
     // Back off up to 3 s; the server may be restarting.
     setTimeout(connect, Math.min(3000, 250 * 2 ** retry++));
   };
@@ -198,6 +202,30 @@ export function pickPath(directory: boolean, title: string, start?: string | nul
     picks.set(purpose, resolve);
     send({ type: "pickPath", purpose, directory, title, start: start ?? null });
   });
+}
+
+const LOST = "The connection to RobotRun was lost. Try again.";
+const saves = new Map<string, (error: string | null) => void>();
+/** Save a test suite; resolves to why it was not saved, or `null`. Every
+ * window gets the answer, so the request's id is unique across them. */
+export function saveSuite(editing: string | null, profile: SuiteProfile): Promise<string | null> {
+  if (socket?.readyState !== WebSocket.OPEN) return Promise.resolve(LOST);
+  const request = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return new Promise((resolve) => {
+    saves.set(request, resolve);
+    send({ type: "saveProfile", request, editing, profile });
+  });
+}
+
+/** The dialog in front, if any. The session's prompts come first: they block
+ * the session. */
+export function frontDialog(state: Store): "cancel" | "delete" | "review" | "environment" | "suites" | null {
+  const dialogs = state.s?.dialogs;
+  if (dialogs?.cancelPrompt) return "cancel";
+  if (dialogs?.pendingDelete) return "delete";
+  if (dialogs?.review) return "review";
+  if (state.envPicker) return "environment";
+  return state.suitesSheet ? "suites" : null;
 }
 
 function receive(message: ServerMessage) {
@@ -263,6 +291,12 @@ function receive(message: ServerMessage) {
     case "suiteEnvironments":
       set({ suiteEnvironments: { path: message.path, list: message.list } });
       break;
+    case "profileSaved": {
+      const answer = saves.get(message.request);
+      saves.delete(message.request);
+      answer?.(message.error);
+      break;
+    }
     case "opening":
       set({ opening: message.name });
       break;

@@ -11,7 +11,7 @@ import { Expand, Minimize, Settings, X } from "lucide-react";
 import { Logo } from "./Logo";
 import type { ProjectView, Sections } from "../protocol";
 import { elapsedMs, estimate, familiesOf, finishes, phase, type Finish, useNow, useTiles } from "../derive";
-import { clock, coarse, plural, setView, toast, useStore } from "../store";
+import { clock, coarse, frontDialog, plural, setView, toast, useStore } from "../store";
 import { MONITOR_STRIP, setPrefs, usePrefs } from "../prefs";
 import { errorText, fullscreenState, onFullscreenChange, setFullscreen as setWindowFullscreen } from "../desktop";
 import { perMinuteLabel, Slowest, Stats, Suites, Trend } from "./MonitorInsights";
@@ -74,8 +74,8 @@ export function Monitor() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      // The settings pane opens above the monitor and takes the keys.
-      if (event.defaultPrevented || useStore.getState().settings) return;
+      // The settings pane and dialogs open above the monitor and take the keys.
+      if (event.defaultPrevented || useStore.getState().settings || frontDialog(useStore.getState())) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key === "Escape") {
         // The desktop app's window leaves full screen first, as a browser does.

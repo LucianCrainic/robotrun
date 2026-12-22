@@ -3,10 +3,16 @@ import { CircleCheck, FolderOpen, Package, Plus, RefreshCw, RotateCcw, TriangleA
 import { attemptsLabel } from "./Toolbar";
 import type { ProfileView } from "../protocol";
 import { SuiteForm, SuiteList } from "./Suites";
-import { command, plural, send, setView, timestamp, useStore } from "../store";
+import { command, frontDialog, plural, send, setView, timestamp, useStore } from "../store";
 import { keyLabel } from "../keys";
 
-function Sheet(props: { children: ReactNode; width?: number; onClose: () => void }) {
+function Sheet(props: {
+  children: ReactNode;
+  width?: number;
+  onClose: () => void;
+  /** It holds typed text: a click beside it does not throw that away. */
+  keep?: boolean;
+}) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       // The settings pane, when open, is above the sheet and closes first.
@@ -16,7 +22,7 @@ function Sheet(props: { children: ReactNode; width?: number; onClose: () => void
     return () => window.removeEventListener("keydown", onKey);
   }, [props]);
   return (
-    <div className="scrim" onMouseDown={(event) => event.target === event.currentTarget && props.onClose()}>
+    <div className="scrim" onMouseDown={(event) => event.target === event.currentTarget && !props.keep && props.onClose()}>
       <div className="sheet" role="dialog" aria-modal style={props.width ? { width: `min(${props.width}px, calc(100vw - 40px))` } : undefined}>
         {props.children}
       </div>
@@ -25,16 +31,21 @@ function Sheet(props: { children: ReactNode; width?: number; onClose: () => void
 }
 
 export function Sheets() {
-  const s = useStore((s) => s.s)!;
-  const envPicker = useStore((s) => s.envPicker);
-  const suites = useStore((s) => s.suitesSheet);
-  // The session's prompts come first: they block the session.
-  if (s.dialogs.cancelPrompt) return <CancelSheet />;
-  if (s.dialogs.pendingDelete) return <DeleteSheet ids={s.dialogs.pendingDelete} />;
-  if (s.dialogs.review) return <ReviewSheet />;
-  if (envPicker) return <EnvironmentSheet />;
-  if (suites) return <SuitesSheet />;
-  return null;
+  const pendingDelete = useStore((s) => s.s!.dialogs.pendingDelete);
+  switch (useStore(frontDialog)) {
+    case "cancel":
+      return <CancelSheet />;
+    case "delete":
+      return <DeleteSheet ids={pendingDelete!} />;
+    case "review":
+      return <ReviewSheet />;
+    case "environment":
+      return <EnvironmentSheet />;
+    case "suites":
+      return <SuitesSheet />;
+    default:
+      return null;
+  }
 }
 
 function ReviewSheet() {
@@ -291,7 +302,7 @@ function SuitesSheet() {
   if (editing) {
     const existing = editing === "new" ? null : editing;
     return (
-      <Sheet width={680} onClose={close}>
+      <Sheet width={680} onClose={close} keep>
         <header>
           <h3>{existing ? `Edit ${existing.name}` : "New test suite"}</h3>
           <p>A suite folder and the Python environment that runs it.</p>

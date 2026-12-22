@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Logo } from "./components/Logo";
-import { command, reviewRun, setView, useStore } from "./store";
+import { command, frontDialog, reviewRun, setView, useStore } from "./store";
 import { applyDisplay, applyTheme, findTheme, nextScale, setPrefs, usePrefs, useSystemDark } from "./prefs";
 import { inDesktopApp, setInterfaceScale } from "./desktop";
 import { TitleBar } from "./components/TitleBar";
@@ -126,16 +126,20 @@ function useShortcuts() {
         setPrefs({ pane: pane === "split" ? "tall" : pane === "tall" ? "full" : "split" });
       } else if (useStore.getState().settings) {
         // The settings pane is in front: no key reaches the workspace.
-      } else if (mod && event.shiftKey && event.key.toLowerCase() === "a") {
-        event.preventDefault();
-        if (!s.run.active && !s.dialogs.review) reviewRun({ kind: "reviewProject" });
       } else if (mod && event.key === "Enter") {
         event.preventDefault();
-        if (s.dialogs.review?.ok) command({ kind: "confirmRun" });
-        else if (!s.run.active && !s.dialogs.review) reviewRun({ kind: "reviewSelection" });
+        const front = frontDialog(useStore.getState());
+        // Only the review in front is confirmed, never one behind another dialog.
+        if (front === "review" && s.dialogs.review?.ok) command({ kind: "confirmRun" });
+        else if (!front && !s.run.active) reviewRun({ kind: "reviewSelection" });
       } else if (mod && event.key === ".") {
         event.preventDefault();
         if (s.run.active) command({ kind: "requestCancel" });
+      } else if (frontDialog(useStore.getState())) {
+        // A dialog is in front: no other key reaches the workspace.
+      } else if (mod && event.shiftKey && event.key.toLowerCase() === "a") {
+        event.preventDefault();
+        if (!s.run.active) reviewRun({ kind: "reviewProject" });
       } else if (event.altKey && !mod && event.code === "KeyX") {
         // ⌥X, as the TUI's X: by key code, since ⌥X types a character on macOS.
         event.preventDefault();
@@ -156,6 +160,29 @@ function useShortcuts() {
   }, []);
 }
 
+/** Covers the window while there is no server to talk to. */
+function Disconnected({ again }: { again: boolean }) {
+  // The focus returns to where it was, e.g. the field being typed in.
+  useEffect(() => {
+    const focused = document.activeElement as HTMLElement | null;
+    return () => focused?.focus();
+  }, []);
+  return (
+    <div className="disconnected" role="status">
+      <div className="empty">
+        <div className="brand-mark" style={{ width: 44, height: 44, borderRadius: 11 }}>
+          <Logo scale={2} />
+        </div>
+        <strong>{again ? "Reconnecting to RobotRun…" : "Connecting to RobotRun…"}</strong>
+        <span>
+          <Loader2 size={14} className="spin" style={{ verticalAlign: -2, marginRight: 6 }} />
+          {again ? "The server stopped or restarted; this page reconnects on its own." : "Waiting for robotrun-web."}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export function App() {
   useTheme();
   useShortcuts();
@@ -170,53 +197,46 @@ export function App() {
   // Every clock is formatted as it renders: a change of format renders them all.
   usePrefs((p) => p.timeFormat);
 
-  if (!ready || !connected) {
-    return (
-      <div className="disconnected">
-        <div className="empty">
-          <div className="brand-mark" style={{ width: 44, height: 44, borderRadius: 11 }}>
-            <Logo scale={2} />
-          </div>
-          <strong>{everConnected ? "Reconnecting to RobotRun…" : "Connecting to RobotRun…"}</strong>
-          <span>
-            <Loader2 size={14} className="spin" style={{ verticalAlign: -2, marginRight: 6 }} />
-            {everConnected
-              ? "The server stopped or restarted; this page reconnects on its own."
-              : "Waiting for robotrun-web."}
-          </span>
-        </div>
-      </div>
-    );
-  }
+  if (!ready) return <Disconnected again={everConnected} />;
 
   const page = !configured ? (
     <ErrorBoundary name="welcome">
       <Welcome />
     </ErrorBoundary>
-  ) : monitor ? (
-    <ErrorBoundary name="monitor">
-      <Monitor />
-    </ErrorBoundary>
   ) : (
-    <div className="app">
-      <TitleBar />
-      <Toolbar />
-      <Workspace narrow={width < 1100} />
-      <StatusBar />
+    <>
+      {monitor ? (
+        <ErrorBoundary name="monitor">
+          <Monitor />
+        </ErrorBoundary>
+      ) : (
+        <div className="app">
+          <TitleBar />
+          <Toolbar />
+          <Workspace narrow={width < 1100} />
+          <StatusBar />
+        </div>
+      )}
+      {/* Above both: their shortcuts open dialogs in the monitor too. */}
       <Sheets />
-    </div>
+    </>
   );
   return (
     <>
-      {/* Behind the settings pane the page stays in view, but out of reach. */}
-      <div className="page" inert={settings}>
-        {page}
+      {/* Without a connection the page stays, covered, so typed text is still
+          there on reconnect. */}
+      <div style={{ display: "contents" }} inert={!connected}>
+        {/* Behind the settings pane the page stays in view, but out of reach. */}
+        <div className="page" inert={settings}>
+          {page}
+        </div>
+        {settings && (
+          <ErrorBoundary name="settings">
+            <Settings />
+          </ErrorBoundary>
+        )}
       </div>
-      {settings && (
-        <ErrorBoundary name="settings">
-          <Settings />
-        </ErrorBoundary>
-      )}
+      {!connected && <Disconnected again />}
       <Toasts />
     </>
   );

@@ -103,6 +103,17 @@ pub fn split_code(name: &str) -> Option<(usize, usize)> {
     (!rest.is_empty()).then(|| (code.len(), name.len() - rest.len()))
 }
 
+/// Whether Robot reports a test under another name than its file has: it
+/// resolves variables and escapes as the test runs (`Price ${1+1}` runs as
+/// `Price 2`). It still selects the test by the name in the file, and never
+/// resolves suite names.
+pub(crate) fn resolved_by_robot(name: &str) -> bool {
+    name.contains('\\')
+        || ["${", "@{", "&{", "%{"]
+            .iter()
+            .any(|marker| name.contains(marker))
+}
+
 pub fn normalize(value: &str) -> String {
     value
         .case_fold()

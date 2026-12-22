@@ -357,6 +357,7 @@ fn run(session: &Session, extra: &Extra, now: Instant) -> Value {
         RunPhase::Running => "running",
     };
     let viewed = session.viewed();
+    let ended = outcome(session, extra);
     json!({
         "phase": phase,
         "active": run.active(),
@@ -370,9 +371,9 @@ fn run(session: &Session, extra: &Extra, now: Instant) -> Value {
         "elapsedMs": session.elapsed(now).as_millis() as u64,
         "startedAtMs": run.active().then_some(extra.run_started_ms).flatten(),
         "runningSinceMs": run.active().then_some(extra.running_since_ms).flatten(),
-        "exitCode": run.exit_code,
-        "resultError": run.result_error,
-        "label": extra.run_label,
+        "exitCode": ended.exit_code,
+        "resultError": ended.error,
+        "label": ended.label,
         // Automatic reruns of failures: the setting, and which rerun this is (0: none).
         "rerunFailed": session.rerun_failed(),
         "rerunAttempt": session.rerun_attempt(),
@@ -380,7 +381,7 @@ fn run(session: &Session, extra: &Extra, now: Instant) -> Value {
         "viewedId": viewed.map(|entry| entry.id.clone()),
         "resultsReset": session.results_reset(),
         "refreshing": session.refreshing(),
-        "command": run.last_plan.as_ref().map(command_line),
+        "command": ended.command,
         "artifacts": artifacts(session),
         // A run this RobotRun reconnected to (ADR 0003 D5): whether it records
         // it, and whether it had ended before.
@@ -389,6 +390,42 @@ fn run(session: &Session, extra: &Extra, now: Instant) -> Value {
         })),
         "adopting": session.adopting(),
     })
+}
+
+/// How the shown run ended. Everything comes from the same run as the counts
+/// beside it: the viewed history run, else the session's own.
+#[derive(Default)]
+struct Outcome {
+    exit_code: Option<i32>,
+    error: Option<String>,
+    label: String,
+    command: Option<String>,
+}
+
+fn outcome(session: &Session, extra: &Extra) -> Outcome {
+    if let Some(entry) = session.viewed() {
+        let meta = entry.meta.as_ref();
+        return Outcome {
+            exit_code: meta.and_then(|meta| meta.exit_code),
+            error: match &entry.results {
+                Loaded::Failed(error) if !error.is_empty() => Some(error.clone()),
+                _ => None,
+            },
+            label: meta.map(|meta| meta.scope.clone()).unwrap_or_default(),
+            command: meta.map(|meta| meta.command.clone()),
+        };
+    }
+    // Nothing is shown: no run yet, or a reset.
+    if session.viewed_verdict() == Verdict::Idle {
+        return Outcome::default();
+    }
+    let run = session.run();
+    Outcome {
+        exit_code: run.exit_code,
+        error: run.result_error.clone(),
+        label: extra.run_label.clone(),
+        command: run.last_plan.as_ref().map(command_line),
+    }
 }
 
 /// The run whose `log.html`/`report.html` the dashboard links: the viewed
@@ -695,5 +732,69 @@ fn token_name(kind: TokenKind) -> &'static str {
         TokenKind::Control => "control",
         TokenKind::Tag => "tag",
         TokenKind::Separator => "separator",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use robotrun_core::{
+        config::Config,
+        history::RunMeta,
+        protocol::{Command, CoreEvent},
+        session::Restore,
+    };
+
+    #[test]
+    fn an_old_run_is_shown_with_its_own_end_not_the_latest_runs() {
+        let now = Instant::now();
+        let mut session = Session::new(Project::default(), Config::default(), true);
+        session.restore(Restore::default(), now);
+        session.handle(
+            CoreEvent::Finished {
+                code: Some(0),
+                cancelled: false,
+                elapsed: Default::default(),
+                results: Err("the latest run's error".into()),
+            },
+            now,
+        );
+        let old = HistoryEntry {
+            id: "run-old".into(),
+            dir: "/results/run-old".into(),
+            meta: Some(RunMeta {
+                exit_code: Some(1),
+                verdict: "failed".into(),
+                scope: "Whole project".into(),
+                ..RunMeta::default()
+            }),
+            started: None,
+            counts: None,
+            results: Loaded::Ready(Default::default()),
+            broken: None,
+            missing_sources: vec![],
+        };
+        let extra = Extra {
+            run_label: "the latest run".into(),
+            ..Extra::default()
+        };
+        let latest = run(&session, &extra, now);
+        assert_eq!(latest["exitCode"], 0);
+        assert_eq!(latest["resultError"], "the latest run's error");
+        assert_eq!(latest["label"], "the latest run");
+
+        session.handle(CoreEvent::HistoryScanned(Ok(vec![old])), now);
+        let id = "run-old".to_string();
+        session.apply(Command::ViewRun { id }, now);
+        let viewed = run(&session, &extra, now);
+        assert_eq!(viewed["verdict"], "failed");
+        assert_eq!(viewed["exitCode"], 1);
+        assert_eq!(viewed["resultError"], Value::Null);
+        assert_eq!(viewed["label"], "Whole project");
+
+        session.apply(Command::ResetResults, now);
+        let reset = run(&session, &extra, now);
+        assert_eq!(reset["verdict"], "idle");
+        assert_eq!(reset["exitCode"], Value::Null);
     }
 }

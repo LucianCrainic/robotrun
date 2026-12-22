@@ -285,8 +285,8 @@ impl Host {
                     let (name, _) = self.opening.take().expect("opening");
                     match opened {
                         Ok(Ok(opened)) => self.replace(opened),
-                        Ok(Err(error)) => self.toast(format!("Cannot open {name}: {error:#}"), true),
-                        Err(_) => self.toast(format!("Cannot open {name}"), true),
+                        Ok(Err(error)) => self.not_opened(&format!("{name}: {error:#}")),
+                        Err(_) => self.not_opened(&name),
                     }
                     self.dirty = true;
                 }
@@ -390,6 +390,7 @@ impl Host {
             ClientMessage::OpenProject { path, python } => self.open_project(path, python),
             ClientMessage::Profiles => self.profiles(),
             ClientMessage::SaveProfile {
+                request,
                 editing,
                 mut profile,
             } => {
@@ -406,10 +407,10 @@ impl Host {
                     all.upsert(editing.as_deref(), profile)?;
                     all.save(&Dirs::from_env())
                 });
-                if let Err(error) = result {
-                    self.toast(format!("{error:#}"), true);
-                }
+                // The form shows the error beside what was typed.
+                let error = result.err().map(|error| format!("{error:#}"));
                 self.profiles();
+                self.send(json!({ "type": "profileSaved", "request": request, "error": error }));
             }
             ClientMessage::RemoveProfile { name } => {
                 let result = profiles::Profiles::load(&Dirs::from_env()).and_then(|mut all| {
@@ -532,6 +533,12 @@ impl Host {
         self.toast(format!("Opening {name}…"), false);
         self.send(json!({ "type": "opening", "name": name }));
         self.opening = Some((name, receiver));
+    }
+
+    /// The suite could not be opened: the open one stays, and says so again.
+    fn not_opened(&mut self, what: &str) {
+        self.toast(format!("Cannot open {what}"), true);
+        self.send(json!({ "type": "opening", "name": null }));
     }
 
     /// Swap in a newly opened project with a fresh engine; the old engine is
@@ -891,4 +898,65 @@ pub fn spawn(
     let host = Host::new(opened, background, options, active);
     tokio::spawn(host.run(inbox));
     requests
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn connect(host: &mpsc::Sender<Request>) -> broadcast::Receiver<Outgoing> {
+        let (reply, hello) = oneshot::channel();
+        host.send(Request::Hello(reply)).await.unwrap();
+        hello.await.unwrap().1
+    }
+
+    /// The next message of `kind`.
+    async fn next(receiver: &mut broadcast::Receiver<Outgoing>, kind: &str) -> Value {
+        let find = async {
+            loop {
+                let message: Value = serde_json::from_str(&receiver.recv().await.unwrap()).unwrap();
+                if message["type"] == kind {
+                    return message;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), find)
+            .await
+            .unwrap_or_else(|_| panic!("no {kind} message"))
+    }
+
+    #[tokio::test]
+    async fn a_suite_that_cannot_open_stops_opening() {
+        let empty = tempfile::tempdir().unwrap();
+        let host = spawn(None, None, OpenOptions::default(), Arc::default());
+        let mut messages = connect(&host).await;
+        let open = ClientMessage::OpenProject {
+            path: empty.path().join("gone").display().to_string(),
+            python: None,
+        };
+        host.send(Request::Client(open)).await.unwrap();
+        assert_eq!(next(&mut messages, "opening").await["name"], "gone");
+        assert_eq!(next(&mut messages, "opening").await["name"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn a_suite_that_is_not_saved_answers_the_window_that_asked() {
+        let empty = tempfile::tempdir().unwrap();
+        let host = spawn(None, None, OpenOptions::default(), Arc::default());
+        let mut messages = connect(&host).await;
+        let save = ClientMessage::SaveProfile {
+            request: "window-1".into(),
+            editing: None,
+            profile: profiles::Profile {
+                name: "Gone".into(),
+                root: empty.path().join("gone"),
+                python: None,
+            },
+        };
+        host.send(Request::Client(save)).await.unwrap();
+        let answer = next(&mut messages, "profileSaved").await;
+        assert_eq!(answer["request"], "window-1");
+        let error = answer["error"].as_str().unwrap();
+        assert!(error.contains("does not exist"), "{error}");
+    }
 }

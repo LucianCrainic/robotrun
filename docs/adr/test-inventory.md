@@ -124,7 +124,7 @@ Real-engine tests ran with Robot Framework 7.5.1 (`ROBOTRUN_TEST_PYTHON` set).
 | `tests/planning.rs` | `native_argument_file_selects_exact_large_project` | crates/robotrun-core/tests/planning.rs |
 | `tests/planning.rs` | `native_selection_handles_literal_pattern_characters_in_paths` | crates/robotrun-core/tests/planning.rs |
 | `tests/planning.rs` | `refuses_normalized_and_short_full_name_collisions` | crates/robotrun-core/tests/planning.rs |
-| `tests/planning.rs` | `rejects_unicode_casefold_collisions_and_unknown_dynamic_names` | crates/robotrun-core/tests/planning.rs |
+| `tests/planning.rs` | `rejects_unicode_casefold_collisions_and_unknown_dynamic_names` | crates/robotrun-core/tests/planning.rs (now `an_ambiguous_name_is_refused_only_when_it_would_run_an_unselected_test` and `names_robot_resolves_are_selected_as_written_and_block_nothing`) |
 | `tests/planning.rs` | `resolves_each_scope_without_zero_test_fallback` | crates/robotrun-core/tests/planning.rs |
 | `tests/planning.rs` | `run_directories_are_unique_and_stale_selection_is_rejected` | crates/robotrun-core/tests/planning.rs |
 | `tests/terminal.rs` | `cancelling_during_launch_kills_the_version_probe` | crates/robotrun-cli/tests/terminal.rs |

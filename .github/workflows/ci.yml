@@ -2,7 +2,7 @@
 #
 #   rust    fmt, clippy and the tests, against the oldest and newest
 #           supported Robot Framework
-#   ui      the desktop app's UI type-checks and builds
+#   ui      the desktop app's UI type-checks, builds and passes its browser tests
 #   checks  crate boundaries, scripts, workflows and versions
 name: CI
 
@@ -63,6 +63,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-ui
       - run: pnpm build
+        working-directory: crates/robotrun-desktop
+      # The tests drive the UI in the runner's Chrome, served by robotrun-web.
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked -p robotrun-desktop --no-default-features --features web --bin robotrun-web
+      - run: pnpm test
         working-directory: crates/robotrun-desktop
 
   checks:

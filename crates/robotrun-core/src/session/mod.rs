@@ -13,13 +13,13 @@ use crate::{
     },
     filter::{CompiledFilter, Filter},
     history::HistoryEntry,
-    model::Project,
+    model::{Project, resolved_by_robot},
     state::ProjectState,
     tree::{Node, TestTree},
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -116,8 +116,12 @@ pub struct RunState {
     pub planned: HashSet<String>,
     /// Results shown before this run for tests it does not run, by test id:
     /// rerunning a few tests keeps the rest of the explorer as it was, until
-    /// `ResetResults` clears the results.
+    /// `ResetResults` clears the results. When the run ends without readable
+    /// results, also what the console reported of the tests it did run.
     pub carried: HashMap<String, TestResult>,
+    /// The run merges a chain of automatic reruns, whose results are the
+    /// carried ones: they stay when the merge fails.
+    merges_reruns: bool,
     tracker: ProgressTracker,
     /// Per result: the project test `result_by_id` maps to it.
     result_tests: Vec<Option<usize>>,
@@ -160,6 +164,7 @@ impl RunState {
             live: HashMap::new(),
             planned: HashSet::new(),
             carried: HashMap::new(),
+            merges_reruns: false,
             tracker: ProgressTracker::default(),
             result_tests: vec![],
             adoption: None,
@@ -724,7 +729,10 @@ impl Session {
     }
     /// Progress of the viewed run: (passed, failed, skipped, planned).
     pub fn progress(&self) -> (usize, usize, usize, usize) {
-        if !self.view_live {
+        // Without readable results, the session's run still has what the
+        // console reported of it.
+        let unread = self.run.result_error.is_some() && self.shows_own_run();
+        if !self.view_live && !unread {
             let Some(viewed) = &self.viewed else {
                 return (0, 0, 0, 0);
             };
@@ -754,6 +762,10 @@ impl Session {
         let active = self.run.active();
         if active {
             self.run.live.values().copied().for_each(&mut count);
+        } else if unread {
+            (self.run.carried.iter())
+                .filter(|(id, _)| self.run.planned.contains(*id))
+                .for_each(|(_, result)| count(result.status));
         } else {
             self.run
                 .results
@@ -1124,6 +1136,7 @@ impl Session {
         let run = &mut self.run;
         run.planned = planned;
         run.carried = carried;
+        run.merges_reruns = false;
         run.live.clear();
         run.tracker = ProgressTracker::default();
         run.phase = RunPhase::Launching;
@@ -1174,13 +1187,14 @@ impl Session {
     /// source order, so of the tests a cut name could be, the one that just
     /// ended is the first without a status yet (output.xml settles any slip).
     fn record_console(&mut self, event: ConsoleTest) -> Option<(String, Status)> {
-        let id = (self.project.tests.iter())
-            .find(|test| {
-                self.run.planned.contains(&test.id)
-                    && event.suite.matches(&test.suite_name)
-                    && event.test.matches(&test.name)
-                    && !self.run.live.contains_key(&test.id)
-            })?
+        let mut waiting = self.project.tests.iter().filter(|test| {
+            event.suite.matches(&test.suite_name)
+                && self.run.planned.contains(&test.id)
+                && !self.run.live.contains_key(&test.id)
+        });
+        // A name Robot resolves is printed as something else than discovered.
+        let id = (waiting.clone().find(|test| event.test.matches(&test.name)))
+            .or_else(|| waiting.find(|test| resolved_by_robot(&test.name)))?
             .id
             .clone();
         self.run.live.insert(id.clone(), event.status);
@@ -1215,6 +1229,7 @@ impl Session {
             Err(error) => {
                 self.run.results.clear();
                 self.run.result_error = Some(error);
+                self.keep_console_results();
                 None
             }
         };
@@ -1280,6 +1295,36 @@ impl Session {
         }
         self.exit_after_cancel(effects)
     }
+    /// The run left no readable results (Robot crashed or was killed): keep
+    /// what the console reported, so a failure already seen does not vanish.
+    fn keep_console_results(&mut self) {
+        // A failed merge has nothing to show, least of all another run's results.
+        let merge = (self.run.last_plan.as_ref())
+            .is_some_and(|plan| matches!(plan.kind, PlanKind::Merge { .. }));
+        if merge && !self.run.merges_reruns {
+            self.run.carried.clear();
+        }
+        let live = std::mem::take(&mut self.run.live);
+        for test in &self.project.tests {
+            let Some(&status) = live.get(&test.id) else {
+                continue;
+            };
+            self.run.carried.insert(
+                test.id.clone(),
+                TestResult {
+                    name: test.name.clone(),
+                    long_name: format!("{}.{}", test.suite_name, test.name),
+                    source: Some(test.path.clone()),
+                    line: Some(test.start_line),
+                    status,
+                    // The console's messages are not read: they are in its lines.
+                    message: String::new(),
+                    start: None,
+                    elapsed: None,
+                },
+            );
+        }
+    }
     /// Merge the chain's runs (`rebot --merge`: later results replace
     /// earlier ones) into one run with every test's final result, log and
     /// report. Its `Finished` gives the chain's verdict.
@@ -1294,6 +1339,7 @@ impl Session {
         self.run_label = format!("run with its reruns merged · {runs} runs");
         let plan = self.stamped(plan);
         self.start_state(plan.clone(), now);
+        self.run.merges_reruns = true;
         let mut effects = vec![Effect::RunStarted];
         effects.extend(self.history_run_started(&plan));
         effects.push(Effect::Start(Box::new(plan)));
@@ -1397,11 +1443,16 @@ pub(super) struct Association {
 }
 
 /// Associate results with tests only on a unique `(long_name, source?, line?)`
-/// identity; a later result for the same test wins. Used for the session's
-/// run and for viewed history entries alike.
+/// identity; a later result for the same test wins. A test whose name Robot
+/// resolves has another name in its result, so its source and line decide.
+/// Used for the session's run and for viewed history entries alike.
 pub(super) fn associate(project: &Project, results: &[TestResult]) -> Association {
     let mut identities: HashMap<String, Vec<usize>> = HashMap::with_capacity(project.tests.len());
+    let mut resolved: HashMap<(&Path, usize), usize> = HashMap::new();
     for (index, test) in project.tests.iter().enumerate() {
+        if resolved_by_robot(&test.name) {
+            resolved.insert((&test.path, test.start_line), index);
+        }
         identities
             .entry(format!("{}.{}", test.suite_name, test.name))
             .or_default()
@@ -1410,17 +1461,19 @@ pub(super) fn associate(project: &Project, results: &[TestResult]) -> Associatio
     // Test index to result index; a later result for the same test wins.
     let mut by_test: HashMap<usize, usize> = HashMap::new();
     for (result_index, result) in results.iter().enumerate() {
-        let Some(indices) = identities.get(&result.long_name) else {
-            continue;
-        };
-        let mut candidates = indices.iter().copied().filter(|&index| {
+        let indices = identities.get(&result.long_name);
+        let mut candidates = indices.into_iter().flatten().copied().filter(|&index| {
             let test = &project.tests[index];
             result.source.as_ref().is_none_or(|path| path == &test.path)
                 && result.line.is_none_or(|line| line == test.start_line)
         });
-        if let Some(test) = candidates.next()
-            && candidates.next().is_none()
-        {
+        let test = match (candidates.next(), candidates.next()) {
+            (Some(test), None) => Some(test),
+            (Some(_), Some(_)) => None,
+            (None, _) => (result.source.as_deref().zip(result.line))
+                .and_then(|place| resolved.get(&place).copied()),
+        };
+        if let Some(test) = test {
             by_test.insert(test, result_index);
         }
     }

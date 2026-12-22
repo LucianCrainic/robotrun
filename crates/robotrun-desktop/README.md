@@ -147,6 +147,17 @@ cd crates/robotrun-desktop && pnpm dev                              # UI on :517
 
 Set `ROBOTRUN_WEB=http://127.0.0.1:<port>` for another backend port.
 
+### Browser tests
+
+`pnpm test` drives the built UI in the installed Chrome. Each test starts its
+own `robotrun-web` with a stand-in `robot`, so it needs no Python and leaves
+your settings and history alone.
+
+```bash
+cargo build -p robotrun-desktop --features web --bin robotrun-web
+cd crates/robotrun-desktop && pnpm build && pnpm test
+```
+
 ### Smoke test
 
 With `robotrun-web` running on a fast suite, this runs it, switches to

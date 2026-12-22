@@ -27,7 +27,11 @@ pub enum ClientMessage {
     },
     /// Answered by a `profiles` message.
     Profiles,
+    /// Answered by `profileSaved` with the same `request`, and its `error`
+    /// when the suite was not saved.
     SaveProfile {
+        #[serde(default)]
+        request: String,
         #[serde(default)]
         editing: Option<String>,
         profile: crate::profiles::Profile,

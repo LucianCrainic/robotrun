@@ -271,6 +271,13 @@ export interface ProfileView {
   open: boolean;
 }
 
+/** A test suite as it is saved; without `python`, its environment is detected. */
+export interface SuiteProfile {
+  name: string;
+  root: string;
+  python?: string;
+}
+
 export interface SuiteEnvironment {
   name: string;
   source: string;
@@ -294,7 +301,10 @@ export type ServerMessage =
   | { type: "source"; source: SourceView | null }
   | { type: "profiles"; profiles: { last: string | null; list: ProfileView[] } | null; error?: string }
   | { type: "suiteEnvironments"; path: string; list: SuiteEnvironment[] }
-  | { type: "opening"; name: string }
+  /** `null`: it could not be opened, and nothing is opening any more. */
+  | { type: "opening"; name: string | null }
+  /** Answers `saveProfile`; `error` is why the suite was not saved. */
+  | { type: "profileSaved"; request: string; error: string | null }
   | { type: "settings"; settings: unknown; from?: string | null; error?: string }
   | { type: "runStarted" }
   | { type: "runEnded" }
@@ -356,7 +366,7 @@ export type ClientMessage =
   | { type: "openProject"; path: string; python?: string | null }
   | { type: "setScope"; scope: Scope }
   | { type: "profiles" }
-  | { type: "saveProfile"; editing: string | null; profile: { name: string; root: string; python?: string } }
+  | { type: "saveProfile"; request: string; editing: string | null; profile: SuiteProfile }
   | { type: "removeProfile"; name: string }
   | { type: "discoverEnvironments"; path: string }
   | { type: "pickPath"; purpose: string; directory: boolean; title: string; start?: string | null }

@@ -1,6 +1,8 @@
 use robotrun_core::{
     config::Config,
-    execution::planner::{PlanKind, Scope, escape_selector, plan, validate_extra_args},
+    execution::planner::{
+        ExecutionPlan, PlanKind, Scope, escape_selector, plan, validate_extra_args,
+    },
     filter::Filter,
     model::{Project, Test},
 };
@@ -257,32 +259,67 @@ fn run_directories_are_unique_and_stale_selection_is_rejected() {
     );
 }
 
+fn select(project: &Project, ids: &[&str]) -> anyhow::Result<ExecutionPlan> {
+    plan(
+        project,
+        &Config::default(),
+        &ids.iter().map(|id| (*id).into()).collect(),
+        &Filter::default().compile().unwrap(),
+        Scope::Selected,
+    )
+}
+fn tests_named(plan: &ExecutionPlan) -> Vec<&str> {
+    (plan.args.windows(2))
+        .filter(|pair| pair[0] == "--test")
+        .map(|pair| pair[1].as_str())
+        .collect()
+}
+
 #[test]
-fn rejects_unicode_casefold_collisions_and_unknown_dynamic_names() {
-    let (_directory, project) = fixture(&[("Root.A", "Straße", &[]), ("Root.A", "STRASSE", &[])]);
-    let filter = Filter::default().compile().unwrap();
-    assert!(
-        plan(
-            &project,
-            &Config::default(),
-            &HashSet::from(["test:0".into()]),
-            &filter,
-            Scope::Selected
-        )
-        .is_err()
+fn an_ambiguous_name_is_refused_only_when_it_would_run_an_unselected_test() {
+    let (_directory, mut project) = fixture(&[
+        ("Root.A", "Straße", &[]),
+        ("Root.A", "STRASSE", &[]),
+        ("Root.A", "Ordinary", &[]),
+    ]);
+    let file = project.tests[0].path.clone();
+    for test in &mut project.tests {
+        test.path = file.clone();
+    }
+    // Alone, either twin would bring in the other.
+    for twin in ["test:0", "test:1"] {
+        let error = select(&project, &[twin, "test:2"]).unwrap_err();
+        assert!(error.to_string().contains("Ambiguous"), "{error}");
+    }
+    // The test beside them, both together and the whole project all run.
+    let ordinary = select(&project, &["test:2"]).unwrap();
+    assert_eq!(tests_named(&ordinary), ["Root.A.Ordinary"]);
+    assert_eq!(
+        select(&project, &["test:0", "test:1"])
+            .unwrap()
+            .test_ids
+            .len(),
+        2
     );
-    let (_directory, project) =
-        fixture(&[("Root.A", "Ordinary", &[]), ("Root.B", "${DYNAMIC}", &[])]);
-    assert!(
-        plan(
-            &project,
-            &Config::default(),
-            &HashSet::from(["test:0".into()]),
-            &filter,
-            Scope::Selected
-        )
-        .is_err()
-    );
+    project.exact_files.insert(file);
+    let whole = select(&project, &["test:0", "test:1", "test:2"]).unwrap();
+    assert!(tests_named(&whole).is_empty());
+}
+
+#[test]
+fn names_robot_resolves_are_selected_as_written_and_block_nothing() {
+    let (_directory, project) = fixture(&[
+        ("Root.A", "Ordinary", &[]),
+        ("Root.A", "Price ${1+1}", &[]),
+        ("Root.A", r"C:\\temp", &[]),
+    ]);
+    let named = |id| {
+        let plan = select(&project, &[id]).unwrap();
+        tests_named(&plan)[0].to_owned()
+    };
+    assert_eq!(named("test:0"), "Root.A.Ordinary");
+    assert_eq!(named("test:1"), "Root.A.Price ${1+1}");
+    assert_eq!(named("test:2"), r"Root.A.C:\\temp");
 }
 
 #[test]

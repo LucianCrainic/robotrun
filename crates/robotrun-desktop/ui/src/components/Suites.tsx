@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import { CircleCheck, FolderOpen, Loader2, Package, Pencil, Play, Plus, Settings, Trash2, TriangleAlert } from "lucide-react";
 import type { ProfileView } from "../protocol";
-import { pickPath, send, setView, useStore } from "../store";
+import { pickPath, saveSuite, send, setView, useStore } from "../store";
 import { Logo } from "./Logo";
 import { BuildBadge } from "./BuildBadge";
 
@@ -48,17 +48,23 @@ export function SuiteForm(props: {
     // The name follows the folder until it is typed.
     if (!named) setName(baseName(value));
   };
-  const save = (open: boolean) => {
-    send({
-      type: "saveProfile",
-      editing: existing?.name ?? null,
-      profile: { name: name.trim(), root: root.trim(), ...(python ? { python } : {}) },
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // What was typed stays until it is saved.
+  const save = async (open: boolean) => {
+    setSaving(true);
+    const problem = await saveSuite(existing?.name ?? null, {
+      name: name.trim(),
+      root: root.trim(),
+      ...(python ? { python } : {}),
     });
+    setSaving(false);
+    setError(problem);
+    if (problem) return;
     if (open) {
       send({ type: "openProject", path: root.trim(), python: python || null });
       props.onOpened?.();
     } else {
-      send({ type: "profiles" });
       props.onDone();
     }
   };
@@ -76,7 +82,7 @@ export function SuiteForm(props: {
   };
   const envs = found && found.path === root.trim() ? found.list : [];
   const custom = python !== "" && !envs.some((e) => e.interpreter === python);
-  const ready = !!name.trim() && !!root.trim();
+  const ready = !!name.trim() && !!root.trim() && !saving;
   return (
     <div className="suite-form">
       <div className="form-row">
@@ -168,6 +174,12 @@ export function SuiteForm(props: {
           )}
         </div>
       </div>
+      {error && (
+        <div className="failure" role="alert">
+          <div className="label">NOT SAVED</div>
+          <pre>{error}</pre>
+        </div>
+      )}
       <div className="suite-form-actions">
         <button className="btn left" type="button" onClick={props.onDone}>
           {props.cancelLabel ?? "Back"}
@@ -323,6 +335,7 @@ export function Welcome() {
               autoFocus
               cancelLabel={list.length === 0 ? "Clear" : "Back"}
               onDone={done}
+              onOpened={done}
             />
           </>
         )}
