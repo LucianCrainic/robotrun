@@ -48,6 +48,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             fullscreen_state,
             set_fullscreen,
+            set_zoom,
             open_artifact
         ])
         .setup(|app| {
@@ -192,6 +193,16 @@ fn set_fullscreen(window: tauri::WebviewWindow, fullscreen: bool) -> Result<(), 
     window
         .set_fullscreen(fullscreen)
         .map_err(|error| error.to_string())
+}
+
+/// The interface size (Settings → Text & display), as the webview's own zoom, so
+/// the layout scales as a browser's zoom scales it.
+#[tauri::command]
+fn set_zoom(window: tauri::WebviewWindow, scale: f64) -> Result<(), String> {
+    if !(0.5..=2.0).contains(&scale) {
+        return Err(format!("interface size out of range: {scale}"));
+    }
+    window.set_zoom(scale).map_err(|error| error.to_string())
 }
 
 /// `RobotRun`, or `RobotRun Dev 0.2.0-dev+1411dd7` for a development build,

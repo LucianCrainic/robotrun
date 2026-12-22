@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { CircleCheck, CircleX, RotateCcw } from "lucide-react";
 import { failures } from "../derive";
-import { command, revealTest, useStore } from "../store";
+import { revealTest, reviewRun, useStore } from "../store";
 import { PaneGrip } from "./Workspace";
 
 export function Failures() {
@@ -20,7 +20,7 @@ export function Failures() {
           className="icon-btn"
           title="Rerun the failed tests"
           disabled={list.length === 0 || s.run.active}
-          onClick={() => command({ kind: "reviewFailed" })}
+          onClick={() => reviewRun({ kind: "reviewFailed" })}
         >
           <RotateCcw size={15} />
         </button>

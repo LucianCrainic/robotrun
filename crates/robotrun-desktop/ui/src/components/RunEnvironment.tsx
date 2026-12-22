@@ -1,4 +1,4 @@
-// The "Run environment" settings section (ADR 0003 D2): environment variables
+// The "Run environment" settings page (ADR 0003 D2): environment variables
 // and Robot Framework settings that RobotRun applies to the test process only,
 // in two layers: the next run (kept in memory, taken by the next run you
 // start) and every run (saved with the project). Nothing here changes the
@@ -11,7 +11,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Eye, EyeOff, Lock, Plus, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { MASK, type EnvEntryView, type OverrideScope, type Overrides, type SettingRow } from "../protocol";
 import { command, send, useStore } from "../store";
-import { Row, Section, Segmented, Switch } from "./Settings";
+import { Row, Section, Segmented, Switch } from "./settings/controls";
 
 const SCOPE_NAMES: Record<OverrideScope, string> = { run: "Next run", persistent: "Every run" };
 const ORIGIN_NAMES: Record<EnvEntryView["origin"], string> = {
@@ -60,65 +60,26 @@ export function RunEnvironmentSection() {
   const [scope, setScope] = useState<OverrideScope>("run");
   if (!configured || !overrides) {
     return (
-      <div className="set-stack">
-        <Section title="Run environment" intro="Open a test suite to set the environment and Robot Framework options of its runs.">
-          <></>
-        </Section>
-      </div>
+      <Section>
+        <Row label="No test suite is open" hint="Open one to set the environment and Robot Framework options of its runs." />
+      </Section>
     );
   }
   const layer = overrides[scope];
   const { counts } = overrides;
   return (
-    <div className="set-stack">
-      <Section
-        title="Run environment"
-        intro={
-          <>
-            What the test process gets, on top of what RobotRun inherits and the <span className="mono">[robot]</span> configuration.
-            Changes apply to the test process only: never to the virtual environment, project files or your shell. Later layers win:
-            inherited, then configuration, then <b>every run</b>, then <b>next run</b>.
-          </>
-        }
-        actions={
-          <>
-            <button
-              className="btn sm"
-              disabled={counts.run === 0}
-              title="Clear the overrides of the next run"
-              onClick={() => command({ kind: "resetOverrides", scope: "run" })}
-            >
-              <RotateCcw size={13} /> Clear next run
-            </button>
-            <button
-              className="btn sm"
-              disabled={counts.persistent === 0}
-              title="Clear the overrides saved for every run of this project"
-              onClick={() => command({ kind: "resetOverrides", scope: "persistent" })}
-            >
-              <RotateCcw size={13} /> Clear every run
-            </button>
-            <button
-              className="btn sm danger-outline"
-              disabled={counts.run + counts.persistent === 0}
-              title="Clear both layers: runs use the configuration as it is"
-              onClick={() => command({ kind: "resetOverrides", scope: null })}
-            >
-              Restore original
-            </button>
-          </>
-        }
-      >
+    <>
+      <Section>
         <Row
-          label="Change"
+          label="Apply changes to"
           hint={
             scope === "run"
-              ? "Kept in memory for the next run you start (and its automatic reruns), then cleared."
-              : "Saved with the project and used by every run, in the GUI and the TUI, until cleared."
+              ? "The next run you start, with its automatic reruns. Then they are cleared."
+              : "Every run of this test suite, here and in the terminal UI, until you clear them."
           }
         >
           <Segmented
-            label="Overrides to change"
+            label="Apply changes to"
             value={scope}
             onChange={setScope}
             options={[
@@ -127,13 +88,34 @@ export function RunEnvironmentSection() {
             ]}
           />
         </Row>
-        {overrides.active && (
-          <div className="hint override-note">The active run took its next-run overrides: the next run has none unless you set them again.</div>
+        {counts.run + counts.persistent > 0 && (
+          <Row label="Clear changes" hint="Runs then use your configuration as it is.">
+            {counts.run > 0 && (
+              <button className="btn sm" onClick={() => command({ kind: "resetOverrides", scope: "run" })}>
+                <RotateCcw size={13} /> Next run
+              </button>
+            )}
+            {counts.persistent > 0 && (
+              <button className="btn sm" onClick={() => command({ kind: "resetOverrides", scope: "persistent" })}>
+                <RotateCcw size={13} /> Every run
+              </button>
+            )}
+            {counts.run > 0 && counts.persistent > 0 && (
+              <button className="btn sm danger-outline" onClick={() => command({ kind: "resetOverrides", scope: null })}>
+                Both
+              </button>
+            )}
+          </Row>
         )}
       </Section>
+      <p className="set-note">
+        These go to the test process only: never to your shell, the virtual environment or project files. Next run wins over every
+        run, which wins over the <span className="mono">[robot]</span> configuration.
+        {overrides.active && " The run in progress already took its next-run changes."}
+      </p>
       <EnvironmentVariables scope={scope} layer={layer} />
       <RobotSettings scope={scope} layer={layer} rows={overrides.settings} />
-    </div>
+    </>
   );
 }
 
@@ -173,8 +155,9 @@ function EnvironmentVariables(props: { scope: OverrideScope; layer: Overrides })
     });
   return (
     <Section
+      id="setting-envVariables"
       title="Environment variables"
-      intro={`The next run's environment. Set, change or unset a variable for the ${SCOPE_NAMES[scope].toLowerCase()}; RobotRun's own variables (VIRTUAL_ENV, the environment's PATH entry, ROBOT_OPTIONS) stay as RobotRun sets them.`}
+      intro={`What the next run gets. Changes here are for the ${SCOPE_NAMES[scope].toLowerCase()}. RobotRun sets VIRTUAL_ENV, ROBOT_OPTIONS and part of PATH itself.`}
     >
       <AddVariable key={scope} onAdd={(name, value) => setVar(name, value)} />
       <div className="field-row env-filter">
@@ -368,11 +351,12 @@ function RobotSettings(props: { scope: OverrideScope; layer: Overrides; rows: Se
     });
   return (
     <Section
-      title="Robot Framework"
-      intro={`Options for the ${SCOPE_NAMES[scope].toLowerCase()}, after those of the [robot] configuration: Robot takes the last value of a single option, and lists add up.`}
+      id="setting-robotOptions"
+      title="Robot Framework options"
+      intro={`For the ${SCOPE_NAMES[scope].toLowerCase()}. A single value replaces the configured one; lists add to it.`}
     >
       <Row label="Variables" hint={`--variable NAME:VALUE. Now: ${effective("variables")}`}>
-        <span />
+        {null}
       </Row>
       <KeyValues
         entries={layer.variables ?? {}}

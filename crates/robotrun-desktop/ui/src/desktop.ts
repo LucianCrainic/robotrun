@@ -17,6 +17,23 @@ export async function setFullscreen(fullscreen: boolean): Promise<void> {
   else if (document.fullscreenElement) await document.exitFullscreen();
 }
 
+/** Whether this page is the desktop app's window (not a browser tab). */
+export function inDesktopApp() {
+  return isTauri();
+}
+
+/** The interface size, in percent: the desktop app zooms its webview as a
+ * browser's zoom does; a browser tab scales the page with CSS. */
+export async function setInterfaceScale(percent: number): Promise<void> {
+  const root = document.documentElement;
+  if (isTauri()) {
+    root.style.removeProperty("zoom");
+    return invoke("set_zoom", { scale: percent / 100 });
+  }
+  if (percent === 100) root.style.removeProperty("zoom");
+  else root.style.setProperty("zoom", String(percent / 100));
+}
+
 /** Calls `handler` when the window may have entered or left full screen:
  * the browser says so; the desktop app's window only resizes. */
 export function onFullscreenChange(handler: () => void): () => void {

@@ -84,10 +84,16 @@
 }
 
 :root {
-  --font-ui: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "Ubuntu", "Cantarell",
+  --font-ui-default: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "Ubuntu", "Cantarell",
     "Noto Sans", system-ui, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", "Fira Code",
+  --font-mono-default: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", "Fira Code",
     "DejaVu Sans Mono", Menlo, Consolas, monospace;
+  --font-ui: var(--font-ui-default);
+  --font-mono: var(--font-mono-default);
+  /* Settings → Text & display sets these, the row height and the fonts
+     (prefs.ts, applyDisplay). */
+  --row-height: 28px;
+  --text-2xs: 11px;
   --text-xs: 12px;
   --text-sm: 13px;
   --text-base: 14px;

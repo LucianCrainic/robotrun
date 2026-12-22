@@ -20,12 +20,12 @@ import {
 } from "lucide-react";
 import { phase } from "../derive";
 import { Logo } from "./Logo";
-import { BuildBadge } from "./BuildBadge";
 import { send, setView, useStore } from "../store";
 import { DEFAULT_LAYOUT, PANE_NAMES, PANES, setPrefs, type ThemePref, usePrefs } from "../prefs";
 import { DOCK_ICONS, DOCK_NAMES, Menu, setPaneHidden } from "./Workspace";
 import { openSuite } from "./Suites";
 import { keyLabel } from "../keys";
+import { NotificationCenter } from "./Notifications";
 
 /** `/work/.env/bin/python` → `.env`; a bare program stays as it is. */
 function pythonLabel(program: string) {
@@ -58,7 +58,6 @@ export function TitleBar() {
           <Logo />
         </div>
         RobotRun
-        <BuildBadge />
       </div>
       <span className="slash">/</span>
       <SuiteSwitcher label={opening ? `Opening ${opening}…` : (open?.name ?? project.name)} busy={!!opening} root={project.root} />
@@ -110,6 +109,7 @@ export function TitleBar() {
           </button>
         ))}
       </div>
+      <NotificationCenter />
       <PanesButton />
       <button className="icon-btn" title={`Settings (${keyLabel("mod+,")})`} aria-label="Settings" onClick={() => setView({ settings: true })}>
         <Settings size={16} />

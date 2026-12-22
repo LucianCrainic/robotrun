@@ -9,7 +9,8 @@ import { keyLabel } from "../keys";
 function Sheet(props: { children: ReactNode; width?: number; onClose: () => void }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") props.onClose();
+      // The settings pane, when open, is above the sheet and closes first.
+      if (event.key === "Escape" && !event.defaultPrevented && !useStore.getState().settings) props.onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

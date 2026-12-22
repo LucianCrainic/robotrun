@@ -54,9 +54,17 @@ export function viewingOlder(s: Sections): HistoryEntry | null {
   return viewed && latest && viewed.id !== latest.id ? viewed : null;
 }
 
+/** Whether "Reset results" has anything to clear: a run's results are shown
+ * and none is running (resetting deletes nothing; History keeps every run). */
+export function canResetResults(s: Sections) {
+  return !s.run.active && !s.run.resultsReset && s.run.viewedId !== null;
+}
+
 /** The tests the shown run planned, in project (execution) order. */
 export function tiles(project: ProjectView, s: Sections): number[] {
-  if (s.run.resultsReset) return [];
+  // A reset clears the results shown before it, never a run started after it:
+  // the core keeps the flag until that run ends.
+  if (s.run.resultsReset && !s.run.active) return [];
   if (s.plan.planned.length > 0 && (s.run.active || s.run.viewingActive || !s.run.viewedId)) {
     return s.plan.planned;
   }

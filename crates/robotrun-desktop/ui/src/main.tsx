@@ -6,6 +6,7 @@ import { App } from "./App";
 import { connect } from "./store";
 import { loadBuild } from "./build";
 import { applyInitialTheme } from "./prefs";
+import { prepareSound } from "./sound";
 
 // Linux gets bundled fonts (fonts.css): its system fonts are wider than the
 // ones the layout is drawn with.
@@ -16,6 +17,7 @@ document.documentElement.dataset.platform = /Mac|iPhone|iPad/.test(navigator.pla
     : "other";
 
 applyInitialTheme();
+prepareSound();
 
 connect();
 void loadBuild();

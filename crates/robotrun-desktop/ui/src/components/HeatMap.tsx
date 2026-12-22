@@ -10,7 +10,7 @@
 //   blocks  suite files packed side by side like a city map (the monitor)
 // With `fit`, the cell size shrinks until everything fits the box (no scroll).
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { usePrefs } from "../prefs";
+import { DEFAULTS, motionReduced, usePrefs } from "../prefs";
 
 export interface HeatGroup {
   key: string;
@@ -164,6 +164,8 @@ function usePalette() {
       border: v("--border"),
       track: v("--sunken"),
       font: getComputedStyle(document.body).fontFamily,
+      /** How much larger labels are than at the default text size. */
+      grow: Math.max(0, usePrefs.getState().textSize - DEFAULTS.textSize) * 0.6,
     };
   };
   const [palette, setPalette] = useState(read);
@@ -230,7 +232,7 @@ export function HeatMap(props: Props) {
   useEffect(() => {
     const before = previous.current;
     previous.current = codes;
-    if (before === null || before.length !== codes.length || usePrefs.getState().reduceMotion) return;
+    if (before === null || before.length !== codes.length || motionReduced()) return;
     const now = performance.now();
     let changed = 0;
     for (let test = 0; test < codes.length; test++) {
@@ -297,7 +299,7 @@ export function HeatMap(props: Props) {
             if (c !== "." && c !== undefined) done++;
           }
           const live = running !== null && tests.includes(running);
-          ctx.font = `600 11px ${palette.font}`;
+          ctx.font = `600 ${11 + palette.grow}px ${palette.font}`;
           ctx.fillStyle = fail ? palette.fail : live || done > 0 ? palette.text : palette.muted;
           ctx.textBaseline = "middle";
           // Progress only while the suite is under way.
@@ -461,10 +463,10 @@ function drawRowInfo(
   ctx.arc(4, y + 9, 3.5, 0, Math.PI * 2);
   ctx.fill();
   ctx.textBaseline = "middle";
-  ctx.font = `600 12.5px ${palette.font}`;
+  ctx.font = `600 ${12.5 + palette.grow}px ${palette.font}`;
   ctx.fillStyle = palette.text;
   ctx.fillText(truncate(ctx, p.group.label, p.lw - 14), 14, y + 9);
-  ctx.font = `11.5px ${palette.font}`;
+  ctx.font = `${11.5 + palette.grow}px ${palette.font}`;
   ctx.fillStyle = fail ? palette.fail : palette.muted;
   const meta = `${done}/${n}${fail ? ` · ${fail} failed` : ""}${skip ? ` · ${skip} skipped` : ""}`;
   ctx.fillText(truncate(ctx, meta, p.lw - 14), 14, y + 26);

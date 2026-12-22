@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, ListChecks, Play, PlayCircle, RefreshCw, RotateCcw, Search, Square, Tag, TriangleAlert, X } from "lucide-react";
-import { command, useStore } from "../store";
+import { Check, ChevronDown, ListChecks, Play, PlayCircle, RefreshCw, RotateCcw, Search, Square, Tag, TriangleAlert, Undo2, X } from "lucide-react";
+import { command, reviewRun, useStore } from "../store";
 import { Menu } from "./Workspace";
 import { keyLabel } from "../keys";
+import { canResetResults } from "../derive";
 
 const OPERATORS = ["AND", "OR", "NOT", "(", ")"] as const;
 
@@ -182,7 +183,7 @@ export function Toolbar() {
       <button
         className="btn primary"
         disabled={!idle}
-        onClick={() => command({ kind: "reviewSelection" })}
+        onClick={() => reviewRun({ kind: "reviewSelection" })}
         title={`Review and run the selected tests (${keyLabel("mod+enter")})`}
       >
         <Play size={14} />
@@ -191,7 +192,7 @@ export function Toolbar() {
       <button
         className="btn"
         disabled={!idle || project.tests.length === 0}
-        onClick={() => command({ kind: "reviewProject" })}
+        onClick={() => reviewRun({ kind: "reviewProject" })}
         title={`Review a run of every test in the project (${keyLabel("mod+shift+A")})`}
       >
         <ListChecks size={14} />
@@ -200,7 +201,7 @@ export function Toolbar() {
       <button
         className="btn"
         disabled={!idle || !focused}
-        onClick={() => focused && command({ kind: "reviewNode", key: focused })}
+        onClick={() => focused && reviewRun({ kind: "reviewNode", key: focused })}
         title="Run the focused test, suite or folder"
       >
         <PlayCircle size={14} />
@@ -215,6 +216,15 @@ export function Toolbar() {
       >
         <Square size={13} />
         <span className="label">Stop</span>
+      </button>
+      <button
+        className="btn ghost"
+        disabled={!canResetResults(s)}
+        onClick={() => command({ kind: "resetResults" })}
+        title={`Reset results: clear every test's pass and fail marks; History keeps every run (${keyLabel("alt+X")})`}
+      >
+        <Undo2 size={13} />
+        <span className="label">Reset</span>
       </button>
       <div className="divider" />
       <button
@@ -247,7 +257,7 @@ function RerunFailed(props: { idle: boolean; hasFailures: boolean; attempts: num
       <button
         className={`btn ${props.hasFailures && props.idle ? "danger-outline" : ""}`}
         disabled={!props.idle}
-        onClick={() => command({ kind: "reviewFailed" })}
+        onClick={() => reviewRun({ kind: "reviewFailed" })}
         title="Rerun the failed tests of the shown run"
       >
         <RotateCcw size={14} />

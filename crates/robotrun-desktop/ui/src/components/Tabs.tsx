@@ -24,7 +24,7 @@ import {
   Radio,
 } from "lucide-react";
 import type { HistoryEntry } from "../protocol";
-import { artifactUrl, countRoles } from "../derive";
+import { artifactUrl, canResetResults, countRoles } from "../derive";
 import { openArtifact } from "../desktop";
 import {
   ago,
@@ -33,6 +33,7 @@ import {
   groupRole,
   plural,
   revealTest,
+  reviewRun,
   send,
   setView,
   type Tab,
@@ -163,7 +164,7 @@ function Details() {
             </span>
           </div>
           <div>
-            <button className="btn primary" disabled={s.run.active} onClick={() => command({ kind: "reviewNode", key: node.key })}>
+            <button className="btn primary" disabled={s.run.active} onClick={() => reviewRun({ kind: "reviewNode", key: node.key })}>
               Run {plural(n, "test")}
             </button>
           </div>
@@ -249,7 +250,7 @@ function TestDetails({ test, nodeKey }: { test: number; nodeKey: string }) {
           )}
         </div>
         <div>
-          <button className="btn primary" disabled={s.run.active} onClick={() => command({ kind: "reviewNode", key: nodeKey })}>
+          <button className="btn primary" disabled={s.run.active} onClick={() => reviewRun({ kind: "reviewNode", key: nodeKey })}>
             Run this test
           </button>
         </div>
@@ -393,7 +394,7 @@ function History() {
         <button
           className="btn ghost sm"
           title="Clear the shown results (nothing is deleted)"
-          disabled={!idle || s.run.resultsReset}
+          disabled={!canResetResults(s)}
           onClick={() => command({ kind: "resetResults" })}
         >
           <Undo2 size={13} /> Reset results

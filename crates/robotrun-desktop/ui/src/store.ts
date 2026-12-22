@@ -13,6 +13,7 @@ import type {
 } from "./protocol";
 
 import { onDisconnect, receiveSettings, usePrefs } from "./prefs";
+import { playRunSound } from "./sound";
 
 export type Tab = "details" | "console" | "results" | "history" | "log";
 
@@ -22,6 +23,17 @@ export interface Toast {
   error: boolean;
   at: number;
 }
+
+/** A message kept in the notification center (the title bar's bell). */
+export interface Notification {
+  id: number;
+  text: string;
+  error: boolean;
+  at: number;
+}
+
+/** Most notifications kept; older ones drop off. */
+const MAX_NOTIFICATIONS = 200;
 
 /** Most console lines a browser keeps (as many as the session). */
 const MAX_LOG = 5000;
@@ -47,8 +59,10 @@ interface Store {
   seq: number;
   log: LogState;
   toasts: Toast[];
-  /** The newest notice, shown in the status bar. */
-  notice: { text: string; error: boolean } | null;
+  /** Every message this window showed, oldest first. */
+  notifications: Notification[];
+  /** Ids up to this one have been seen in the notification center. */
+  notificationsSeen: number;
   sources: Record<number, SourceView | null>;
   profiles: { last: string | null; list: ProfileView[] } | null;
   profilesError: string | null;
@@ -62,8 +76,9 @@ interface Store {
   tab: Tab;
   runMarks: string[];
   envPicker: boolean;
-  /** Monitor mode (the wall dashboard) and the settings page; mirrored in
-   * the URL as `#monitor` and `#settings`. */
+  /** Monitor mode (the wall dashboard) and the settings pane, which floats
+   * above it or the workspace; mirrored in the URL as `#monitor` and
+   * `#settings`. */
   monitor: boolean;
   settings: boolean;
   /** Settings section shown (`#settings/layout`). */
@@ -86,7 +101,8 @@ export const useStore = create<Store>(() => ({
   seq: -1,
   log: { epoch: -1, base: 0, lines: [], pending: null },
   toasts: [],
-  notice: null,
+  notifications: [],
+  notificationsSeen: 0,
   sources: {},
   profiles: null,
   profilesError: null,
@@ -109,12 +125,20 @@ const get = useStore.getState;
 let toastId = 0;
 export function toast(text: string, error = false) {
   const id = ++toastId;
+  const at = Date.now();
   set((state) => ({
     // The same text again replaces the older toast instead of stacking.
-    toasts: [...state.toasts.filter((t) => t.text !== text).slice(-3), { id, text, error, at: Date.now() }],
-    notice: { text, error },
+    toasts: [...state.toasts.filter((t) => t.text !== text).slice(-3), { id, text, error, at }],
+    notifications: [...state.notifications, { id, text, error, at }].slice(-MAX_NOTIFICATIONS),
   }));
-  if (!error) setTimeout(() => dismissToast(id), 4000);
+  if (!error) setTimeout(() => dismissToast(id), usePrefs.getState().toastSeconds * 1000);
+}
+/** Marks every notification so far as seen (the center was opened). */
+export function markNotificationsSeen() {
+  set((state) => ({ notificationsSeen: state.notifications.at(-1)?.id ?? state.notificationsSeen }));
+}
+export function clearNotifications() {
+  set((state) => ({ notifications: [], notificationsSeen: state.notifications.at(-1)?.id ?? state.notificationsSeen }));
 }
 export function dismissToast(id: number) {
   set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) }));
@@ -153,6 +177,13 @@ export function send(message: ClientMessage) {
 }
 export function command(command: Command) {
   send({ type: "command", command });
+}
+/** Ask for a run: its review opens first, or the run starts at once when the
+ * user turned the review off. The core keeps the review open when the run
+ * cannot start, so a problem still shows. */
+export function reviewRun(review: Extract<Command, { kind: `review${string}` }>) {
+  command(review);
+  if (!usePrefs.getState().reviewRuns) command({ kind: "confirmRun" });
 }
 
 const picks = new Map<string, (path: string | null) => void>();
@@ -239,12 +270,14 @@ function receive(message: ServerMessage) {
       receiveSettings(message.settings, message.from ?? undefined, message.error);
       break;
     case "runStarted":
-      set((state) => ({ tab: usePrefs.getState().autoConsole ? "console" : state.tab, runMarks: [] }));
+      set((state) => ({ tab: usePrefs.getState().runStartView === "stay" ? state.tab : "console", runMarks: [] }));
+      if (usePrefs.getState().runStartView === "monitor") setView({ monitor: true });
       break;
     case "runEnded":
       set((state) => ({
         tab: state.tab === "console" && usePrefs.getState().autoResults ? "results" : state.tab,
       }));
+      announceRunEnd();
       break;
     case "showOutput":
       set({ tab: "console" });
@@ -259,6 +292,19 @@ function receive(message: ServerMessage) {
       socket?.close();
       break;
   }
+}
+
+/** The end-of-run sound, once the verdict has arrived: the state follows
+ * `runEnded`, and an automatic rerun may start right away (then the last one
+ * announces the end). */
+function announceRunEnd() {
+  setTimeout(() => {
+    const run = get().s?.run;
+    const { runSound } = usePrefs.getState();
+    if (!run || run.active || run.verdict === "cancelled") return;
+    const passed = run.verdict === "passed";
+    if (runSound === "always" || (runSound === "failures" && !passed)) playRunSound(passed);
+  }, 400);
 }
 
 function receiveLog(
@@ -290,25 +336,26 @@ function receiveLog(
 
 // ---- helpers ----
 
-/** The full-page views the URL names: `#monitor`, `#settings[/section]`. */
+/** The views the URL names: `#monitor`, `#settings[/section]`. */
 function fromHash() {
   const [page, section] = location.hash.slice(1).split("/");
   return { monitor: page === "monitor", settings: page === "settings", settingsSection: section || "appearance" };
 }
 
 export function setView(partial: Partial<Store>) {
-  // Monitor and settings are pages of their own: one at a time.
-  if (partial.monitor) partial = { ...partial, settings: false };
-  if (partial.settings) partial = { ...partial, monitor: false };
   set(partial);
   if (partial.monitor !== undefined || partial.settings !== undefined || partial.settingsSection !== undefined) {
     const { monitor, settings, settingsSection } = get();
-    const hash = monitor ? "#monitor" : settings ? `#settings/${settingsSection}` : "";
+    const hash = settings ? `#settings/${settingsSection}` : monitor ? "#monitor" : "";
     if (location.hash !== hash) history.replaceState(null, "", `${location.pathname}${location.search}${hash}`);
   }
 }
 
-window.addEventListener("hashchange", () => set(fromHash()));
+window.addEventListener("hashchange", () => {
+  const { monitor, ...rest } = fromHash();
+  // Settings open above the monitor: it stays.
+  set(rest.settings ? rest : { monitor, ...rest });
+});
 
 export function focusNode(key: string | null, reveal = false) {
   set((state) => ({ focused: key, reveal: reveal ? state.reveal + 1 : state.reveal }));
@@ -417,7 +464,7 @@ export function timestamp(ms: number | null | undefined): string {
   if (!ms) return "—";
   const d = new Date(ms);
   const p = (n: number) => n.toString().padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${timeOfDay(d, true)}`;
 }
 
 export function ago(ms: number | null | undefined, now = Date.now()): string {
@@ -440,11 +487,18 @@ export function coarse(ms: number): string {
   return `${Math.floor(minutes / 60)}h ${(minutes % 60).toString().padStart(2, "0")}m`;
 }
 
+/** The time of day, as the user reads it: `14:05`, or `2:05 pm`. */
+function timeOfDay(d: Date, seconds: boolean) {
+  const p = (n: number) => n.toString().padStart(2, "0");
+  const rest = `${p(d.getMinutes())}${seconds ? `:${p(d.getSeconds())}` : ""}`;
+  if (usePrefs.getState().timeFormat === "24h") return `${p(d.getHours())}:${rest}`;
+  return `${d.getHours() % 12 || 12}:${rest} ${d.getHours() < 12 ? "am" : "pm"}`;
+}
+
 /** `HH:MM` local time, with the day when it is not today. */
 export function clock(ms: number, seconds = false): string {
   const d = new Date(ms);
-  const p = (n: number) => n.toString().padStart(2, "0");
-  const time = `${p(d.getHours())}:${p(d.getMinutes())}${seconds ? `:${p(d.getSeconds())}` : ""}`;
+  const time = timeOfDay(d, seconds);
   const today = new Date();
   if (d.toDateString() === today.toDateString()) return time;
   return `${d.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;

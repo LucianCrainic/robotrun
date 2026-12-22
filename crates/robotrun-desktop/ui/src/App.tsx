@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Logo } from "./components/Logo";
-import { command, setView, useStore } from "./store";
-import { applyTheme, findTheme, setPrefs, usePrefs, useSystemDark } from "./prefs";
+import { command, reviewRun, setView, useStore } from "./store";
+import { applyDisplay, applyTheme, findTheme, nextScale, setPrefs, usePrefs, useSystemDark } from "./prefs";
+import { inDesktopApp, setInterfaceScale } from "./desktop";
 import { TitleBar } from "./components/TitleBar";
 import { Toolbar } from "./components/Toolbar";
 import { StatusBar } from "./components/StatusBar";
@@ -11,9 +12,11 @@ import { Toasts } from "./components/Toasts";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Monitor } from "./components/Monitor";
 import { Workspace } from "./components/Workspace";
-import { Settings, useThemeDraft } from "./components/Settings";
+import { Settings } from "./components/settings/Settings";
+import { useThemeDraft } from "./components/settings/Themes";
 import { Welcome } from "./components/Suites";
 import { appName, useBuild } from "./build";
+import { canResetResults } from "./derive";
 
 /** Apply the theme of the current mode ("system" follows the OS live); a
  * theme being edited in Settings shows instead while it is edited. */
@@ -22,8 +25,8 @@ function useTheme() {
   const light = usePrefs((p) => p.lightTheme);
   const dark = usePrefs((p) => p.darkTheme);
   const custom = usePrefs((p) => p.customThemes);
-  const reduceMotion = usePrefs((p) => p.reduceMotion);
-  const codeSize = usePrefs((p) => p.codeSize);
+  const uiScale = usePrefs((p) => p.uiScale);
+  const { textSize, codeSize, uiFont, codeFont, motion, density } = usePrefs();
   const draft = useThemeDraft((d) => d.draft);
   const systemDark = useSystemDark();
   const kind = mode === "system" ? (systemDark ? "dark" : "light") : mode;
@@ -31,10 +34,15 @@ function useTheme() {
     applyTheme(draft ?? findTheme(kind === "dark" ? dark : light, kind, { customThemes: custom }));
   }, [kind, light, dark, custom, draft]);
   useEffect(() => {
-    const root = document.documentElement;
-    root.toggleAttribute("data-reduce-motion", reduceMotion);
-    root.style.setProperty("--code-size", `${codeSize}px`);
-  }, [reduceMotion, codeSize]);
+    const display = () => applyDisplay({ textSize, codeSize, uiFont, codeFont, motion, density });
+    display();
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    media.addEventListener("change", display);
+    return () => media.removeEventListener("change", display);
+  }, [textSize, codeSize, uiFont, codeFont, motion, density]);
+  useEffect(() => {
+    setInterfaceScale(uiScale).catch(() => {});
+  }, [uiScale]);
 }
 
 /** The browser tab's title follows the run, so a long run can be watched
@@ -94,7 +102,16 @@ function useShortcuts() {
       const { s } = useStore.getState();
       if (mod && event.key === ",") {
         event.preventDefault();
-        setView({ settings: !useStore.getState().settings });
+        // Open, the pane closes itself: it may have a theme to save first.
+        if (!useStore.getState().settings) setView({ settings: true });
+        return;
+      }
+      // The desktop app's zoom keys change the interface size; a browser
+      // tab keeps the browser's own zoom.
+      if (mod && !event.altKey && inDesktopApp() && ["=", "+", "-", "0"].includes(event.key)) {
+        event.preventDefault();
+        const scale = usePrefs.getState().uiScale;
+        setPrefs({ uiScale: event.key === "0" ? 100 : nextScale(scale, event.key === "-" ? -1 : 1) });
         return;
       }
       if (!mod && !event.altKey && event.key === "?" && !typing(event) && !useStore.getState().monitor) {
@@ -107,21 +124,27 @@ function useShortcuts() {
         event.preventDefault();
         const pane = usePrefs.getState().pane;
         setPrefs({ pane: pane === "split" ? "tall" : pane === "tall" ? "full" : "split" });
+      } else if (useStore.getState().settings) {
+        // The settings pane is in front: no key reaches the workspace.
       } else if (mod && event.shiftKey && event.key.toLowerCase() === "a") {
         event.preventDefault();
-        if (!s.run.active && !s.dialogs.review) command({ kind: "reviewProject" });
+        if (!s.run.active && !s.dialogs.review) reviewRun({ kind: "reviewProject" });
       } else if (mod && event.key === "Enter") {
         event.preventDefault();
         if (s.dialogs.review?.ok) command({ kind: "confirmRun" });
-        else if (!s.run.active && !s.dialogs.review) command({ kind: "reviewSelection" });
+        else if (!s.run.active && !s.dialogs.review) reviewRun({ kind: "reviewSelection" });
       } else if (mod && event.key === ".") {
         event.preventDefault();
         if (s.run.active) command({ kind: "requestCancel" });
+      } else if (event.altKey && !mod && event.code === "KeyX") {
+        // ⌥X, as the TUI's X: by key code, since ⌥X types a character on macOS.
+        event.preventDefault();
+        if (canResetResults(s)) command({ kind: "resetResults" });
       } else if (event.altKey && !mod && event.code === "KeyR") {
         // ⌥R: ⌘R stays the browser's reload.
         event.preventDefault();
         if (!s.run.active && !s.run.refreshing) command({ kind: "refresh" });
-      } else if (!mod && !event.altKey && event.key.toLowerCase() === "m" && !typing(event) && !useStore.getState().settings) {
+      } else if (!mod && !event.altKey && event.key.toLowerCase() === "m" && !typing(event)) {
         setView({ monitor: !useStore.getState().monitor });
       } else if (mod && event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -144,6 +167,8 @@ export function App() {
   const settings = useStore((s) => s.settings);
   const configured = useStore((s) => s.configured);
   const width = useWindowWidth();
+  // Every clock is formatted as it renders: a change of format renders them all.
+  usePrefs((p) => p.timeFormat);
 
   if (!ready || !connected) {
     return (
@@ -164,49 +189,35 @@ export function App() {
     );
   }
 
-  if (settings && !configured) {
-    return (
-      <ErrorBoundary name="settings">
-        <Settings />
-        <Toasts />
-      </ErrorBoundary>
-    );
-  }
-
-  if (!configured) {
-    return (
-      <ErrorBoundary name="welcome">
-        <Welcome />
-      </ErrorBoundary>
-    );
-  }
-
-  if (monitor) {
-    return (
-      <ErrorBoundary name="monitor">
-        <Monitor />
-        <Toasts />
-      </ErrorBoundary>
-    );
-  }
-
-  if (settings) {
-    return (
-      <ErrorBoundary name="settings">
-        <Settings />
-        <Toasts />
-      </ErrorBoundary>
-    );
-  }
-
-  return (
+  const page = !configured ? (
+    <ErrorBoundary name="welcome">
+      <Welcome />
+    </ErrorBoundary>
+  ) : monitor ? (
+    <ErrorBoundary name="monitor">
+      <Monitor />
+    </ErrorBoundary>
+  ) : (
     <div className="app">
       <TitleBar />
       <Toolbar />
       <Workspace narrow={width < 1100} />
       <StatusBar />
       <Sheets />
-      <Toasts />
     </div>
+  );
+  return (
+    <>
+      {/* Behind the settings pane the page stays in view, but out of reach. */}
+      <div className="page" inert={settings}>
+        {page}
+      </div>
+      {settings && (
+        <ErrorBoundary name="settings">
+          <Settings />
+        </ErrorBoundary>
+      )}
+      <Toasts />
+    </>
   );
 }

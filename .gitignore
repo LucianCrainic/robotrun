@@ -5,3 +5,5 @@ output.xml
 log.html
 report.html
 *.swp
+# Release video output from /brag.
+/brag-output/

@@ -14,10 +14,10 @@ import {
   X,
 } from "lucide-react";
 import type { NodeView, Scope } from "../protocol";
-import { command, focusNode, groupRole, send, testRole, useStore } from "../store";
+import { rowHeight, usePrefs } from "../prefs";
+import { command, focusNode, groupRole, reviewRun, send, testRole, useStore } from "../store";
 import { PaneGrip } from "./Workspace";
 
-const ROW = 28;
 const SCOPES: { value: Scope; label: string }[] = [
   { value: "selectedMatching", label: "Selected matching tests" },
   { value: "selected", label: "Explicit selection" },
@@ -35,13 +35,16 @@ export function Explorer() {
   const expanded = useMemo(() => new Set(s.tree.expanded), [s.tree.expanded]);
   const selected = useMemo(() => new Set(s.selection.selected), [s.selection.selected]);
   const flashes = useFlashes();
+  const height = usePrefs(rowHeight);
+  const followRunning = usePrefs((p) => p.followRunning);
 
   const virtual = useVirtualizer({
     count: visible.length,
     getScrollElement: () => scroller.current,
-    estimateSize: () => ROW,
+    estimateSize: () => height,
     overscan: 12,
   });
+  useEffect(() => virtual.measure(), [height]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const focusedRow = useMemo(
     () => (focused ? visible.findIndex((n) => project.nodes[n].key === focused) : -1),
@@ -53,14 +56,14 @@ export function Explorer() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reveal]);
 
-  // During a run, follow the running test unless the user moved focus.
+  // During a run, follow the running test (Settings → Explorer & map).
   const running = s.statuses.running;
   useEffect(() => {
-    if (running === null || !s.run.active) return;
+    if (!followRunning || running === null || !s.run.active) return;
     const row = visible.findIndex((n) => project.nodes[n].kind === "test" && project.nodes[n].tests[0] === running);
     if (row >= 0) virtual.scrollToIndex(row, { align: "auto" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [running]);
+  }, [running, followRunning]);
 
   const checkState = (node: NodeView) => {
     let count = 0;
@@ -115,7 +118,7 @@ export function Explorer() {
         command({ kind: "toggleSelection", key: node.key });
         break;
       case "Enter":
-        command({ kind: "reviewNode", key: node.key });
+        reviewRun({ kind: "reviewNode", key: node.key });
         break;
       default:
         return;
@@ -203,7 +206,7 @@ export function Explorer() {
                   style={{ top: item.start, paddingLeft: 6 + node.depth * 14 }}
                   onClick={() => focusNode(node.key)}
                   onDoubleClick={() =>
-                    group ? command({ kind: "toggleExpanded", key: node.key }) : command({ kind: "reviewNode", key: node.key })
+                    group ? command({ kind: "toggleExpanded", key: node.key }) : reviewRun({ kind: "reviewNode", key: node.key })
                   }
                   title={group ? undefined : `${project.tests[node.tests[0]].suite} · ${project.tests[node.tests[0]].name}`}
                 >

@@ -42,8 +42,8 @@
 }
 
 :root[data-platform="linux"] {
-  --font-ui: "Inter Variable", "Inter", "Noto Sans", "DejaVu Sans", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", "DejaVu Sans Mono", "Liberation Mono", monospace;
+  --font-ui-default: "Inter Variable", "Inter", "Noto Sans", "DejaVu Sans", system-ui, sans-serif;
+  --font-mono-default: "JetBrains Mono Variable", "JetBrains Mono", "DejaVu Sans Mono", "Liberation Mono", monospace;
   /* Grayscale smoothing like macOS; subpixel AA makes Inter look heavier. */
   -webkit-font-smoothing: antialiased;
 }

@@ -76,9 +76,9 @@ A build from a checkout is a **development build**: it is called
 *RobotRun Dev*, has the amber DEV icon
 ([`icons/dev/`](icons/dev), from [`tauri.dev.conf.json`](tauri.dev.conf.json)),
 its own bundle id and its own command, `robotrun-desktop-dev`, so it installs
-next to a released RobotRun instead of over it. Its title bar, window title
-and favicon say `DEV` and its exact build, e.g. `v0.2.0-dev+1411dd7`; a
-release shows `v0.2.0`. The terminal UI does the same: a `DEV` badge and the
+next to a released RobotRun instead of over it. Its status bar (bottom
+left), window title and favicon say `DEV` and its exact build, e.g.
+`v0.2.0-dev+1411dd7`; a release's status bar shows `RELEASE v0.2.0`. The terminal UI does the same: a `DEV` badge and the
 version in its header, and in `robotrun --version`.
 
 `ROBOTRUN_CHANNEL=release scripts/desktop.sh …` builds the release app, as
@@ -185,39 +185,78 @@ with every test's final result, a combined log and report. The setting is
 kept per project and shared with the TUI (`A` there). **Run all** (`⌘⇧A` /
 `Ctrl+Shift+A`) reviews a run of the whole project.
 
+### Resetting results
+
+**Reset** in the toolbar (also in History, or `⌥X` / `Alt+X`) clears every test's pass and fail marks, so the explorer starts
+blank again; the TUI's `X` does the same. Nothing is deleted: History keeps
+every run, and opening one shows its results again. The reset is remembered
+when the suite opens again.
+
+### Notifications
+
+The title bar's bell keeps every message the window showed (a run
+cancelled, results cleared, an artifact that would not open) in one
+scrolling list, newest first, with the warnings found while reading the
+test files (a test RobotRun cannot pick out on its own, a duplicate name)
+below them. The bell turns red for an unseen error, takes the accent
+color with a count for unseen messages, and shows an amber dot when only
+file warnings are there. Messages still pop up briefly in the corner;
+**Clear** empties the list. The status bar keeps only the build and the
+connection.
+
 ### Settings, themes and layout
 
-The title bar's gear, `⌘,` or `#settings` opens the settings page:
+The title bar's gear, `⌘,` or `#settings` opens the settings in a pane that
+floats over the window. The workspace, or the monitor, stays in view behind
+it and shows each change as it is made; drag the pane by its header to
+uncover what it hides. `⌘K` searches every setting, and the results can be
+changed right there. A setting that differs from its default carries a
+**Reset**, and a page with such settings a **Restore defaults**. The pages:
 
 - **Themes.** One light and one dark theme, shown by mode (System, Light,
   Dark). Built in: RobotRun, Gruvbox, Catppuccin, Tokyo Night, Solarized,
   Rosé Pine, Everforest, One (dark and light), Nord and Dracula. **Import**
-  a scheme from a file (or paste it, or drop it on the page): a RobotRun or
-  VS Code theme, Base16/Base24, Alacritty, kitty, Ghostty, foot, WezTerm,
-  Xresources, iTerm2 or Windows Terminal. The import opens in the theme
+  a scheme from a file (or paste it, or drop it on the Themes page): a
+  RobotRun or VS Code theme, Base16/Base24, Alacritty, kitty, Ghostty, foot,
+  WezTerm, Xresources, iTerm2 or Windows Terminal. The import opens in the theme
   editor, which previews the colors across the window, flags hard-to-read
   ones, and exports a theme as JSON. A theme is 24 colors; the translucent
   tokens are derived (`ui/src/themes/`).
+- **Text & display.** Text size (11 to 18 px) and code text size (8 to
+  32 px), typed or stepped; the interface and code fonts, from those
+  installed; zoom, 70 % to 200 %, which grows text, icons and spacing
+  together; animations (as the system, on or reduced); a 24- or 12-hour
+  clock. In the desktop app `⌘=` / `⌘-` (`Ctrl` on Linux) change the zoom
+  and `⌘0` resets it; in a browser it adds to the browser's own zoom.
 - **Layout.** The explorer, dashboard and failures feed each dock left,
   right, above or below the tabs, or hide. Move them by dragging the grip
   in a pane's header onto a side of the window, from the grip's menu, or on
   the Layout page. The title bar's panes button shows and hides them.
-- **Explorer.** How the test tree is ordered: natural, lexicographical
+- **Explorer & map.** How the test tree is ordered: natural, lexicographical
   (the default) or last modified, ascending or descending, with folders
   first or mixed in. It applies at once, at every level, and keeps what is
-  expanded and selected; **Default order** restores the default.
+  expanded and selected. Also the row spacing, whether the tree follows the
+  running test, and how the test map groups, orders and sizes its squares.
+- **Runs & console.** Whether a run is reviewed first (when it is not, a run
+  with problems still stops at the review), what shows when it starts and
+  ends, line wrapping, automatic reruns and the Python environment.
 - **Run environment.** What the next run, or every run, gets on top of the
   configuration: environment variables (the inherited ones listed with
   where each effective value comes from, set, unset or reset one by one),
   Robot variables, log level, log and report titles, split log, include
   and exclude tags, Python paths, listeners and extra arguments. *Next
   run* overrides are used once and never saved; *every run* overrides are
-  kept in the project state. **Clear next run**, **Clear every run** and
-  **Restore original** reset them. Values whose names suggest a secret are
-  never shown or sent back to the window. The run review lists the
-  overrides a run uses. See
+  kept in the project state. **Clear changes** removes either layer, or
+  both. Values whose names suggest a secret are never shown or sent back to
+  the window. The run review lists the overrides a run uses. See
   [Execution overrides](../../docs/configuration.md#execution-overrides).
-- Test map, console, run and monitor options, and a shortcut list.
+- **Monitor** and **Notifications.** The monitor's cards; which pop-up
+  messages show and for how long; a sound when a run ends (off by default).
+- **Shortcuts**, and **Backup & reset**: export and import every setting as
+  one file, see what differs from the defaults, or reset it all.
+
+Each setting is declared once, in `ui/src/components/settings/registry.tsx`:
+its page, search, reset and default all come from there.
 
 Settings are stored by the server in
 `<config_home>/robotrun/web-settings.json`: the desktop app gets a new port

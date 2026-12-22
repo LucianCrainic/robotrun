@@ -7,7 +7,6 @@ import type { ProfileView } from "../protocol";
 import { pickPath, send, setView, useStore } from "../store";
 import { Logo } from "./Logo";
 import { BuildBadge } from "./BuildBadge";
-import { Toasts } from "./Toasts";
 
 /** The last folder of a path: `/work/api-tests/` → `api-tests`. */
 function baseName(path: string) {
@@ -328,7 +327,6 @@ export function Welcome() {
           </>
         )}
       </div>
-      <Toasts />
     </div>
   );
 }

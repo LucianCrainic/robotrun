@@ -7,7 +7,7 @@
 // (a second browser window on a wall screen). Esc leaves, F goes full screen.
 // It keeps the screen awake while open, where the browser allows it.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Expand, Minimize, X } from "lucide-react";
+import { Expand, Minimize, Settings, X } from "lucide-react";
 import { Logo } from "./Logo";
 import type { ProjectView, Sections } from "../protocol";
 import { elapsedMs, estimate, familiesOf, finishes, phase, type Finish, useNow, useTiles } from "../derive";
@@ -74,6 +74,8 @@ export function Monitor() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      // The settings pane opens above the monitor and takes the keys.
+      if (event.defaultPrevented || useStore.getState().settings) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key === "Escape") {
         // The desktop app's window leaves full screen first, as a browser does.
@@ -131,6 +133,9 @@ export function Monitor() {
         <div className="mon-clock">{clock(now, true)}</div>
         <button className="icon-btn" title={fullscreen ? "Leave full screen (F)" : "Full screen (F)"} onClick={() => changeFullscreen(!fullscreen)}>
           {fullscreen ? <Minimize size={16} /> : <Expand size={16} />}
+        </button>
+        <button className="icon-btn" title="Monitor settings" aria-label="Monitor settings" onClick={() => setView({ settings: true, settingsSection: "monitor" })}>
+          <Settings size={16} />
         </button>
         <button className="icon-btn" title="Close monitor (Esc)" onClick={closeMonitor}>
           <X size={16} />
