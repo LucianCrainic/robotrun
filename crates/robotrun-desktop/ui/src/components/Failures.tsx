@@ -1,6 +1,7 @@
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { CircleCheck, CircleX, RotateCcw } from "lucide-react";
-import { failures } from "../derive";
+import { type Failure, failures } from "../derive";
 import { revealTest, reviewRun, useStore } from "../store";
 import { PaneGrip } from "./Workspace";
 
@@ -39,19 +40,50 @@ export function Failures() {
           </span>
         </div>
       ) : (
-        <div className="feed">
-          {list.map(({ test, message }) => {
-            const t = project.tests[test];
-            return (
-              <button key={test} className="fcard" onClick={() => revealTest(test)}>
-                <div className="name">{t.name}</div>
-                <div className="suite">{t.suite}</div>
-                {message && <pre>{message}</pre>}
-              </button>
-            );
-          })}
-        </div>
+        <Feed list={list} />
       )}
+    </div>
+  );
+}
+
+/** Only the cards on screen are mounted: when a whole environment is down
+ * every test fails, and this pane updates with each of them. */
+function Feed({ list }: { list: Failure[] }) {
+  const project = useStore((s) => s.project)!;
+  const scroller = useRef<HTMLDivElement>(null);
+  const virtual = useVirtualizer({
+    count: list.length,
+    getScrollElement: () => scroller.current,
+    // Names and messages wrap: cards are measured, by test.
+    estimateSize: () => 120,
+    getItemKey: (index) => list[index].test,
+    gap: 8,
+    paddingStart: 10,
+    paddingEnd: 10,
+    overscan: 4,
+  });
+  return (
+    <div className="feed" ref={scroller}>
+      <div style={{ height: virtual.getTotalSize(), position: "relative" }}>
+        {virtual.getVirtualItems().map((item) => {
+          const { test, message } = list[item.index];
+          const t = project.tests[test];
+          return (
+            <button
+              key={item.key}
+              data-index={item.index}
+              ref={virtual.measureElement}
+              className="fcard"
+              style={{ transform: `translateY(${item.start}px)` }}
+              onClick={() => revealTest(test)}
+            >
+              <div className="name">{t.name}</div>
+              <div className="suite">{t.suite}</div>
+              {message && <pre>{message}</pre>}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

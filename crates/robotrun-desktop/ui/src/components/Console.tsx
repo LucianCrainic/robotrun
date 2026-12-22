@@ -1,20 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, Copy, Folder, Terminal, TriangleAlert } from "lucide-react";
-import { classify, type Row } from "../console";
+import { type Row, rowAt, rowCount } from "../console";
 import { toast, useStore } from "../store";
 import { usePrefs } from "../prefs";
 
 export function Console() {
   const log = useStore((s) => s.log);
   const active = useStore((s) => s.s!.run.active);
-  const rows = useMemo(() => classify(log.lines, log.pending), [log.lines, log.pending]);
+  const count = rowCount(log.lines, log.pending);
   const scroller = useRef<HTMLDivElement>(null);
   const [follow, setFollow] = useState(true);
   const wrap = usePrefs((p) => p.consoleWrap);
 
   const virtual = useVirtualizer({
-    count: rows.length,
+    count,
     getScrollElement: () => scroller.current,
     estimateSize: () => 22,
     overscan: 20,
@@ -22,11 +22,11 @@ export function Console() {
 
   // Follow the tail while the view is at the bottom, like a terminal.
   useEffect(() => {
-    if (follow && rows.length > 0) virtual.scrollToIndex(rows.length - 1, { align: "end" });
+    if (follow && count > 0) virtual.scrollToIndex(count - 1, { align: "end" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows.length, follow, log.pending]);
+  }, [count, follow, log.pending]);
 
-  if (rows.length === 0) {
+  if (count === 0) {
     return (
       <div className="empty">
         <Terminal size={26} />
@@ -54,7 +54,7 @@ export function Console() {
               ref={virtual.measureElement}
               style={{ position: "absolute", top: 0, left: 0, right: 0, transform: `translateY(${item.start}px)` }}
             >
-              <ConsoleRow row={rows[item.index]} />
+              <ConsoleRow row={rowAt(log.lines, log.pending, item.index)} />
             </div>
           ))}
         </div>

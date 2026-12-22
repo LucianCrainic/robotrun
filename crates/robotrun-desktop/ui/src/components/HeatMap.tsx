@@ -1,7 +1,8 @@
 // The test heat map, drawn on a canvas: one cell per test, coloured by its
 // status. DOM tiles cost a node (and a React update) per test, which a
 // several-thousand-test suite can't afford while statuses stream in; a canvas
-// redraws every visible cell in about a millisecond.
+// redraws every visible cell in about a millisecond. What moves (the running
+// test, fresh results, outlines) is on a second canvas above it.
 //
 // Three layouts share one drawing and hit-testing model ("groups", each with
 // an optional label and a grid of cells):
@@ -182,6 +183,20 @@ function roleOf(code: string | undefined, test: number, running: number | null):
   return code === "P" ? "pass" : code === "F" ? "fail" : code === "S" ? "skip" : "idle";
 }
 
+const cellRadius = (cell: number) => Math.max(1, cell / 4);
+const isRounded = (ctx: CanvasRenderingContext2D, cell: number) => cell >= 6 && typeof ctx.roundRect === "function";
+
+/** Fills one cell at a point with the current fill style. */
+function cellPainter(ctx: CanvasRenderingContext2D, cell: number) {
+  if (!isRounded(ctx, cell)) return (x: number, y: number) => ctx.fillRect(x, y, cell, cell);
+  const radius = cellRadius(cell);
+  return (x: number, y: number) => {
+    ctx.beginPath();
+    ctx.roundRect(x, y, cell, cell, radius);
+    ctx.fill();
+  };
+}
+
 function truncate(ctx: CanvasRenderingContext2D, text: string, width: number) {
   if (ctx.measureText(text).width <= width) return text;
   let lo = 0;
@@ -197,7 +212,8 @@ function truncate(ctx: CanvasRenderingContext2D, text: string, width: number) {
 export function HeatMap(props: Props) {
   const { groups, layout, codes, running, focused = null, fit = false } = props;
   const boxRef = useRef<HTMLDivElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const settledRef = useRef<HTMLCanvasElement>(null);
+  const liveRef = useRef<HTMLCanvasElement>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
   const [scroll, setScroll] = useState(0);
   const [hover, setHover] = useState<{ test: number | null; group: HeatGroup; x: number; y: number; cx: number; cy: number } | null>(null);
@@ -247,10 +263,22 @@ export function HeatMap(props: Props) {
     }
   }, [codes]);
 
-  const draw = useCallback(
-    (now: number) => {
-      const canvas = canvasRef.current;
-      if (!canvas || !geometry) return false;
+  // Where each test's cell is: the animated ones are drawn on their own.
+  const cells = useMemo(() => {
+    const at = new Map<number, { x: number; y: number }>();
+    if (!geometry) return at;
+    for (const p of geometry.placed) {
+      p.group.tests.forEach((test, i) =>
+        at.set(test, { x: p.tx + (i % p.cols) * geometry.pitch, y: p.ty + Math.floor(i / p.cols) * geometry.pitch }),
+      );
+    }
+    return at;
+  }, [geometry]);
+
+  /** The canvas's context, sized to the visible part of the box. */
+  const prepare = useCallback(
+    (canvas: HTMLCanvasElement | null) => {
+      if (!canvas || !geometry) return null;
       const dpr = window.devicePixelRatio || 1;
       const width = box.width;
       const height = fit ? box.height : Math.min(box.height, geometry.height + 4);
@@ -261,95 +289,117 @@ export function HeatMap(props: Props) {
         canvas.style.height = `${height}px`;
       }
       const ctx = canvas.getContext("2d");
-      if (!ctx) return false;
+      if (!ctx) return null;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
+      return { ctx, height };
+    },
+    [geometry, box, fit],
+  );
+
+  // Labels and settled cells have a canvas of their own, repainted only when
+  // they change. Repainting every cell for each frame of the running test's
+  // pulse kept a monitor on a large suite busy for the whole run.
+  const paintSettled = useCallback(() => {
+    const target = prepare(settledRef.current);
+    if (!target || !geometry) return;
+    const { ctx, height } = target;
+    const top = fit ? 0 : scroll;
+    const { cell, pitch } = geometry;
+    const rect = cellPainter(ctx, cell);
+    for (const p of geometry.placed) {
+      if (p.bottom < top - 4 || p.ly > top + height + 4) continue;
+      const tests = p.group.tests;
+      // Group label.
+      if (layout === "rows") drawRowInfo(ctx, p, top, codes, running, palette);
+      else if (layout === "blocks" && p.lh > 0) {
+        let fail = 0;
+        let done = 0;
+        for (const t of tests) {
+          const c = codes[t];
+          if (c === "F") fail++;
+          if (c !== "." && c !== undefined) done++;
+        }
+        const live = running !== null && tests.includes(running);
+        ctx.font = `600 ${11 + palette.grow}px ${palette.font}`;
+        ctx.fillStyle = fail ? palette.fail : live || done > 0 ? palette.text : palette.muted;
+        ctx.textBaseline = "middle";
+        // Progress only while the suite is under way.
+        const suffix = done === 0 || done === tests.length ? "" : ` ${done}/${tests.length}`;
+        ctx.fillText(truncate(ctx, `${p.group.label}${suffix}`, p.lw), p.lx, p.ly - top + 7);
+      }
+      // Cells, but for the running one.
+      for (let i = 0; i < tests.length; i++) {
+        const test = tests[i];
+        if (test === running) continue;
+        const y = p.ty + Math.floor(i / p.cols) * pitch - top;
+        if (y + cell < 0 || y > height) continue;
+        ctx.fillStyle = palette[roleOf(codes[test], test, running)];
+        rect(p.tx + (i % p.cols) * pitch, y);
+      }
+    }
+  }, [prepare, geometry, fit, scroll, codes, running, palette, layout]);
+  useEffect(paintSettled, [paintSettled]);
+
+  /** The running test's pulse, the glow of fresh results and the outlines,
+   * above the settled cells. True while something still moves. */
+  const drawLive = useCallback(
+    (now: number) => {
+      const target = prepare(liveRef.current);
+      if (!target || !geometry) return false;
+      const { ctx, height } = target;
       const top = fit ? 0 : scroll;
-      const { cell, pitch } = geometry;
-      const radius = Math.max(1, cell / 4);
-      const rounded = cell >= 6 && typeof ctx.roundRect === "function";
-      const colors: Record<Role, string> = {
-        pass: palette.pass,
-        fail: palette.fail,
-        skip: palette.skip,
-        running: palette.running,
-        idle: palette.idle,
-      };
-      const pulse = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(now / 260));
+      const { cell } = geometry;
+      const rounded = isRounded(ctx, cell);
+      const radius = cellRadius(cell);
       let animating = false;
-      const rect = (x: number, y: number, w: number, h: number) => {
-        if (rounded) {
-          ctx.beginPath();
-          ctx.roundRect(x, y, w, h, radius);
-          ctx.fill();
-        } else ctx.fillRect(x, y, w, h);
+      /** The cell's top-left corner on the canvas; null when out of view. */
+      const visible = (test: number | null | undefined) => {
+        const at = test == null ? undefined : cells.get(test);
+        if (!at || at.y - top + cell < 0 || at.y - top > height) return null;
+        return { x: at.x, y: at.y - top };
+      };
+      const outline = (x: number, y: number, spread: number, r: number) => {
+        ctx.beginPath();
+        if (rounded) ctx.roundRect(x - spread, y - spread, cell + spread * 2, cell + spread * 2, r);
+        else ctx.rect(x - spread, y - spread, cell + spread * 2, cell + spread * 2);
+        ctx.stroke();
       };
 
-      for (const p of geometry.placed) {
-        if (p.bottom < top - 4 || p.ly > top + height + 4) continue;
-        const tests = p.group.tests;
-        // Group label.
-        if (layout === "rows") drawRowInfo(ctx, p, top, codes, running, palette);
-        else if (layout === "blocks" && p.lh > 0) {
-          let fail = 0;
-          let done = 0;
-          for (const t of tests) {
-            const c = codes[t];
-            if (c === "F") fail++;
-            if (c !== "." && c !== undefined) done++;
-          }
-          const live = running !== null && tests.includes(running);
-          ctx.font = `600 ${11 + palette.grow}px ${palette.font}`;
-          ctx.fillStyle = fail ? palette.fail : live || done > 0 ? palette.text : palette.muted;
-          ctx.textBaseline = "middle";
-          // Progress only while the suite is under way.
-          const suffix = done === 0 || done === tests.length ? "" : ` ${done}/${tests.length}`;
-          ctx.fillText(truncate(ctx, `${p.group.label}${suffix}`, p.lw), p.lx, p.ly - top + 7);
+      const live = visible(running);
+      if (live) {
+        animating = true;
+        ctx.globalAlpha = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(now / 260));
+        ctx.fillStyle = palette.running;
+        cellPainter(ctx, cell)(live.x, live.y);
+        ctx.globalAlpha = 1;
+      }
+      for (const [test, flashed] of flashes.current) {
+        const age = (now - flashed) / FLASH_MS;
+        if (age >= 1) {
+          flashes.current.delete(test);
+          continue;
         }
-        // Cells.
-        for (let i = 0; i < tests.length; i++) {
-          const test = tests[i];
-          const x = p.tx + (i % p.cols) * pitch;
-          const y = p.ty + Math.floor(i / p.cols) * pitch - top;
-          if (y + cell < 0 || y > height) continue;
-          const role = roleOf(codes[test], test, running);
-          ctx.fillStyle = colors[role];
-          if (role === "running") {
-            animating = true;
-            ctx.globalAlpha = pulse;
-            rect(x, y, cell, cell);
-            ctx.globalAlpha = 1;
-          } else rect(x, y, cell, cell);
-          const flashed = flashes.current.get(test);
-          if (flashed !== undefined) {
-            const age = (now - flashed) / FLASH_MS;
-            if (age >= 1) flashes.current.delete(test);
-            else {
-              animating = true;
-              const spread = 1 + age * Math.max(3, cell * 0.35);
-              ctx.globalAlpha = (1 - age) * 0.85;
-              ctx.strokeStyle = colors[role];
-              ctx.lineWidth = 2;
-              ctx.beginPath();
-              if (rounded) ctx.roundRect(x - spread, y - spread, cell + spread * 2, cell + spread * 2, radius + spread);
-              else ctx.rect(x - spread, y - spread, cell + spread * 2, cell + spread * 2);
-              ctx.stroke();
-              ctx.globalAlpha = 1;
-            }
-          }
-          if (test === focused || test === hover?.test) {
-            ctx.strokeStyle = palette.text;
-            ctx.lineWidth = test === focused ? 2 : 1.5;
-            ctx.beginPath();
-            if (rounded) ctx.roundRect(x - 1.5, y - 1.5, cell + 3, cell + 3, radius + 1);
-            else ctx.rect(x - 1, y - 1, cell + 2, cell + 2);
-            ctx.stroke();
-          }
-        }
+        const at = visible(test);
+        if (!at) continue;
+        animating = true;
+        const spread = 1 + age * Math.max(3, cell * 0.35);
+        ctx.globalAlpha = (1 - age) * 0.85;
+        ctx.strokeStyle = palette[roleOf(codes[test], test, running)];
+        ctx.lineWidth = 2;
+        outline(at.x, at.y, spread, radius + spread);
+        ctx.globalAlpha = 1;
+      }
+      ctx.strokeStyle = palette.text;
+      for (const test of new Set([focused, hover?.test])) {
+        const at = visible(test);
+        if (!at) continue;
+        ctx.lineWidth = test === focused ? 2 : 1.5;
+        outline(at.x, at.y, rounded ? 1.5 : 1, radius + 1);
       }
       return animating;
     },
-    [geometry, box, fit, scroll, codes, running, focused, hover?.test, palette, layout],
+    [prepare, geometry, cells, fit, scroll, codes, running, focused, hover?.test, palette],
   );
 
   // Draw now; keep animating at ~30 fps only while something pulses or glows.
@@ -359,16 +409,16 @@ export function HeatMap(props: Props) {
     const tick = (now: number) => {
       if (now - last >= 33) {
         last = now;
-        if (!draw(now)) return;
+        if (!drawLive(now)) return;
       }
       frame = requestAnimationFrame(tick);
     };
-    if (draw(performance.now())) frame = requestAnimationFrame(tick);
+    if (drawLive(performance.now())) frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [draw]);
+  }, [drawLive]);
 
   const hit = (clientX: number, clientY: number) => {
-    const canvas = canvasRef.current;
+    const canvas = settledRef.current;
     if (!canvas || !geometry) return null;
     const bounds = canvas.getBoundingClientRect();
     const x = clientX - bounds.left;
@@ -416,7 +466,10 @@ export function HeatMap(props: Props) {
       }}
       style={{ cursor: hover?.test != null && props.onPick ? "pointer" : undefined }}
     >
-      <canvas ref={canvasRef} className="heatmap-canvas" />
+      <div className="heatmap-view">
+        <canvas ref={settledRef} />
+        <canvas ref={liveRef} className="live" />
+      </div>
       {!fit && <div style={{ height: spacer }} />}
       {hover && (hover.test !== null || hover.group.title) && (
         <div

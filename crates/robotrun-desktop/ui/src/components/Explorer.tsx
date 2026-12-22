@@ -25,6 +25,10 @@ const SCOPES: { value: Scope; label: string }[] = [
   { value: "project", label: "Whole project" },
 ];
 
+/** How long the tree stays where the user scrolled it before it follows the
+ * running test again. */
+const FOLLOW_PAUSE_MS = 2000;
+
 export function Explorer() {
   const project = useStore((s) => s.project)!;
   const s = useStore((s) => s.s)!;
@@ -56,10 +60,17 @@ export function Explorer() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reveal]);
 
-  // During a run, follow the running test (Settings → Explorer & map).
+  // During a run, follow the running test (Settings → Explorer & map), but
+  // not against a user who is scrolling: each update would pull the tree back
+  // and mount a screenful of rows that the next wheel tick throws away.
   const running = s.statuses.running;
+  const scrolledAt = useRef(-Infinity);
+  const userScrolled = () => {
+    scrolledAt.current = performance.now();
+  };
   useEffect(() => {
     if (!followRunning || running === null || !s.run.active) return;
+    if (performance.now() - scrolledAt.current < FOLLOW_PAUSE_MS) return;
     const row = visible.findIndex((n) => project.nodes[n].kind === "test" && project.nodes[n].tests[0] === running);
     if (row >= 0) virtual.scrollToIndex(row, { align: "auto" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -73,6 +84,7 @@ export function Explorer() {
 
   const onKey = (event: React.KeyboardEvent) => {
     if (visible.length === 0) return;
+    userScrolled();
     const row = Math.max(0, focusedRow);
     const node = project.nodes[visible[row]];
     const move = (to: number) => {
@@ -184,7 +196,19 @@ export function Explorer() {
           <span>Adjust the search or tag expression.</span>
         </div>
       ) : (
-        <div className="tree" ref={scroller} tabIndex={0} onKeyDown={onKey} role="tree" aria-label="Tests">
+        <div
+          className="tree"
+          ref={scroller}
+          tabIndex={0}
+          onKeyDown={onKey}
+          onWheel={userScrolled}
+          onTouchMove={userScrolled}
+          // The scrollbar: held down, it is still scrolling.
+          onPointerMove={(event) => event.buttons !== 0 && userScrolled()}
+          onPointerDown={userScrolled}
+          role="tree"
+          aria-label="Tests"
+        >
           <div style={{ height: virtual.getTotalSize(), position: "relative" }}>
             {virtual.getVirtualItems().map((item) => {
               const index = visible[item.index];

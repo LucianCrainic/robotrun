@@ -1212,16 +1212,17 @@ button.chip:hover {
   white-space: pre-wrap;
   margin-top: 2px;
 }
+/* The space around and between the cards is the virtualizer's (Failures.tsx). */
 .feed {
   flex: 1;
   overflow: auto;
-  padding: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  padding: 0 10px;
 }
 .fcard {
-  position: relative;
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
   padding: 10px 10px 10px 16px;
   border-radius: 8px;
   background: var(--raised);
@@ -1553,10 +1554,17 @@ button.chip:hover {
 .heatmap.fit {
   overflow: hidden;
 }
-.heatmap-canvas {
+.heatmap-view {
   position: sticky;
   top: 0;
+}
+.heatmap-view canvas {
   display: block;
+}
+.heatmap-view .live {
+  position: absolute;
+  top: 0;
+  left: 0;
 }
 .heat-tip {
   position: fixed;

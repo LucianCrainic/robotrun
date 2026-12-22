@@ -301,7 +301,11 @@ dmg without changes.
   4,000 tests running, an update is about 5 KB.
 - **Canvas heat map.** The test map is drawn on a canvas, not one DOM node
   per test. Only the visible part is painted, and the animation loop runs
-  only while a test is running or a cell is fading in.
+  only while a test is running or a cell is fading in. It draws just those
+  cells, on a second canvas; the settled ones are repainted when they change.
+- **Lists mount what is on screen.** The explorer, console, results and
+  failures are virtualized, and console lines are classified as they are
+  shown, so 10,000 tests or a full console cost what one screen costs.
 - **Console cursor.** Console lines go out as `(epoch, from, lines)`, so a
   full 5,000-line buffer never has to be re-sent. The epoch changes with
   every run and every project.

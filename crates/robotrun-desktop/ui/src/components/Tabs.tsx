@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   CircleCheck,
   CircleX,
@@ -23,7 +24,7 @@ import {
   Info,
   Radio,
 } from "lucide-react";
-import type { HistoryEntry } from "../protocol";
+import type { HistoryEntry, TestResultView } from "../protocol";
 import { artifactUrl, canResetResults, countRoles } from "../derive";
 import { openArtifact } from "../desktop";
 import {
@@ -280,7 +281,6 @@ function highlight(text: string, tokens: [number, number, string][]) {
 // ---- Results ----
 
 function Results() {
-  const project = useStore((s) => s.project)!;
   const s = useStore((s) => s.s)!;
   const [only, setOnly] = useState<"all" | "fail">("all");
   const rows = useMemo(() => {
@@ -316,28 +316,57 @@ function Results() {
           <span>Results of the shown run appear here.</span>
         </div>
       ) : (
-        <div className="scroll">
-          {rows.map((r) => {
-            const t = project.tests[r.test];
-            return (
-              <div key={r.test} className={`list-row role-${r.status}`} onClick={() => revealTest(r.test)}>
-                <span className="badge">{r.status.toUpperCase()}</span>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: "flex", gap: 8 }}>
-                    <span style={{ fontWeight: 500, flex: 1 }}>
-                      <span style={{ color: "var(--muted)" }}>{t.suite}.</span>
-                      {t.name}
-                    </span>
-                    <span style={{ color: "var(--subtle)", fontSize: "var(--text-xs)" }}>{duration(r.elapsedMs)}</span>
-                  </div>
-                  {r.message && <div className="msg">{r.message}</div>}
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        <ResultList rows={rows} />
       )}
     </>
+  );
+}
+
+/** Only the rows on screen are mounted: this list opens by itself when a run
+ * ends, and a row per test of a large suite froze the window. */
+function ResultList({ rows }: { rows: ({ test: number } & TestResultView)[] }) {
+  const project = useStore((s) => s.project)!;
+  const scroller = useRef<HTMLDivElement>(null);
+  const virtual = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scroller.current,
+    // Messages and long names wrap: rows are measured, and keep their
+    // height by test when the list is filtered or reordered.
+    estimateSize: (index) => (rows[index].message ? 58 : 37),
+    getItemKey: (index) => rows[index].test,
+    overscan: 10,
+  });
+  return (
+    <div className="scroll" ref={scroller}>
+      <div style={{ height: virtual.getTotalSize(), position: "relative" }}>
+        {virtual.getVirtualItems().map((item) => {
+          const r = rows[item.index];
+          const t = project.tests[r.test];
+          return (
+            <div
+              key={item.key}
+              data-index={item.index}
+              ref={virtual.measureElement}
+              className={`list-row role-${r.status}`}
+              style={{ position: "absolute", top: 0, left: 0, right: 0, transform: `translateY(${item.start}px)` }}
+              onClick={() => revealTest(r.test)}
+            >
+              <span className="badge">{r.status.toUpperCase()}</span>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <span style={{ fontWeight: 500, flex: 1 }}>
+                    <span style={{ color: "var(--muted)" }}>{t.suite}.</span>
+                    {t.name}
+                  </span>
+                  <span style={{ color: "var(--subtle)", fontSize: "var(--text-xs)" }}>{duration(r.elapsedMs)}</span>
+                </div>
+                {r.message && <div className="msg">{r.message}</div>}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 
