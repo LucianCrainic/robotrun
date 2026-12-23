@@ -1,0 +1,89 @@
+---
+// The monitor during a run. A picture until it is on screen, then the film.
+import { link } from "../site";
+import Icon from "./Icon.astro";
+import Shot from "./Shot.astro";
+---
+
+<figure class="film" data-src={link("media/monitor-")}>
+  <div class="frame">
+    <Shot name="monitor" alt="The monitor two thirds into a run of 151 tests: big numbers for passed, failed and remaining, a square per test, the test running now, the failures, and when the run should end." />
+    <video muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"></video>
+  </div>
+  <figcaption>
+    <span>Monitor mode in the desktop app, on a demo project with 151 tests. Shown at twice the speed.</span>
+    <button class="btn" type="button" hidden><Icon name="pause" size={16} /><Icon name="play" size={16} /><span>Pause</span></button>
+  </figcaption>
+</figure>
+
+<script>
+  const film = document.querySelector<HTMLElement>(".film")!;
+  const video = film.querySelector("video")!;
+  const button = film.querySelector("button")!;
+  const label = button.querySelector("span")!;
+  let wanted = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let visible = false;
+
+  function update() {
+    label.textContent = wanted ? "Pause" : "Play";
+    button.dataset.playing = String(wanted);
+    if (!wanted || !visible) return video.pause();
+    const src = `${film.dataset.src}${document.documentElement.dataset.theme}.mp4`;
+    if (video.getAttribute("src") !== src) {
+      const at = video.currentTime;
+      delete video.dataset.ready;
+      video.src = src;
+      video.currentTime = at;
+    }
+    // Refused, in a browser's power-saving mode for one: the picture stays.
+    video.play().catch(() => {});
+  }
+  video.addEventListener("playing", () => (video.dataset.ready = ""));
+  button.addEventListener("click", () => {
+    wanted = !wanted;
+    update();
+  });
+  button.hidden = false;
+  new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
+    update();
+  }, { threshold: 0.25 }).observe(film);
+  new MutationObserver(() => {
+    delete video.dataset.ready;
+    update();
+  }).observe(document.documentElement, { attributeFilter: ["data-theme"] });
+</script>
+
+<style>
+  .frame {
+    position: relative;
+    aspect-ratio: 8 / 5;
+  }
+  video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+  }
+  video[data-ready] {
+    opacity: 1;
+  }
+  figcaption {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-top: 0.9rem;
+    color: var(--muted);
+    font-size: var(--size-sm);
+  }
+  .btn {
+    flex: none;
+    min-width: 6.75rem;
+  }
+  .btn[data-playing="true"] :global(.icon-play),
+  .btn:not([data-playing="true"]) :global(.icon-pause) {
+    display: none;
+  }
+</style>

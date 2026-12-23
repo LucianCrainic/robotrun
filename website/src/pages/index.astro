@@ -1,0 +1,331 @@
+---
+import Film from "../components/Film.astro";
+import Install from "../components/Install.astro";
+import Logo from "../components/Logo.astro";
+import Scene from "../components/Scene.astro";
+import Session from "../components/Session.astro";
+import Testers from "../components/Testers.astro";
+import Tour from "../components/Tour.astro";
+import Base from "../layouts/Base.astro";
+import { DISCUSSIONS, ISSUES, link, VERSION } from "../site";
+
+// Keys: the desktop app's (Settings → Shortcuts) and the terminal app's (ui/keymap.rs).
+const FEATURES = [
+  { name: "Find", text: "Reads your project and shows every suite and test as a tree.", gui: [], tui: [] },
+  { name: "Filter", text: "By name, or by tags such as smoke AND NOT slow.", gui: ["⌘K"], tui: ["/", "f"] },
+  { name: "Review", text: "Shows which tests will run, and the exact command, before it starts.", gui: ["⌘↩"], tui: ["r"] },
+  { name: "Run", text: "One test, a suite, your selection or the whole project.", gui: ["⌘⇧A"], tui: ["t"] },
+  { name: "Monitor", text: "Turns the screen into a live board for the run.", gui: ["M"], tui: ["M"] },
+  { name: "Rerun", text: "Runs only the failures: when you ask, or up to three times by itself.", gui: [], tui: ["F", "A"] },
+  { name: "Merge", text: "Combines a run and its reruns into one result, with one log and report.", gui: [], tui: ["m"] },
+  { name: "History", text: "Keeps past runs with Robot's own log and report. Pin the ones that matter.", gui: [], tui: ["H"] },
+  { name: "Keep going", text: "Close the window and the run goes on. Open it again and you are back in it.", gui: [], tui: ["q", "l"] },
+  { name: "Environments", text: "Finds venv, conda, pyenv, Poetry, Pipenv and Hatch environments.", gui: [], tui: ["e"] },
+  { name: "Override", text: "Sets variables, log level and tags for one run or for all, without touching your files.", gui: [], tui: ["E"] },
+];
+---
+
+<Base
+  title="RobotRun: run and monitor your Robot Framework tests"
+  description="A desktop app and a terminal app that run on top of Robot Framework. Pick tests, let them run while you work on something else, rerun what failed and merge the results."
+>
+  <section class="hero wrap">
+    <h1><span>Start the run.</span> <span>Leave the desk.</span></h1>
+    <div class="intro">
+      <p class="lead">
+        RobotRun takes long Robot Framework runs out of your editor. Start them in its window or in a shell, then get on with something else.
+      </p>
+      <div>
+        <div class="actions">
+          <a class="btn primary" href="#install">Install RobotRun</a>
+          <a class="btn" href="#see">See it run</a>
+        </div>
+        <p class="facts">Version {VERSION} for Linux and macOS. Free and open source.</p>
+      </div>
+    </div>
+    <Scene />
+  </section>
+
+  <section id="see" class="wrap">
+    <div class="split">
+      <h2>Readable from the coffee machine</h2>
+      <p>
+        Open the monitor on a spare screen and walk away. It shows how far the run is, what is running now, what failed and when it should end, and it
+        keeps the screen awake. A square is a test.
+      </p>
+    </div>
+    <Film />
+  </section>
+
+  <section class="wrap">
+    <div class="split">
+      <h2>In a window</h2>
+      <p>The desktop app keeps the tests, the run and the failures side by side.</p>
+    </div>
+    <Tour />
+  </section>
+
+  <section class="wrap">
+    <div class="split">
+      <h2>Or in your terminal</h2>
+      <p>
+        The same engine, history and environments in a single binary, so it also works over SSH. This is a recorded session drawn as text. Change the
+        theme of this page and it follows, as it does with your terminal's colors.
+      </p>
+    </div>
+    <Session />
+  </section>
+
+  <section class="wrap">
+    <div class="split">
+      <h2>The whole feature list</h2>
+      <p>It fits on one screen, and that is the point. These are the things you do with a test suite every day.</p>
+    </div>
+    <table class="features">
+      <thead>
+        <tr><th scope="col">What</th><th scope="col"><span class="hidden-text">Description</span></th><th scope="col">Desktop</th><th scope="col">Terminal</th></tr>
+      </thead>
+      <tbody>
+        {
+          FEATURES.map(({ name, text, gui, tui }) => (
+            <tr>
+              <th scope="row">{name}</th>
+              <td>{text}</td>
+              {[gui, tui].map((keys) => (
+                <td class="keys">{keys.length ? keys.map((key) => <><kbd>{key}</kbd>{" "}</>) : <span class="muted">{name === "Find" ? "Always there" : "Button"}</span>}</td>
+              ))}
+            </tr>
+          ))
+        }
+      </tbody>
+    </table>
+    <p class="note">On Linux, <kbd>⌘</kbd> is <kbd>Ctrl</kbd>.</p>
+  </section>
+
+  <section class="belief">
+    <div class="wrap">
+      <div>
+        <h2>No test suites, no RobotRun.</h2>
+        <p>
+          Robot Framework does the testing. RobotRun is the screen and the buttons on top of it, and it stays that small on purpose. Big features are
+          discussed before they are built, and most of the work goes into making the current ones solid everywhere.
+        </p>
+        <a class="btn" href={link("philosophy/")}>Read the philosophy and roadmap</a>
+      </div>
+      <Logo scale={24} />
+    </div>
+  </section>
+
+  <section class="wrap testers">
+    <div>
+      <h2>Your system, tested by you</h2>
+      <p>
+        The next goal is an app that installs and works wherever you test. If yours says “Testers wanted”, install RobotRun, run a real suite and tell us
+        what happened. “It just worked” helps too.
+      </p>
+      <div class="actions">
+        <a class="btn primary" href={DISCUSSIONS}>Tell us how it went</a>
+        <a class="btn" href={ISSUES}>Report a bug</a>
+      </div>
+    </div>
+    <Testers />
+  </section>
+
+  <section id="install" class="wrap get">
+    <h2>Install it</h2>
+    <p>No sudo needed. You also need Python with Robot Framework 7 to run tests.</p>
+    <Install />
+    <p class="note">
+      Prefer a <code>.dmg</code>, <code>.rpm</code>, <code>.deb</code> or AppImage? See <a href={link("docs/install/")}>all the ways to install</a>. RobotRun
+      is under heavy development, so features and file formats can still change.
+    </p>
+  </section>
+</Base>
+
+<style>
+  section {
+    padding-block: calc(var(--section) / 2);
+  }
+  .hero {
+    padding-block: clamp(1.75rem, 3.4vw, 2.75rem) clamp(2.5rem, 6vw, 5rem);
+  }
+  /* One line of 30 characters of 0.55em, or two of 15 on a narrow screen. */
+  h1 {
+    font-size: min(4.25rem, 5.2vw);
+    white-space: nowrap;
+  }
+  .intro {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 1.25rem clamp(2rem, 5vw, 4.5rem);
+    margin-block: 1.25rem 2.25rem;
+  }
+  .lead {
+    max-width: 46rem;
+    color: var(--muted);
+    font-size: var(--size-lg);
+    line-height: 1.5;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+  .testers .actions {
+    margin-top: 2rem;
+  }
+  .facts {
+    margin-top: 0.6rem;
+    color: var(--muted);
+    font-size: var(--size-sm);
+  }
+  .split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+    gap: 1rem clamp(2rem, 6vw, 5.5rem);
+    margin-bottom: 2.25rem;
+  }
+  .split p {
+    max-width: 36rem;
+    color: var(--muted);
+  }
+  .features {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .features :is(th, td) {
+    padding: 0.8rem 1.5rem 0.8rem 0;
+    border-bottom: 1px solid var(--border);
+    text-align: start;
+    vertical-align: baseline;
+  }
+  .features thead th {
+    border-color: var(--border-strong);
+    color: var(--muted);
+    font-size: var(--size-sm);
+    font-weight: 500;
+  }
+  .features tbody th {
+    width: 11rem;
+    font-weight: 600;
+  }
+  .features td {
+    color: var(--muted);
+  }
+  .features .keys {
+    width: 7.5rem;
+    padding-inline-end: 0;
+    color: var(--text);
+    font-size: var(--size-sm);
+    white-space: nowrap;
+  }
+  .note {
+    margin-top: 1rem;
+    color: var(--muted);
+    font-size: var(--size-sm);
+  }
+  .belief {
+    margin-block: calc(var(--section) / 2);
+    padding-block: clamp(3.5rem, 7vw, 6rem);
+    background: var(--accent);
+    color: var(--on-accent);
+    overflow: hidden;
+  }
+  .belief .wrap {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: clamp(2rem, 6vw, 5.5rem);
+  }
+  .belief h2 {
+    font-size: clamp(2rem, 1.1rem + 3.6vw, 3.75rem);
+  }
+  .belief p {
+    max-width: 38rem;
+    margin-block: 1.5rem 2rem;
+    font-size: var(--size-lg);
+    line-height: 1.55;
+  }
+  .belief .btn {
+    border-color: transparent;
+  }
+  .belief :focus-visible {
+    outline-color: var(--on-accent);
+  }
+  .belief :global(svg) {
+    height: auto;
+    max-width: 26vw;
+  }
+  .testers {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+    align-items: start;
+    gap: clamp(2rem, 6vw, 5.5rem);
+  }
+  .testers p {
+    margin-top: 1.25rem;
+    color: var(--muted);
+  }
+  .get {
+    max-width: calc(58rem + 2 * var(--gutter));
+    padding-bottom: var(--section);
+  }
+  .get h2 + p {
+    margin-block: 0.75rem 1.75rem;
+    color: var(--muted);
+  }
+  @media (max-width: 56rem) {
+    h1 {
+      font-size: min(4.25rem, 10.4vw);
+    }
+    h1 span {
+      display: block;
+    }
+    .intro,
+    .split,
+    .testers {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .belief .wrap {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .belief :global(svg) {
+      width: 8.75rem;
+      max-width: none;
+      order: -1;
+    }
+  }
+  @media (max-width: 44rem) {
+    .features,
+    .features tbody,
+    .features tr {
+      display: block;
+    }
+    .features thead {
+      display: none;
+    }
+    .features tr {
+      padding-block: 0.9rem;
+      border-bottom: 1px solid var(--border);
+    }
+    .features :is(th, td) {
+      display: block;
+      padding: 0;
+      border: 0;
+    }
+    .features .keys {
+      display: inline-block;
+      width: auto;
+      margin: 0.5rem 1.25rem 0 0;
+    }
+    .features .keys::before {
+      color: var(--muted);
+      content: "Desktop ";
+    }
+    .features .keys + .keys::before {
+      content: "Terminal ";
+    }
+  }
+</style>

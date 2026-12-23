@@ -294,6 +294,7 @@ The packages are in `target/release/bundle/`.
 | [Desktop app](crates/robotrun-desktop/README.md) | GUI features, settings, tests and design |
 | [Architecture](docs/architecture.md) | How the engine, TUI and GUI fit together, and the repository layout |
 | [Releasing](docs/releasing.md) | What a release contains, and how to publish one |
+| [Website](website/README.md) | How to run the website, record the apps for it and publish it |
 
 ## 📄 License
 

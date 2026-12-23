@@ -1,0 +1,16 @@
+---
+import { LOGO_HEIGHT, LOGO_PATH, LOGO_WIDTH } from "../../../crates/robotrun-desktop/ui/src/logo";
+interface Props {
+  /** CSS pixels per logo pixel. */
+  scale?: number;
+}
+const { scale = 1 } = Astro.props;
+---
+
+<svg
+  width={LOGO_WIDTH * scale}
+  height={LOGO_HEIGHT * scale}
+  viewBox={`0 0 ${LOGO_WIDTH} ${LOGO_HEIGHT}`}
+  shape-rendering="crispEdges"
+  aria-hidden="true"><path fill="currentColor" d={LOGO_PATH}></path></svg
+>

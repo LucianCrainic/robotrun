@@ -1,0 +1,109 @@
+---
+description: Install the RobotRun desktop app or terminal app on Linux and macOS, update it, and remove it.
+---
+
+import Install from "../../components/Install.astro";
+
+RobotRun is two apps that share one engine, one run history and one set of environments. Install either, or both.
+
+| | Desktop app | Terminal app |
+| --- | --- | --- |
+| Command | `robotrun-desktop` | `robotrun` |
+| Good for | Everyday work, a monitor on a spare screen | Terminals, SSH sessions, servers |
+| Runs on | Linux, macOS 11 or later | Linux, macOS 11 or later |
+
+## Before you start
+
+To run tests, both apps need Python with Robot Framework 7:
+
+```sh
+python3 -m pip install robotframework
+```
+
+If your project has its own virtual environment with Robot Framework in it, you are ready. RobotRun finds it.
+
+## Install with one command
+
+The installer downloads the newest release, checks it against the release's checksums and needs no sudo.
+
+<Install />
+
+To get both apps, end the command with `sh -s -- --tui --desktop`.
+
+| App | System | Where it goes |
+| --- | --- | --- |
+| Desktop | macOS | `~/Applications/RobotRun.app` |
+| Desktop | Linux | `~/.local/share/robotrun-desktop`, with a menu entry |
+| Terminal | Both | `~/.local/bin/robotrun` |
+
+If the installer says that `~/.local/bin` is not on your `PATH`, add it to your shell's startup file:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+## Download a package
+
+Packages are on GitHub for `x86_64` and `aarch64`: [desktop app releases](https://github.com/LucianCrainic/robotrun/releases?q=gui-v) and [terminal app releases](https://github.com/LucianCrainic/robotrun/releases?q=tui-v).
+
+### Desktop app
+
+| System | File |
+| --- | --- |
+| macOS, Apple silicon and Intel | `robotrun-desktop-*.dmg` |
+| Fedora, RHEL / Rocky / Alma 9 and 10, openSUSE | `robotrun-desktop-*.rpm` |
+| Debian 12 or later, Ubuntu 22.04 or later | `robotrun-desktop_*.deb` |
+| Any other Linux with glibc 2.34 or later | `robotrun-desktop-*.AppImage` |
+
+### Terminal app
+
+| System | File |
+| --- | --- |
+| macOS, Apple silicon and Intel | `robotrun-*-macos-universal.tar.gz` |
+| Fedora, RHEL, openSUSE and other RPM systems | `robotrun-*.rpm` |
+| Debian, Ubuntu and other deb systems | `robotrun_*.deb` |
+| Any other Linux | `robotrun-*-linux-*.tar.gz` |
+
+### macOS blocks the downloaded app
+
+The macOS app is not notarized yet, so macOS stops a copy you downloaded with a browser. Open it once, then go to **System Settings → Privacy & Security** and choose **Open Anyway**. The install command above avoids this.
+
+## Homebrew, dnf and Cargo
+
+These are planned. Nothing is published there yet, so the commands in the repository's README do not work today. They are part of the [roadmap](../../philosophy/#roadmap).
+
+## Update
+
+Run the install command again. It replaces the app and keeps your configuration and run history. If you installed a package, install the new one over it.
+
+## Remove
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh -s -- --uninstall
+```
+
+This removes both apps. Add `--desktop` or `--tui` to remove only one. Your configuration in `~/.config/robotrun` and your runs in `~/.robotrun` stay until you delete them.
+
+| Installed from | Desktop app | Terminal app |
+| --- | --- | --- |
+| `.rpm` | `sudo dnf remove robotrun-desktop` | `sudo dnf remove robotrun` |
+| `.deb` | `sudo apt remove robotrun-desktop` | `sudo apt remove robotrun` |
+
+## Build from source
+
+You need [Rust](https://rustup.rs) 1.88 or later. For the terminal app:
+
+```sh
+git clone https://github.com/LucianCrainic/robotrun.git
+cd robotrun
+ROBOTRUN_CHANNEL=release cargo install --path crates/robotrun-cli --locked
+```
+
+The desktop app also needs [pnpm](https://pnpm.io/installation) with Node 20 or later, and WebKitGTK 4.1 on Linux:
+
+```sh
+scripts/desktop.sh deps      # Linux only, once: installs the system libraries with sudo
+ROBOTRUN_CHANNEL=release scripts/desktop.sh install
+```
+
+Without `ROBOTRUN_CHANNEL=release` you get a development build, marked `DEV`.

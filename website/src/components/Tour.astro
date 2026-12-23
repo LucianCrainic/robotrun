@@ -1,0 +1,113 @@
+---
+// The desktop app's screens, one at a time. Radio buttons and CSS: no script.
+import Shot from "./Shot.astro";
+
+const VIEWS = [
+  { shot: "running", title: "Run", text: "One test, a suite, a tag or everything. The tree, the console and the test map follow along.", alt: "The desktop app during a run: test tree on the left, progress and test map in the middle with the console below, failures on the right." },
+  { shot: "failed", title: "See what broke", text: "Every failure with its message, and Robot's own log and report a click away.", alt: "A finished run with 7 failed tests, their messages listed on the right and in the results." },
+  { shot: "history", title: "Rerun and merge", text: "Rerun the failures, check both runs in History, and merge them into one result.", alt: "The History tab with the full run and the rerun of 7 failed tests checked, ready to merge." },
+  { shot: "themes", title: "Make it yours", text: "Ten built-in themes, or import the one your editor or terminal uses. Panes move and hide.", alt: "The settings pane on its Themes page, with RobotRun, Gruvbox, Catppuccin, Tokyo Night and more." },
+];
+---
+
+<div class="tour">
+  <fieldset>
+    <legend class="hidden-text">Screen to show</legend>
+    {
+      VIEWS.map(({ shot, title, text }, i) => (
+        <label>
+          <input type="radio" name="tour" value={shot} checked={i === 0} />
+          <strong>{title}</strong>
+          <span>{text}</span>
+        </label>
+      ))
+    }
+  </fieldset>
+  <div class="frame">
+    {
+      VIEWS.map(({ shot, alt }) => (
+        <div class="view">
+          <Shot name={shot} alt={alt} sizes="(max-width: 64rem) 100vw, 56rem" />
+        </div>
+      ))
+    }
+  </div>
+</div>
+
+<style>
+  .tour {
+    display: grid;
+    grid-template-columns: 17rem 1fr;
+    align-items: start;
+    gap: 2rem;
+  }
+  fieldset {
+    display: grid;
+    gap: 0.25rem;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  label {
+    position: relative;
+    display: block;
+    padding: 0.85rem 1rem;
+    border-radius: var(--radius-card);
+    color: var(--muted);
+    font-size: var(--size-sm);
+    line-height: 1.5;
+    cursor: pointer;
+  }
+  label:hover {
+    background: var(--hover);
+  }
+  label:has(:checked) {
+    background: var(--accent-soft);
+    color: var(--text);
+  }
+  label:has(:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+  strong {
+    display: block;
+    color: var(--text);
+    font-size: var(--size-base);
+    font-weight: 600;
+  }
+  .frame {
+    display: grid;
+    aspect-ratio: 8 / 5;
+  }
+  .view {
+    grid-area: 1 / 1;
+    visibility: hidden;
+  }
+  .tour:has(label:nth-of-type(1) :checked) .view:nth-child(1),
+  .tour:has(label:nth-of-type(2) :checked) .view:nth-child(2),
+  .tour:has(label:nth-of-type(3) :checked) .view:nth-child(3),
+  .tour:has(label:nth-of-type(4) :checked) .view:nth-child(4) {
+    visibility: visible;
+  }
+  @media (max-width: 64rem) {
+    .tour {
+      grid-template-columns: 1fr;
+      gap: 1rem;
+    }
+    fieldset {
+      grid-template-columns: repeat(4, 1fr);
+      order: 1;
+    }
+  }
+  @media (max-width: 44rem) {
+    fieldset {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

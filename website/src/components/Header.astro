@@ -1,0 +1,192 @@
+---
+import { link, REPO } from "../site";
+import Icon from "./Icon.astro";
+import Logo from "./Logo.astro";
+
+const NAV = [
+  { href: link("docs/install/"), root: link("docs/"), label: "Docs" },
+  { href: link("philosophy/"), root: link("philosophy/"), label: "Philosophy" },
+  { href: link("faq/"), root: link("faq/"), label: "FAQ" },
+];
+const here = Astro.url.pathname;
+const THEMES = ["system", "light", "dark"] as const;
+---
+
+<header>
+  <div class="wrap bar">
+    <a class="brand" href={link()} aria-label="RobotRun, home">
+      <span class="tile"><Logo /></span>RobotRun
+    </a>
+    <nav aria-label="Main" id="nav">
+      {
+        NAV.map(({ href, root, label }) => (
+          <a href={href} aria-current={here.startsWith(root) ? "true" : undefined}>
+            {label}
+          </a>
+        ))
+      }
+      <a href={REPO}>GitHub</a>
+    </nav>
+    <div class="themes" role="group" aria-label="Color theme">
+      {
+        THEMES.map((theme) => (
+          <button type="button" data-set-theme={theme} aria-label={`${theme[0].toUpperCase()}${theme.slice(1)} theme`}>
+            <Icon name={theme} size={16} />
+          </button>
+        ))
+      }
+    </div>
+    <button class="menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav"><Icon name="menu" /></button>
+  </div>
+</header>
+
+<script>
+  const root = document.documentElement;
+  const system = matchMedia("(prefers-color-scheme: dark)");
+  const buttons = document.querySelectorAll<HTMLButtonElement>("[data-set-theme]");
+  const choice = () => localStorage.getItem("theme") ?? "system";
+  function apply() {
+    const chosen = choice();
+    root.dataset.theme = chosen === "system" ? (system.matches ? "dark" : "light") : chosen;
+    for (const button of buttons) button.setAttribute("aria-pressed", String(button.dataset.setTheme === chosen));
+  }
+  for (const button of buttons) {
+    button.addEventListener("click", () => {
+      if (button.dataset.setTheme === "system") localStorage.removeItem("theme");
+      else localStorage.setItem("theme", button.dataset.setTheme!);
+      apply();
+    });
+  }
+  system.addEventListener("change", apply);
+  apply();
+
+  const menu = document.querySelector<HTMLButtonElement>(".menu")!;
+  const open = (value: boolean) => menu.setAttribute("aria-expanded", String(value));
+  menu.addEventListener("click", () => open(menu.getAttribute("aria-expanded") !== "true"));
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || menu.getAttribute("aria-expanded") !== "true") return;
+    open(false);
+    menu.focus();
+  });
+</script>
+
+<style>
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: var(--canvas);
+    border-bottom: 1px solid var(--border);
+  }
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: 1.5rem;
+    height: var(--header);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    margin-inline-end: auto;
+    color: var(--text);
+    font-weight: 650;
+    text-decoration: none;
+  }
+  .tile {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  nav {
+    display: flex;
+    gap: 0.25rem;
+  }
+  nav a {
+    display: flex;
+    align-items: center;
+    min-height: 2.75rem;
+    padding-inline: 0.75rem;
+    color: var(--muted);
+    font-size: var(--size-sm);
+    font-weight: 500;
+    text-decoration: none;
+  }
+  nav a:hover,
+  nav a[aria-current] {
+    color: var(--text);
+  }
+  nav a[aria-current] {
+    text-decoration: underline;
+    text-decoration-color: var(--accent);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 0.45em;
+  }
+  .themes {
+    display: flex;
+    padding: 2px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    background: var(--sunken);
+  }
+  .themes button,
+  .menu {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-row);
+    background: none;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .themes button:hover {
+    color: var(--text);
+  }
+  .themes button[aria-pressed="true"] {
+    background: var(--raised);
+    color: var(--text);
+    box-shadow: 0 1px 2px var(--shadow);
+  }
+  .menu {
+    display: none;
+    width: 44px;
+    height: 44px;
+    margin-inline: -0.75rem;
+    color: var(--text);
+  }
+  @media (max-width: 44rem) {
+    .bar {
+      gap: 1rem;
+    }
+    .menu {
+      display: grid;
+    }
+    .themes button {
+      width: 36px;
+      height: 36px;
+    }
+    nav {
+      position: absolute;
+      inset: 100% 0 auto;
+      flex-direction: column;
+      gap: 0;
+      padding: 0.5rem calc(var(--gutter) - 0.75rem) 1rem;
+      border-bottom: 1px solid var(--border);
+      background: var(--canvas);
+      visibility: hidden;
+    }
+    .bar:has(.menu[aria-expanded="true"]) nav {
+      visibility: visible;
+    }
+    nav a {
+      font-size: var(--size-base);
+    }
+  }
+</style>

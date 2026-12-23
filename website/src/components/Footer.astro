@@ -1,0 +1,50 @@
+---
+import { DISCUSSIONS, ISSUES, link, REPO, VERSION } from "../site";
+---
+
+<footer>
+  <div class="wrap">
+    <p>RobotRun {VERSION}, under the <a href={`${REPO}/blob/main/LICENSE`}>MIT License</a>. An independent project that runs on top of <a href="https://robotframework.org">Robot Framework</a>.</p>
+    <nav aria-label="Footer">
+      <a href={link("docs/install/")}>Docs</a>
+      <a href={link("philosophy/")}>Philosophy</a>
+      <a href={link("faq/")}>FAQ</a>
+      <a href={ISSUES}>Report a bug</a>
+      <a href={DISCUSSIONS}>Discuss</a>
+      <a href={`${REPO}/releases`}>Releases</a>
+    </nav>
+  </div>
+</footer>
+
+<style>
+  footer {
+    border-top: 1px solid var(--border);
+    color: var(--muted);
+    font-size: var(--size-sm);
+  }
+  .wrap {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 1rem 3rem;
+    padding-block: 2.5rem;
+  }
+  p {
+    max-width: 34rem;
+  }
+  nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1.5rem;
+  }
+  a {
+    color: inherit;
+  }
+  nav a {
+    padding-block: 0.4rem;
+    text-decoration: none;
+  }
+  a:hover {
+    color: var(--text);
+  }
+</style>

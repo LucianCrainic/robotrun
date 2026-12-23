@@ -1,0 +1,139 @@
+---
+// The install command of either app, with a copy button.
+import { INSTALL } from "../site";
+import Icon from "./Icon.astro";
+
+const APPS = [
+  { id: "gui", title: "Desktop app", command: INSTALL.gui },
+  { id: "tui", title: "Terminal app", command: INSTALL.tui },
+];
+---
+
+<div class="install">
+  <fieldset>
+    <legend class="hidden-text">App to install</legend>
+    {
+      APPS.map(({ id, title }, i) => (
+        <label>
+          <input type="radio" name="app" value={id} checked={i === 0} />
+          {title}
+        </label>
+      ))
+    }
+  </fieldset>
+  <div class="commands">
+    {
+      APPS.map(({ title, command }) => (
+        <div class="command">
+          <code>{command}</code>
+          <button type="button" class="btn" data-copy={command} aria-label={`Copy the install command of the ${title.toLowerCase()}`}>
+            <Icon name="copy" size={16} />
+            <Icon name="check" size={16} />
+            <span aria-live="polite">Copy</span>
+          </button>
+        </div>
+      ))
+    }
+  </div>
+</div>
+
+<script>
+  for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
+    const label = button.querySelector("span")!;
+    button.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(button.dataset.copy!);
+        button.dataset.copied = "";
+        label.textContent = "Copied";
+      } catch {
+        // No clipboard: select the command, ready for the keyboard.
+        getSelection()?.selectAllChildren(button.previousElementSibling!);
+        label.textContent = "Selected";
+      }
+      setTimeout(() => {
+        delete button.dataset.copied;
+        label.textContent = "Copy";
+      }, 2000);
+    });
+  }
+</script>
+
+<style>
+  .install {
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    background: var(--surface);
+    text-align: start;
+  }
+  fieldset {
+    display: flex;
+    margin: 0;
+    padding: 0 0.5rem;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  label {
+    display: flex;
+    align-items: center;
+    min-height: 3rem;
+    padding-inline: 0.85rem;
+    border-bottom: 2px solid transparent;
+    color: var(--muted);
+    font-size: var(--size-sm);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  label:has(:checked) {
+    border-color: var(--accent);
+    color: var(--text);
+  }
+  label:has(:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: -4px;
+  }
+  input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .commands {
+    display: grid;
+  }
+  .command {
+    grid-area: 1 / 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 1rem 1.1rem 1rem 1.35rem;
+    visibility: hidden;
+  }
+  .install:has(label:nth-of-type(1) :checked) .command:nth-child(1),
+  .install:has(label:nth-of-type(2) :checked) .command:nth-child(2) {
+    visibility: visible;
+  }
+  .command code {
+    padding: 0;
+    background: none;
+    font-size: 0.875rem;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+  .btn {
+    flex: none;
+    min-width: 6.5rem;
+  }
+  .btn[data-copied] :global(.icon-copy),
+  .btn:not([data-copied]) :global(.icon-check) {
+    display: none;
+  }
+  .btn[data-copied] {
+    color: var(--pass);
+  }
+  @media (max-width: 40rem) {
+    .command {
+      flex-direction: column;
+      align-items: stretch;
+    }
+  }
+</style>

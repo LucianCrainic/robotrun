@@ -1,0 +1,287 @@
+/* Colors are the desktop app's own tokens, for both themes. */
+@import "../../../crates/robotrun-desktop/ui/src/theme.css";
+@import "@fontsource-variable/inter/wght.css";
+@import "@fontsource-variable/jetbrains-mono/wght.css";
+
+/* Box drawing, blocks and arrows of JetBrains Mono (SIL Open Font License),
+   which the package above leaves out. */
+@font-face {
+  font-family: "RobotRun Symbols";
+  src: url("../assets/fonts/jetbrains-mono-symbols.woff2") format("woff2");
+  unicode-range: U+2190-21FF, U+2500-25FF, U+2610-27BF;
+  font-display: block;
+}
+
+:root {
+  --font-ui: "Inter Variable", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "RobotRun Symbols", ui-monospace, Menlo, monospace;
+  --size-xs: 0.8125rem;
+  --size-sm: 0.9375rem;
+  --size-base: 1.0625rem;
+  --size-lg: 1.25rem;
+  --size-title: clamp(1.75rem, 1.2rem + 2.2vw, 2.875rem);
+  --size-hero: clamp(2.25rem, 1rem + 4.6vw, 4.5rem);
+  --gutter: clamp(1rem, 4vw, 2.5rem);
+  --section: clamp(4.5rem, 10vw, 8.5rem);
+  --header: 4rem;
+  --radius: var(--radius-sheet);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+html {
+  scroll-padding-top: calc(var(--header) + 1.5rem);
+  -webkit-text-size-adjust: 100%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+}
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--text);
+  font: 400 var(--size-base) / 1.6 var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  overflow-wrap: break-word;
+}
+h1,
+h2,
+h3,
+p,
+ul,
+ol,
+dl,
+dd,
+figure,
+pre {
+  margin: 0;
+}
+h1,
+h2 {
+  font-family: var(--font-mono);
+  font-weight: 750;
+  letter-spacing: -0.05em;
+  line-height: 1.08;
+  text-wrap: balance;
+}
+h1 {
+  font-size: var(--size-hero);
+}
+h2 {
+  font-size: var(--size-title);
+}
+p {
+  text-wrap: pretty;
+}
+img,
+video,
+svg {
+  display: block;
+  max-width: 100%;
+}
+a {
+  color: var(--accent);
+  text-underline-offset: 0.2em;
+  text-decoration-thickness: 1px;
+}
+button {
+  font: inherit;
+  color: inherit;
+}
+code,
+kbd,
+pre {
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: var(--radius-badge);
+}
+::selection {
+  background: var(--selection);
+}
+
+.wrap {
+  width: 100%;
+  max-width: calc(76rem + 2 * var(--gutter));
+  margin-inline: auto;
+  padding-inline: var(--gutter);
+}
+.muted {
+  color: var(--muted);
+}
+.hidden-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.skip {
+  position: absolute;
+  inset: 0.5rem auto auto 0.5rem;
+  z-index: 20;
+  padding: 0.5rem 1rem;
+  background: var(--accent);
+  color: var(--on-accent);
+  border-radius: var(--radius-row);
+}
+.skip:not(:focus) {
+  clip-path: inset(50%);
+}
+
+kbd {
+  display: inline-block;
+  min-width: 1.75em;
+  padding: 0.1em 0.45em;
+  border: 1px solid var(--border-strong);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-badge);
+  background: var(--raised);
+  font-size: 0.82em;
+  line-height: 1.5;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0 1.125rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card);
+  background: var(--raised);
+  color: var(--text);
+  font-size: var(--size-sm);
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color 120ms, background-color 120ms, scale 120ms;
+}
+.btn:hover {
+  border-color: var(--subtle);
+}
+.btn:active {
+  scale: 0.98;
+}
+.btn.primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.btn.primary:hover {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text));
+}
+
+/* A picture of an app: its own frame, in either theme. */
+.frame {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--surface);
+}
+:root[data-theme="light"] .only-dark,
+:root[data-theme="dark"] .only-light {
+  display: none;
+}
+
+/* Written pages: docs, FAQ and philosophy. */
+.prose > * + * {
+  margin-top: 1.15rem;
+}
+.prose h2 {
+  margin-top: 3.25rem;
+  font-size: 1.625rem;
+}
+.prose h3 {
+  margin-top: 2.25rem;
+  font-size: 1.1875rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+}
+.prose h2 + *,
+.prose h3 + * {
+  margin-top: 0.75rem;
+}
+.prose :is(ul, ol) {
+  padding-inline-start: 1.35rem;
+}
+.prose li + li {
+  margin-top: 0.4rem;
+}
+.prose li::marker {
+  color: var(--muted);
+}
+.prose :not(pre) > code {
+  padding: 0.12em 0.35em;
+  border-radius: var(--radius-badge);
+  background: var(--hover);
+  font-size: 0.875em;
+}
+.prose a > code {
+  background: none;
+  padding-inline: 0;
+}
+.prose :is(h2, h3) > code {
+  font-size: 1em;
+  letter-spacing: -0.04em;
+}
+.prose pre {
+  padding: 0.95rem 1.1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface) !important;
+  font-size: 0.875rem;
+  line-height: 1.65;
+  overflow-x: auto;
+}
+.astro-code,
+.astro-code span {
+  color: var(--shiki-light);
+}
+:root[data-theme="dark"] :is(.astro-code, .astro-code span) {
+  color: var(--shiki-dark);
+}
+.prose table:not([class]) {
+  display: block;
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--size-sm);
+  line-height: 1.5;
+  overflow-x: auto;
+}
+.prose table:not([class]) :is(th, td) {
+  padding: 0.65rem 1.25rem 0.65rem 0;
+  border-bottom: 1px solid var(--border);
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: normal;
+}
+.prose table:not([class]) td:last-child {
+  min-width: min(14rem, 38vw);
+}
+.prose table:not([class]) th {
+  border-color: var(--border-strong);
+  font-weight: 600;
+}
+.prose blockquote {
+  margin-inline: 0;
+  padding: 0.9rem 1.1rem;
+  border-radius: var(--radius-card);
+  background: var(--accent-soft);
+}

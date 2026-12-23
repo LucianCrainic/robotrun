@@ -1,0 +1,64 @@
+---
+description: Open a Robot Framework project in RobotRun, run its tests, rerun the failures and merge the results.
+---
+
+import Screen from "../../components/Screen.astro";
+
+This takes about five minutes and works the same in both apps. You need a folder with `.robot` files. RobotRun never changes them.
+
+## 1. Open your project
+
+**Terminal app.** Go to the project and start RobotRun, or give it a path:
+
+```sh
+cd my-project
+robotrun
+```
+
+**Desktop app.** Start RobotRun from your applications. The first time, it asks you to add a test suite: its folder, a name, and the Python environment that runs it. You can also start it from a terminal:
+
+```sh
+robotrun-desktop my-project
+```
+
+## 2. Check the environment
+
+RobotRun looks for Python environments that have Robot Framework and picks the one in your project. Its name and version are at the top of the window. If it chose the wrong one, click it in the desktop app, or press <kbd>e</kbd> in the terminal app. Your choice is remembered for the project.
+
+## 3. Pick your tests
+
+The tree on the left holds every suite and test. Check the ones you want, or press <kbd>Space</kbd> on them in the terminal app.
+
+You can also filter by tag. An expression can use `AND`, `OR`, `NOT` and parentheses:
+
+```text
+smoke AND NOT slow
+```
+
+<Screen scene="filters" label="The terminal app's filter dialog with the tag payments chosen: 13 of 151 tests match." />
+
+## 4. Run them
+
+Choose **Run selected** in the desktop app, or press <kbd>r</kbd> in the terminal app. RobotRun first shows what will run and with which command. Confirm with **Run** or <kbd>Enter</kbd>.
+
+To run only the test or suite under the cursor, use **Run this** or <kbd>t</kbd>.
+
+## 5. Walk away
+
+Press <kbd>M</kbd> for the monitor. It fills the screen with the progress, the test running now, the failures and the expected end.
+
+You can also close RobotRun: it asks whether to stop the run or keep it going. Open the project again later and you are back in the run, or find its result in History.
+
+## 6. Rerun what failed
+
+Choose **Rerun failed**, or press <kbd>F</kbd>. Only the failed tests run again.
+
+RobotRun can also do this by itself, up to three times, when a run ends with failures. Set it in the menu next to **Rerun failed**, or with <kbd>A</kbd>. It then merges the runs for you.
+
+## 7. Merge the runs
+
+Open **History**, check the first run and its rerun, and choose **Merge**. In the terminal app, press <kbd>H</kbd>, mark both runs with <kbd>Space</kbd> and press <kbd>m</kbd>.
+
+The merged run has the final result of every test, with one log and one report. The original runs stay as they are.
+
+<Screen scene="merged" label="History in the terminal app with three runs: the full run with 7 failures, the rerun, and the merged run with 147 passed, 1 failed and 3 skipped." />

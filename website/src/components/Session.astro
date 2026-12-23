@@ -1,0 +1,205 @@
+---
+// A recorded session of the terminal app, replayed as text (capture/tui.py).
+import Icon from "./Icon.astro";
+import Screen from "./Screen.astro";
+
+// The chapters of capture/tui.py, in order.
+const CHAPTERS = [
+  { title: "Pick", keys: ["Space", "f"], text: "Select tests in the tree, or filter them by tag." },
+  { title: "Run", keys: ["r"], text: "Check what will run, then start it." },
+  { title: "Monitor", keys: ["M"], text: "Fill the terminal with the run." },
+  { title: "Rerun", keys: ["F"], text: "Run only what failed." },
+  { title: "Merge", keys: ["Space", "m"], text: "Make one result out of both runs." },
+];
+---
+
+<div class="session">
+  <Screen scene="monitor" label="A recorded session of the terminal app: picking tests, running them, watching the monitor, rerunning the failures and merging the two runs." />
+  <div class="controls">
+    <button class="btn play" type="button" hidden><Icon name="pause" size={16} /><Icon name="play" size={16} /><span>Pause</span></button>
+    <ol>
+      {
+        CHAPTERS.map(({ title, keys, text }) => (
+          <li>
+            <button type="button">
+              <span class="fill" />
+              <strong>
+                {title}
+                <span class="keys">{keys.map((key) => <kbd>{key}</kbd>)}</span>
+              </strong>
+              <span class="text">{text}</span>
+            </button>
+          </li>
+        ))
+      }
+    </ol>
+  </div>
+</div>
+
+<script>
+  type Cast = { length: number; chapters: [number, string][]; frames: [number, Record<string, string>][] };
+  const SPEED = 1.4;
+  const session = document.querySelector<HTMLElement>(".session")!;
+  const rows = session.querySelectorAll<HTMLElement>("pre > span");
+  const play = session.querySelector<HTMLButtonElement>(".play")!;
+  const label = play.querySelector("span")!;
+  const chapters = [...session.querySelectorAll<HTMLButtonElement>("li button")];
+  let cast: Cast | undefined;
+  let loading: Promise<unknown> | undefined;
+  let wanted = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let visible = false;
+  let timer = 0;
+  let next = 0; // the frame to draw next
+
+  const load = () => (loading ??= import("../data/cast.json").then((module) => (cast = module.default as unknown as Cast)));
+
+  function draw(changes: Record<string, string>) {
+    for (const [y, html] of Object.entries(changes)) rows[Number(y)].innerHTML = html;
+  }
+  /** The screen as it was at `ms`: every change up to then, at once. */
+  function seek(ms: number) {
+    const screen: Record<string, string> = {};
+    for (next = 0; next < cast!.frames.length && cast!.frames[next][0] <= ms; next++) Object.assign(screen, cast!.frames[next][1]);
+    draw(screen);
+    mark(ms);
+  }
+  function mark(ms: number) {
+    cast!.chapters.forEach(([start], i) => {
+      const end = cast!.chapters[i + 1]?.[0] ?? cast!.length;
+      const part = Math.min(1, Math.max(0, (ms - start) / (end - start)));
+      chapters[i].style.setProperty("--part", String(part));
+      if (ms >= start && (ms < end || i === chapters.length - 1)) chapters[i].setAttribute("aria-current", "step");
+      else chapters[i].removeAttribute("aria-current");
+    });
+  }
+  function step() {
+    if (next >= cast!.frames.length) seek(0);
+    const [at, changes] = cast!.frames[next++];
+    draw(changes);
+    mark(at);
+    const following = cast!.frames[next];
+    timer = window.setTimeout(step, following ? (following[0] - at) / SPEED : 4000);
+  }
+  async function update() {
+    clearTimeout(timer);
+    label.textContent = wanted ? "Pause" : "Play";
+    play.dataset.playing = String(wanted);
+    if (!wanted || !visible) return;
+    const first = !cast;
+    await load();
+    clearTimeout(timer);
+    if (first && next === 0) seek(0);
+    if (wanted && visible) step();
+  }
+  play.hidden = false;
+  play.addEventListener("click", () => {
+    wanted = !wanted;
+    update();
+  });
+  chapters.forEach((button, i) =>
+    button.addEventListener("click", async () => {
+      await load();
+      // A bit into the chapter, where its first key has done something.
+      seek(cast!.chapters[i][0] + (i ? 900 : 0));
+      update();
+    }),
+  );
+  new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
+    update();
+  }, { threshold: 0.2 }).observe(session);
+</script>
+
+<style>
+  .controls {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: start;
+    gap: 1.25rem;
+    margin-top: 1.25rem;
+  }
+  .play {
+    min-width: 6.75rem;
+  }
+  .play[data-playing="true"] :global(.icon-play),
+  .play:not([data-playing="true"]) :global(.icon-pause) {
+    display: none;
+  }
+  ol {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 1rem;
+    padding: 0;
+    list-style: none;
+  }
+  li button {
+    display: block;
+    width: 100%;
+    min-height: 2.75rem;
+    padding: 0;
+    border: 0;
+    background: none;
+    font-size: var(--size-sm);
+    line-height: 1.45;
+    text-align: start;
+    cursor: pointer;
+  }
+  .fill {
+    display: block;
+    height: 6px;
+    margin-bottom: 0.7rem;
+    border-radius: 3px;
+    overflow: hidden;
+    background: var(--border-strong);
+  }
+  .fill::before {
+    content: "";
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    transform-origin: left;
+    scale: var(--part, 0) 1;
+  }
+  strong {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.25rem 0.5rem;
+    font-weight: 600;
+  }
+  .keys {
+    display: flex;
+    gap: 0.25rem;
+    font-weight: 400;
+  }
+  .text {
+    display: block;
+    margin-top: 0.25rem;
+    color: var(--muted);
+  }
+  li button:hover .text,
+  [aria-current] .text {
+    color: var(--text);
+  }
+  @media (max-width: 60rem) {
+    .controls {
+      grid-template-columns: 1fr;
+    }
+    .play {
+      justify-self: start;
+    }
+    .text,
+    .keys {
+      display: none;
+    }
+  }
+  @media (max-width: 30rem) {
+    ol {
+      gap: 0.5rem;
+    }
+    li button {
+      font-size: var(--size-xs);
+    }
+  }
+</style>

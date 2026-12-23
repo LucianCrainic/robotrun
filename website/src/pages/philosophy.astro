@@ -1,0 +1,138 @@
+---
+import Testers from "../components/Testers.astro";
+import Base from "../layouts/Base.astro";
+import { DISCUSSIONS, ISSUES, link } from "../site";
+---
+
+<Base
+  title="Philosophy and roadmap · RobotRun"
+  description="RobotRun stays simple on purpose: an interface to run and monitor Robot Framework tests. What that means for features, and what comes next."
+>
+  <div class="wrap page">
+    <header>
+      <h1>Simple on&nbsp;purpose</h1>
+      <p>
+        RobotRun runs on top of Robot Framework. Without your test suites it is an empty window, and we want to keep it in that role: a good interface to
+        the tests you already have.
+      </p>
+    </header>
+
+    <article class="prose">
+      <h2>Your editor is not a test runner</h2>
+      <p>
+        Some of us start tests from VS Code, some from IntelliJ, some from a terminal. All of us then keep that window open until a long run ends.
+        RobotRun takes the run away from the editor. Open its window, or type <code>robotrun</code> in a shell, start the tests and go back to your work,
+        even on another project.
+      </p>
+
+      <h2>What a test engineer needs</h2>
+      <p>
+        We follow an old rule: keep it simple, stupid. So the question is never what we could add. It is what you need between “these are my tests” and
+        “this is the result”:
+      </p>
+      <ul>
+        <li>an interface to pick tests and run them;</li>
+        <li>a monitor you can read while you do something else, or from away from the desk;</li>
+        <li>a button that reruns what failed;</li>
+        <li>an easy way to merge several runs into one result.</li>
+      </ul>
+      <p>That is RobotRun. It should do these things well, look good doing them, and get out of the way.</p>
+
+      <h2>How new features get in</h2>
+      <p>
+        <strong>Small ones</strong> that help with the list above are welcome, and will probably be added. A missing shortcut, a clearer message or one more
+        thing you need to see during a run: <a href={ISSUES}>open an issue</a>.
+      </p>
+      <p>
+        <strong>Big ones</strong> that would change what RobotRun is get a long conversation first. We weigh what they give you against what they cost
+        everyone in simplicity, and the answer can be no. <a href={DISCUSSIONS}>Start a discussion</a> before you write code, so that your time is not wasted.
+      </p>
+
+      <h2 id="roadmap">Roadmap</h2>
+      <p>There are no dates here, only an order.</p>
+      <ol class="roadmap">
+        <li class="now">
+          <h3>Make what exists solid</h3>
+          <p>
+            Fix regressions, bugs and anything that looks wrong in the current features. This comes before everything else.
+          </p>
+          <span class="state">Now</span>
+        </li>
+        <li class="now">
+          <h3>Make it easy to get and use on every platform</h3>
+          <p>
+            RobotRun installs today with one command or a package, on Linux and macOS. Homebrew, dnf and Cargo are planned. We are looking for beta testers
+            on as many systems as possible.
+          </p>
+          <span class="state">Now</span>
+        </li>
+        <li>
+          <h3>Then, talk about what is next</h3>
+          <p>Once RobotRun is easy to install and works well where people use it, we will look at new features and bigger changes.</p>
+          <span class="state">Later</span>
+        </li>
+      </ol>
+
+      <h2 id="testers">Become a beta tester</h2>
+      <p>
+        You do not need to know Rust, only to have a Robot Framework project and a system we have not seen enough of. <a href={link("docs/install/")}>Install RobotRun</a>, run your tests with it, and tell us three things:
+      </p>
+      <ol>
+        <li>your system and its version, and which of the two apps you used;</li>
+        <li>how you installed it, and whether that went smoothly;</li>
+        <li>anything that broke, looked wrong or confused you. A screenshot helps a lot.</li>
+      </ol>
+      <p>
+        <a href={DISCUSSIONS}>Share it in Discussions</a>, or <a href={ISSUES}>report a bug</a>. Releases are installed and used automatically on some
+        systems. The others depend on you:
+      </p>
+      <Testers />
+    </article>
+  </div>
+</Base>
+
+<style>
+  .page {
+    max-width: calc(50rem + 2 * var(--gutter));
+    padding-block: clamp(3rem, 7vw, 6rem) var(--section);
+  }
+  header p {
+    margin-top: 1.5rem;
+    color: var(--muted);
+    font-size: var(--size-lg);
+    line-height: 1.55;
+  }
+  .roadmap {
+    padding: 0;
+    list-style: none;
+  }
+  .roadmap li {
+    display: grid;
+    grid-template-columns: 5.5rem 1fr;
+    margin: 0;
+    padding-block: 1.35rem;
+    border-top: 1px solid var(--border);
+  }
+  .roadmap :is(h3, p) {
+    grid-column: 2;
+    margin: 0;
+  }
+  .roadmap p {
+    margin-top: 0.35rem;
+    color: var(--muted);
+  }
+  .state {
+    grid-area: 1 / 1;
+    align-self: start;
+    justify-self: start;
+    padding: 0.1rem 0.6rem;
+    border-radius: var(--radius-badge);
+    background: var(--idle-soft);
+    font-size: var(--size-sm);
+    font-weight: 600;
+  }
+  .now .state {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+</style>
