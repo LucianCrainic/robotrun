@@ -19,7 +19,7 @@
 # its window title. ROBOTRUN_CHANNEL=release builds the release app.
 #
 # RHEL / Rocky / Alma 9 cannot build or run the rpm: they have no WebKitGTK 4.1.
-# Install the released app there instead: install.sh --desktop (see docs/releasing.md).
+# Install the released app there instead (see docs/releasing.md).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)

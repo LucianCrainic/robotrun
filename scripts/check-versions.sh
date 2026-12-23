@@ -3,7 +3,7 @@
 # version ([workspace.package] in Cargo.toml), then print that version.
 #
 #   scripts/check-versions.sh           CI
-#   scripts/check-versions.sh vX.Y.Z    release: the tag must name it too
+#   scripts/check-versions.sh TAG       release: the tag, tui-vX.Y.Z or gui-vX.Y.Z, must name it too
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -24,7 +24,7 @@ grep -qF "robotrun-core = { path = \"../robotrun-core\", version = \"$version\" 
 # Shields.io writes a '-' in a badge as '--'.
 grep -qF "badge/version-${version//-/--}-" README.md ||
     error README.md "the version badge does not say $version"
-if [ -n "${1:-}" ] && [ "$1" != "v$version" ]; then
+if [ -n "${1:-}" ] && [ "$1" != "tui-v$version" ] && [ "$1" != "gui-v$version" ]; then
     error Cargo.toml "tag $1 does not match version $version"
 fi
 

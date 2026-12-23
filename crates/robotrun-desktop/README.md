@@ -42,9 +42,8 @@ pick a different interpreter, use the environment chip in the title bar.
 
 ## Install
 
-No version is published yet: see
-[Packaging status](../../README.md#-packaging-status). Once one is, this installs
-it for the current user (no sudo):
+This installs the newest release for the current user (no sudo), into
+`~/Applications/RobotRun.app` on macOS:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh -s -- --desktop
@@ -53,17 +52,12 @@ curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/inst
 On Linux this installs the app with its own WebKitGTK, GTK and libstdc++:
 it works on any distribution with glibc 2.34+, including **RHEL / Rocky /
 Alma 9**, which lack the WebKitGTK 4.1 Tauri 2 needs (how:
-[releasing.md](../../docs/releasing.md#how-the-desktop-app-runs-on-rhel-9)).
+[releasing.md](../../docs/releasing.md#how-the-desktop-app-runs-on-every-linux)).
 
-With dnf instead:
-
-- RHEL / Rocky / Alma 9: the release's `robotrun-desktop-*.el9.<arch>.rpm`,
-  the same app in `/opt/robotrun-desktop`, system-wide.
-- Fedora / RHEL 10: the release's `robotrun-desktop-*-1.<arch>.rpm` (system
-  WebKitGTK 4.1; refused on RHEL 9).
-
-Debian / Ubuntu can also install the release's `.deb`. On macOS it installs `~/Applications/RobotRun.app`. See
-[releasing.md](../../docs/releasing.md) for every package.
+The [GUI releases](https://github.com/LucianCrainic/robotrun/releases?q=gui-v)
+also have an `.rpm` (the same app in `/opt/robotrun-desktop`, system-wide), a
+`.deb`, an `.AppImage` and a `.dmg`: see
+[the README](../../README.md#install-the-gui).
 
 ## Build from source
 
@@ -80,7 +74,7 @@ A build from a checkout is a **development build**: it is called
 its own bundle id and its own command, `robotrun-desktop-dev`, so it installs
 next to a released RobotRun instead of over it. Its status bar (bottom
 left), window title and favicon say `DEV` and its exact build, e.g.
-`v0.2.0-dev+1411dd7`; a release's status bar shows `RELEASE v0.2.0`. The terminal UI does the same: a `DEV` badge and the
+`v0.3.0-dev+1411dd7`; a release's status bar shows `RELEASE v0.3.0`. The terminal UI does the same: a `DEV` badge and the
 version in its header, and in `robotrun --version`.
 
 `ROBOTRUN_CHANNEL=release scripts/desktop.sh …` builds the release app, as
@@ -103,10 +97,11 @@ the packages land in `target/release/bundle/{rpm,deb,appimage}/`.
 
 | Installed | Where |
 | --- | --- |
-| RPM / deb | `/usr/bin/robotrun-desktop`, a `RobotRun` menu entry and icons; remove with `sudo dnf remove robot-run` or `sudo apt remove robot-run` |
+| RPM / deb (built here) | `/usr/bin/robotrun-desktop`, a `RobotRun` menu entry and icons; remove with `sudo dnf remove robot-run` or `sudo apt remove robot-run` |
 | AppImage (desktop.sh) | `~/.local/bin/RobotRun-Dev.AppImage` and `~/.local/share/applications/robotrun-desktop-dev.desktop` (a release build: `RobotRun.AppImage`, `robotrun-desktop.desktop`) |
 | install.sh | `~/.local/share/robotrun-desktop/`, `~/.local/bin/robotrun-desktop` and the same menu entry; remove with `install.sh --uninstall --desktop` |
-| EL9 RPM (release) | `/opt/robotrun-desktop/`, `/usr/bin/robotrun-desktop`, a `RobotRun` menu entry; remove with `sudo dnf remove robotrun-desktop` |
+| RPM (release) | `/opt/robotrun-desktop/`, `/usr/bin/robotrun-desktop`, a `RobotRun` menu entry; remove with `sudo dnf remove robotrun-desktop` |
+| deb (release) | `/usr/bin/robotrun-desktop`, a `RobotRun` menu entry and icons; remove with `sudo apt remove robotrun-desktop` |
 
 ### macOS (.app, .dmg)
 
