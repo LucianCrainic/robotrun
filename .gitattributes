@@ -1,3 +1,0 @@
-# The README's video and its poster: stored in Git LFS.
-docs/media/*.mp4 filter=lfs diff=lfs merge=lfs -text
-docs/media/*.jpg filter=lfs diff=lfs merge=lfs -text
