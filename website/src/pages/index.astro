@@ -1,27 +1,30 @@
 ---
+import type { ComponentProps } from "astro/types";
 import Belief from "../components/Belief.astro";
 import Film from "../components/Film.astro";
+import Features from "../components/Features.astro";
 import Hero from "../components/Hero.astro";
 import Install from "../components/Install.astro";
+import PointList from "../components/Points.astro";
 import Session from "../components/Session.astro";
 import Testers from "../components/Testers.astro";
 import Tour from "../components/Tour.astro";
 import Base from "../layouts/Base.astro";
 import { DISCUSSIONS, ISSUES, link } from "../site";
 
-// Keys: the desktop app's (Settings → Shortcuts) and the terminal app's (ui/keymap.rs).
-const FEATURES = [
-  { name: "Find", text: "Reads your project and shows every suite and test as a tree.", gui: [], tui: [] },
-  { name: "Filter", text: "By name, or by tags such as smoke AND NOT slow.", gui: ["⌘K"], tui: ["/", "f"] },
-  { name: "Review", text: "Shows which tests will run, and the exact command, before it starts.", gui: ["⌘↩"], tui: ["r"] },
-  { name: "Run", text: "One test, a suite, your selection or the whole project.", gui: ["⌘⇧A"], tui: ["t"] },
-  { name: "Monitor", text: "Turns the screen into a live board for the run.", gui: ["M"], tui: ["M"] },
-  { name: "Rerun", text: "Runs only the failures: when you ask, or up to three times by itself.", gui: [], tui: ["F", "A"] },
-  { name: "Merge", text: "Combines a run and its reruns into one result, with one log and report.", gui: [], tui: ["m"] },
-  { name: "History", text: "Keeps past runs with Robot's own log and report. Pin the ones that matter.", gui: [], tui: ["H"] },
-  { name: "Keep going", text: "Close the window and the run goes on. Open it again and you are back in it.", gui: [], tui: ["q", "l"] },
-  { name: "Environments", text: "Finds venv, conda, pyenv, Poetry, Pipenv and Hatch environments.", gui: [], tui: ["e"] },
-  { name: "Override", text: "Sets variables, log level and tags for one run or for all, without touching your files.", gui: [], tui: ["E"] },
+type Points = ComponentProps<typeof PointList>;
+
+const MONITOR: Points["points"] = [
+  { sign: "66%", tone: "accent", name: "How far it is", text: "Every square on the board is a test." },
+  { sign: ["pass", "pass", "now", "muted"], name: "What runs now", text: "The test, its suite and its time." },
+  { sign: "4 failed", tone: "fail", name: "What failed", text: "As soon as Robot Framework reports it." },
+  { sign: "≈ 17:40", name: "When it ends", text: "So you know if there's time for lunch." },
+];
+const TERMINAL: Points["points"] = [
+  { sign: "robotrun", name: "One binary", text: "One file to install, no desktop needed." },
+  { sign: "ssh", tone: "accent", name: "Works over SSH", text: "If the connection drops, the run goes on." },
+  { sign: ["pass", "fail", "pass", "pass", "pass"], name: "The same history", text: "Shared with the desktop app, like your environments." },
+  { sign: ["fail", "skip", "pass", "accent", "text"], name: "Your colors", text: "It follows your terminal's theme." },
 ];
 ---
 
@@ -33,65 +36,44 @@ const FEATURES = [
 
   <section id="see" class="wrap">
     <div class="split">
-      <h2>Readable from the coffee machine</h2>
-      <p>
-        Open the monitor on a spare screen and walk away. It shows how far the run is, what is running now, what failed and when it should end, and it
-        keeps the screen awake. A square is a test.
-      </p>
+      <h2 class="say"><strong>Readable</strong> from the <b>coffee machine</b></h2>
+      <p>Open the monitor on a spare screen and <strong>walk away</strong>. It keeps the screen awake and answers four questions.</p>
     </div>
+    <PointList points={MONITOR} />
     <Film />
   </section>
 
   <section class="wrap">
     <div class="split">
-      <h2>In a window</h2>
-      <p>The desktop app keeps the tests, the run and the failures side by side.</p>
+      <h2 class="say">In a <b class="window">window</b></h2>
+      <p>The <strong>tests</strong>, the <strong>run</strong> and the <strong>failures</strong>, side by side in the desktop app.</p>
     </div>
     <Tour />
   </section>
 
   <section class="wrap">
     <div class="split">
-      <h2>Or in your terminal</h2>
-      <p>
-        The same engine, history and environments in a single binary, so it also works over SSH. This is a recorded session drawn as text. Change the
-        theme of this page and it follows, as it does with your terminal's colors.
-      </p>
+      <h2 class="say">Or in your <b class="prompt">terminal</b></h2>
+      <p>The <strong>same engine</strong> as the desktop app, wherever you have a shell.</p>
     </div>
+    <PointList points={TERMINAL} />
     <Session />
+    <p class="note">A recorded session, drawn as text. Change the theme of this page and it follows.</p>
   </section>
 
   <section class="wrap">
     <div class="split">
-      <h2>The whole feature list</h2>
-      <p>It fits on one screen, and that is the point. These are the things you do with a test suite every day.</p>
+      <h2 class="say">The <strong>whole</strong> <b>feature list</b></h2>
+      <p><strong>Three things</strong> you do every day, and eight that help. It's short, and that is the point.</p>
     </div>
-    <table class="features">
-      <thead>
-        <tr><th scope="col">What</th><th scope="col"><span class="hidden-text">Description</span></th><th scope="col">Desktop</th><th scope="col">Terminal</th></tr>
-      </thead>
-      <tbody>
-        {
-          FEATURES.map(({ name, text, gui, tui }) => (
-            <tr>
-              <th scope="row">{name}</th>
-              <td>{text}</td>
-              {[gui, tui].map((keys) => (
-                <td class="keys">{keys.length ? keys.map((key) => <><kbd>{key}</kbd>{" "}</>) : <span class="muted">{name === "Find" ? "Always there" : "Button"}</span>}</td>
-              ))}
-            </tr>
-          ))
-        }
-      </tbody>
-    </table>
-    <p class="note">On Linux, <kbd>⌘</kbd> is <kbd>Ctrl</kbd>.</p>
+    <Features />
   </section>
 
   <Belief />
 
   <section class="wrap testers">
     <div>
-      <h2>Your system, tested by you</h2>
+      <h2 class="say"><strong>Your system,</strong> tested by <b>you</b></h2>
       <p>
         The next goal is an app that installs and works wherever you test. If yours says “Testers wanted”, install RobotRun, run a real suite and tell us
         what happened. “It just worked” helps too.
@@ -127,44 +109,23 @@ const FEATURES = [
   }
   .split {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    align-items: start;
-    gap: 1rem clamp(2rem, 6vw, 5.5rem);
-    margin-bottom: 2.25rem;
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+    align-items: end;
+    gap: 1rem clamp(2rem, 5vw, 4.5rem);
+    margin-bottom: clamp(2rem, 4vw, 3rem);
+  }
+  .split h2 {
+    font-size: clamp(2.125rem, 1rem + 3.5vw, 3.75rem);
   }
   .split p {
-    max-width: 36rem;
+    max-width: 32rem;
     color: var(--muted);
+    font-size: var(--size-lg);
+    line-height: 1.5;
   }
-  .features {
-    width: 100%;
-    border-collapse: collapse;
-  }
-  .features :is(th, td) {
-    padding: 0.8rem 1.5rem 0.8rem 0;
-    border-bottom: 1px solid var(--border);
-    text-align: start;
-    vertical-align: baseline;
-  }
-  .features thead th {
-    border-color: var(--border-strong);
-    color: var(--muted);
-    font-size: var(--size-sm);
-    font-weight: 500;
-  }
-  .features tbody th {
-    width: 11rem;
-    font-weight: 600;
-  }
-  .features td {
-    color: var(--muted);
-  }
-  .features .keys {
-    width: 7.5rem;
-    padding-inline-end: 0;
+  .split p strong {
     color: var(--text);
-    font-size: var(--size-sm);
-    white-space: nowrap;
+    font-weight: 700;
   }
   .note {
     margin-top: 1rem;
@@ -193,37 +154,6 @@ const FEATURES = [
     .split,
     .testers {
       grid-template-columns: minmax(0, 1fr);
-    }
-  }
-  @media (max-width: 44rem) {
-    .features,
-    .features tbody,
-    .features tr {
-      display: block;
-    }
-    .features thead {
-      display: none;
-    }
-    .features tr {
-      padding-block: 0.9rem;
-      border-bottom: 1px solid var(--border);
-    }
-    .features :is(th, td) {
-      display: block;
-      padding: 0;
-      border: 0;
-    }
-    .features .keys {
-      display: inline-block;
-      width: auto;
-      margin: 0.5rem 1.25rem 0 0;
-    }
-    .features .keys::before {
-      color: var(--muted);
-      content: "Desktop ";
-    }
-    .features .keys + .keys::before {
-      content: "Terminal ";
     }
   }
 </style>

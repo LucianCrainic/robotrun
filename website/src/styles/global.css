@@ -78,6 +78,59 @@ h1 {
 h2 {
   font-size: var(--size-title);
 }
+/* A headline that reads at a glance: its words step back, and the key one is a block. */
+.say {
+  color: var(--muted);
+  font-weight: 500;
+  line-height: 1.22;
+}
+.say :is(strong, b) {
+  color: var(--text);
+  font-weight: 800;
+}
+.say b {
+  position: relative;
+  display: inline-block;
+  padding-inline: 0.12em 0.16em;
+  border-radius: 0.1em;
+  background: var(--accent);
+  color: var(--on-accent);
+  line-height: 1.12;
+}
+/* The word in a window of its own, with a title bar. */
+.say .window {
+  padding-block: 0.3em 0.04em;
+  border-radius: 0.14em;
+  background: linear-gradient(var(--accent) 0.26em, var(--raised) 0);
+  outline: 0.04em solid var(--accent);
+  color: var(--text);
+}
+.say .window::before {
+  content: "";
+  position: absolute;
+  top: 0.08em;
+  left: 0.14em;
+  width: 0.1em;
+  height: 0.1em;
+  border-radius: 50%;
+  background: var(--on-accent);
+  box-shadow: 0.18em 0 var(--on-accent), 0.36em 0 var(--on-accent);
+}
+/* The word at a prompt, with the cursor behind it. */
+.say .prompt {
+  padding-inline: 0;
+  background: none;
+  color: var(--text);
+}
+.say .prompt::after {
+  content: "";
+  display: inline-block;
+  width: 0.52em;
+  height: 1em;
+  margin-inline-start: 0.12em;
+  background: var(--accent);
+  vertical-align: -0.14em;
+}
 p {
   text-wrap: pretty;
 }

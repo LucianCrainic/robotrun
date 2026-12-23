@@ -1,0 +1,285 @@
+---
+// Everything RobotRun does. The three things you do every day come first, told by
+// the same 24 tests; the rest follows. One switch shows the keys of either app:
+// radio buttons and CSS, no script.
+// Keys: the desktop app's (Settings → Shortcuts) and the terminal app's (ui/keymap.rs).
+const TESTS = 24;
+const FAILING = [5, 12, 18];
+const cells = (state: (fails: boolean) => string) => Array.from({ length: TESTS }, (_, i) => state(FAILING.includes(i)));
+
+const DAILY = [
+  { name: "Run", text: "One test, a suite, your selection or the whole project.", result: `${TESTS - FAILING.length} passed, ${FAILING.length} failed`, map: cells((fails) => (fails ? "fail" : "pass")), gui: ["⌘⇧A"], tui: ["t"] },
+  { name: "Rerun", text: "Only what failed: when you ask, or up to three times by itself.", result: `${FAILING.length} tests, not ${TESTS}`, map: cells((fails) => (fails ? "pass again" : "")), gui: [], tui: ["F", "A"] },
+  { name: "Merge", text: "The run and its reruns become one result, with one log and one report.", result: `${TESTS} passed, 1 report`, map: cells(() => "pass"), gui: [], tui: ["m"] },
+];
+const REST = [
+  { name: "Find", text: "Every suite and test of your project, as a tree.", always: true, gui: [], tui: [] },
+  { name: "Filter", text: "By name, or by tags such as smoke AND NOT slow.", gui: ["⌘K"], tui: ["/", "f"] },
+  { name: "Review", text: "What will run, and the exact command, before it starts.", gui: ["⌘↩"], tui: ["r"] },
+  { name: "Monitor", text: "The whole screen becomes a live board for the run.", gui: ["M"], tui: ["M"] },
+  { name: "Keep going", text: "Close the window and the run goes on. Open it again and you are back in it.", gui: [], tui: ["q", "l"] },
+  { name: "History", text: "Past runs with Robot's own log and report. Pin the ones that matter.", gui: [], tui: ["H"] },
+  { name: "Environments", text: "Finds venv, conda, pyenv, Poetry, Pipenv and Hatch.", gui: [], tui: ["e"] },
+  { name: "Override", text: "Variables, log level and tags for one run or all, without touching your files.", gui: [], tui: ["E"] },
+];
+const APPS = ["gui", "tui"] as const;
+---
+
+<div class="features">
+  <fieldset>
+    <legend>Show the keys of the</legend>
+    <label><input type="radio" name="keys" value="gui" checked />Desktop app</label>
+    <label><input type="radio" name="keys" value="tui" />Terminal app</label>
+  </fieldset>
+  <ol>
+    {
+      DAILY.map(({ name, text, result, map, ...keys }) => (
+        <li class={name.toLowerCase()}>
+          <div class="map" aria-hidden="true">{map.map((state) => <i class={state} />)}</div>
+          <p class="result">{result}</p>
+          <div class="name">
+            <h3>{name}</h3>
+            {APPS.map((app) => <span class={app}>{keys[app].length ? keys[app].map((key) => <kbd>{key}</kbd>) : "Button"}</span>)}
+          </div>
+          <p>{text}</p>
+        </li>
+      ))
+    }
+  </ol>
+  <ul>
+    {
+      REST.map(({ name, text, always, ...keys }) => (
+        <li>
+          <div class="name">
+            <h3>{name}</h3>
+            {APPS.map((app) => <span class={app}>{keys[app].length ? keys[app].map((key) => <kbd>{key}</kbd>) : always ? "Always on" : "Button"}</span>)}
+          </div>
+          <p>{text}</p>
+        </li>
+      ))
+    }
+  </ul>
+  <p class="note gui">On Linux, <kbd>⌘</kbd> is <kbd>Ctrl</kbd>.</p>
+</div>
+
+<style>
+  .features:has([value="gui"]:checked) .tui,
+  .features:has([value="tui"]:checked) .gui {
+    display: none;
+  }
+  .features:has([value="tui"]:checked) .note {
+    display: block;
+    visibility: hidden;
+  }
+  fieldset {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: end;
+    width: fit-content;
+    margin: 0 0 1rem auto;
+    padding: 3px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-card);
+    background: var(--sunken);
+    font-size: var(--size-sm);
+  }
+  legend {
+    float: inline-start;
+    padding-inline: 0.8rem 0.6rem;
+    color: var(--muted);
+  }
+  label {
+    display: flex;
+    align-items: center;
+    min-height: 2.5rem;
+    padding-inline: 0.9rem;
+    border-radius: var(--radius-row);
+    color: var(--muted);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  label:hover {
+    color: var(--text);
+  }
+  label:has(:checked) {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  label:has(:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  ol,
+  ul {
+    display: grid;
+    padding: 0;
+    list-style: none;
+  }
+  /* One flow: the failures of the first are the tests of the second. */
+  ol {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    border: 1px solid var(--border-strong);
+    border-radius: calc(var(--radius) * 1.4);
+    background: var(--surface);
+    box-shadow: 0 1px 2px var(--shadow), 0 24px 48px -20px var(--shadow);
+  }
+  ol li {
+    position: relative;
+    padding: clamp(1.25rem, 2.4vw, 2rem);
+    background: linear-gradient(var(--tint, transparent), transparent 60%);
+  }
+  ol li:first-child {
+    border-start-start-radius: inherit;
+  }
+  ol li + li {
+    border-inline-start: 1px solid var(--border-strong);
+  }
+  ol li + li::before {
+    content: "→" / "";
+    position: absolute;
+    top: 4.6rem;
+    inset-inline-start: -1.25rem;
+    display: grid;
+    place-items: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-card);
+    background: var(--raised);
+    font: 700 1.125rem / 1 var(--font-mono);
+  }
+  .rerun {
+    --tint: var(--accent-soft);
+  }
+  .merge {
+    --tint: var(--pass-soft);
+    border-radius: 0 calc(var(--radius) * 1.4) 0 0;
+  }
+  .map {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    gap: 0.3rem;
+    max-width: min(17rem, 100% - 1.5rem);
+    margin-inline: auto;
+  }
+  i {
+    aspect-ratio: 1;
+    border: 1.5px dashed var(--border-strong);
+    border-radius: 0.3rem;
+  }
+  .pass,
+  .fail {
+    border: 0;
+    background: var(--pass);
+  }
+  .fail {
+    background: var(--fail);
+  }
+  .again {
+    outline: 2px solid var(--pass);
+    outline-offset: 2px;
+  }
+  .result {
+    margin-block: 0.9rem 1.4rem;
+    font: 600 var(--size-sm) / 1.4 var(--font-mono);
+    letter-spacing: -0.02em;
+    text-align: center;
+  }
+  .name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.25rem 0.75rem;
+  }
+  .name span {
+    color: var(--muted);
+    font-size: var(--size-sm);
+  }
+  kbd {
+    color: var(--text);
+  }
+  kbd + kbd {
+    margin-inline-start: 0.25rem;
+  }
+  h3 {
+    font: 750 1.25rem / 1.3 var(--font-mono);
+    letter-spacing: -0.045em;
+  }
+  ol h3 {
+    font-size: clamp(1.75rem, 1.2rem + 1.4vw, 2.375rem);
+    font-weight: 800;
+  }
+  li > p:last-child {
+    margin-top: 0.35rem;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+  ul {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1.75rem clamp(1.25rem, 2.4vw, 2rem);
+    margin-top: 2.25rem;
+  }
+  ul li {
+    padding-top: 0.9rem;
+    border-top: 2px solid var(--border-strong);
+  }
+  ul li > p:last-child {
+    font-size: var(--size-sm);
+  }
+  .note {
+    margin-top: 1.5rem;
+    color: var(--muted);
+    font-size: var(--size-sm);
+  }
+  @media (max-width: 60rem) {
+    ul {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 48rem) {
+    ol {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    ol li {
+      padding-block: 2.25rem;
+    }
+    ol li + li {
+      border-block-start: 1px solid var(--border-strong);
+      border-inline-start: 0;
+    }
+    ol li + li::before {
+      top: -1.25rem;
+      inset-inline-start: calc(50% - 1.25rem);
+      rotate: 90deg;
+    }
+    .merge {
+      border-radius: 0;
+    }
+  }
+  @media (max-width: 34rem) {
+    fieldset {
+      width: 100%;
+      justify-content: stretch;
+    }
+    legend {
+      width: 100%;
+      padding-block: 0.25rem;
+    }
+    label {
+      flex: 1;
+      justify-content: center;
+      min-height: 2.75rem;
+    }
+    ul {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>
