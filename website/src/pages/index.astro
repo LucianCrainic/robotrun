@@ -2,8 +2,8 @@
 import Film from "../components/Film.astro";
 import Hero from "../components/Hero.astro";
 import Install from "../components/Install.astro";
-import Logo from "../components/Logo.astro";
 import Session from "../components/Session.astro";
+import Stack from "../components/Stack.astro";
 import Testers from "../components/Testers.astro";
 import Tour from "../components/Tour.astro";
 import Base from "../layouts/Base.astro";
@@ -90,14 +90,14 @@ const FEATURES = [
   <section class="belief">
     <div class="wrap">
       <div>
-        <h2>No test suites, no RobotRun.</h2>
+        <h2>No test suites, no&nbsp;RobotRun.</h2>
         <p>
-          Robot Framework does the testing. RobotRun is the screen and the buttons on top of it, and it stays that small on purpose. Big features are
-          discussed before they are built, and most of the work goes into making the current ones solid everywhere.
+          RobotRun is a small layer on top of the work you already did, and it stays small on purpose. Big features are discussed before they are built.
+          Most of the effort goes into making the current ones solid everywhere.
         </p>
-        <a class="btn" href={link("philosophy/")}>Read the philosophy and roadmap</a>
+        <a class="more" href={link("philosophy/")}>Read the philosophy and roadmap <span aria-hidden="true">→</span></a>
       </div>
-      <Logo scale={24} />
+      <Stack />
     </div>
   </section>
 
@@ -207,12 +207,12 @@ const FEATURES = [
   }
   .belief .wrap {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
     align-items: center;
-    gap: clamp(2rem, 6vw, 5.5rem);
+    gap: clamp(2.5rem, 7vw, 6.5rem);
   }
   .belief h2 {
-    font-size: clamp(2rem, 1.1rem + 3.6vw, 3.75rem);
+    font-size: clamp(2.25rem, 1rem + 3.6vw, 4.25rem);
   }
   .belief p {
     max-width: 38rem;
@@ -220,15 +220,28 @@ const FEATURES = [
     font-size: var(--size-lg);
     line-height: 1.55;
   }
-  .belief .btn {
-    border-color: transparent;
+  .more {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-height: 3.5rem;
+    padding-inline: 1.5rem;
+    border-radius: var(--radius-card);
+    background: var(--on-accent);
+    color: var(--accent);
+    font-size: var(--size-base);
+    font-weight: 650;
+    text-decoration: none;
+  }
+  .more span {
+    font-family: var(--font-mono);
+    transition: translate 160ms;
+  }
+  .more:hover span {
+    translate: 0.3rem;
   }
   .belief :focus-visible {
     outline-color: var(--on-accent);
-  }
-  .belief :global(svg) {
-    height: auto;
-    max-width: 26vw;
   }
   .testers {
     display: grid;
@@ -255,11 +268,6 @@ const FEATURES = [
     }
     .belief .wrap {
       grid-template-columns: minmax(0, 1fr);
-    }
-    .belief :global(svg) {
-      width: 8.75rem;
-      max-width: none;
-      order: -1;
     }
   }
   @media (max-width: 44rem) {

@@ -1,5 +1,5 @@
 ---
-import { link, REPO } from "../site";
+import { link, REPO, VERSION } from "../site";
 import Icon from "./Icon.astro";
 import Logo from "./Logo.astro";
 
@@ -17,6 +17,7 @@ const THEMES = ["system", "light", "dark"] as const;
     <a class="brand" href={link()} aria-label="RobotRun, home">
       <span class="tile"><Logo /></span>RobotRun
     </a>
+    <a class="version" href={`${REPO}/releases`} aria-label={`Version ${VERSION}, all releases`}>v{VERSION}</a>
     <nav aria-label="Main" id="nav">
       {
         NAV.map(({ href, root, label }) => (
@@ -75,7 +76,7 @@ const THEMES = ["system", "light", "dark"] as const;
     position: sticky;
     top: 0;
     z-index: 10;
-    background: color-mix(in srgb, var(--canvas) 84%, transparent);
+    background: color-mix(in srgb, var(--canvas) 95%, transparent);
     backdrop-filter: blur(14px);
     border-bottom: 1px solid var(--border);
   }
@@ -89,10 +90,24 @@ const THEMES = ["system", "light", "dark"] as const;
     display: flex;
     align-items: center;
     gap: 0.6rem;
-    margin-inline-end: auto;
     color: var(--text);
     font-weight: 650;
     text-decoration: none;
+  }
+  .version {
+    margin-inline: -0.75rem auto;
+    padding: 0.12rem 0.5rem;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    border-radius: var(--radius-row);
+    background: var(--accent-soft);
+    color: var(--text);
+    font: 600 0.8125rem / 1.5 var(--font-mono);
+    letter-spacing: -0.02em;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .version:hover {
+    border-color: var(--accent);
   }
   .tile {
     display: grid;
@@ -166,6 +181,9 @@ const THEMES = ["system", "light", "dark"] as const;
     .bar {
       gap: 1rem;
     }
+    .version {
+      margin-inline-start: -0.5rem;
+    }
     .menu {
       display: grid;
     }
@@ -188,6 +206,18 @@ const THEMES = ["system", "light", "dark"] as const;
     }
     nav a {
       font-size: var(--size-base);
+    }
+  }
+  /* No room beside the version: the theme switch moves into the menu. */
+  @media (max-width: 24rem) {
+    .themes {
+      position: absolute;
+      top: calc(100% + 0.75rem);
+      inset-inline-end: var(--gutter);
+      visibility: hidden;
+    }
+    .bar:has(.menu[aria-expanded="true"]) .themes {
+      visibility: visible;
     }
   }
 </style>
