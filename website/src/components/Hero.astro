@@ -43,7 +43,7 @@ const filled = new Set(PIXELS.map(({ x, y }) => `${x},${y}`));
 const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => ({ x, y }))).filter(({ x, y }) => !filled.has(`${x},${y}`));
 ---
 
-<section class="hero wrap" data-phase="free" data-failing={FAILING.join()}>
+<section class="hero wrap" data-phase="free" data-failures data-failing={FAILING.join()}>
   <script is:inline>
     // Before the first paint, so that the story does not start with its end.
     if (!matchMedia("(prefers-reduced-motion: reduce)").matches) document.currentScript.parentElement.dataset.phase = "busy";
@@ -98,9 +98,14 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
           {EYES.map(({ x, y }) => <i class="eye" style={`grid-area:${y + 1}/${x + 1}`} />)}
         </div>
       </div>
-      <b>RobotRun</b>
-      <div class="status">
-        <p class="result">{total - FAILING.length} passed, {FAILING.length} failed</p>
+      <div class="title">
+        <b>RobotRun</b>
+        <span class="note" aria-hidden="true">Run finished</span>
+      </div>
+      <p class="result hidden-text">{total - FAILING.length} passed, {FAILING.length} failed</p>
+      <div class="score">
+        <p class="passed" aria-hidden="true"><span>{total - FAILING.length}</span> passed</p>
+        <p class="failed" aria-hidden="true"><span>{FAILING.length}</span> failed</p>
         <button class="btn" type="button" hidden><Icon name="rerun" size={16} /><span>Rerun failed</span></button>
       </div>
     </div>
@@ -148,23 +153,35 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
   const status = hero.querySelector(".result")!;
   const button = hero.querySelector("button")!;
   const label = button.querySelector("span")!;
+  const note = hero.querySelector(".note")!;
+  const passed = hero.querySelector(".passed span")!;
+  const failed = hero.querySelector(".failed span")!;
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const sleep = (ms: number) => new Promise((done) => setTimeout(done, still ? 0 : ms));
 
   // One story at a time: a newer one makes the older stop at its next step.
   let story = 0;
   const count = (state: string) => cells.filter((cell) => cell.dataset.s === state).length;
-  /** The headline's progress bar: how much of RobotRun's run is over. */
-  const progress = () => hero.style.setProperty("--over", String(hero.dataset.phase === "free" ? (count("pass") + count("fail")) / cells.length : 0));
+  /** RobotRun's own run, in the headline's progress bar and on the scoreboard. */
+  function progress() {
+    const ours = hero.dataset.phase === "free";
+    const pass = ours ? count("pass") : 0;
+    const fail = ours ? count("fail") : 0;
+    hero.style.setProperty("--over", String((pass + fail) / cells.length));
+    passed.textContent = String(pass);
+    failed.textContent = String(fail);
+    hero.toggleAttribute("data-failures", fail > 0);
+  }
   function begin(phase: string, text: string) {
     hero.dataset.phase = phase;
     delete hero.dataset.done;
     button.disabled = true;
-    status.textContent = text;
+    status.textContent = note.textContent = text;
     return ++story;
   }
-  function settle(text: string, next: string) {
+  function settle(text: string, end: string, next: string) {
     status.textContent = text;
+    note.textContent = end;
     label.textContent = next;
     button.disabled = false;
   }
@@ -224,17 +241,17 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
       if (mine !== story) return;
       if (cell.dataset.s === "idle") await test(cell, 18, mine);
     }
-    if (mine === story) settle(`${count("pass")} passed, ${count("fail")} failed`, "Rerun failed");
+    if (mine === story) settle(`${count("pass")} passed, ${count("fail")} failed`, "Run finished", "Rerun failed");
   }
   async function rerun() {
-    const failed = cells.filter((cell) => cell.dataset.s === "fail");
-    const mine = begin("free", `Rerunning ${failed.length} tests`);
-    for (const cell of failed) {
+    const broken = cells.filter((cell) => cell.dataset.s === "fail");
+    const mine = begin("free", `Rerunning ${broken.length} tests`);
+    for (const cell of broken) {
       await test(cell, 420, mine, "pass");
       if (mine !== story) return;
     }
     hero.dataset.done = "";
-    settle(`${cells.length} passed, merged`, "Play again");
+    settle(`${cells.length} passed, merged`, "Merged into one result", "Play again");
   }
 
   button.hidden = false;
@@ -245,7 +262,8 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
     else if (still) {
       for (const cell of cells) cell.dataset.s = result.get(cell);
       delete hero.dataset.done;
-      settle(`${count("pass")} passed, ${count("fail")} failed`, "Rerun failed");
+      progress();
+      settle(`${count("pass")} passed, ${count("fail")} failed`, "Run finished", "Rerun failed");
     } else apart();
   });
 
@@ -620,20 +638,70 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
     background: var(--pass);
     opacity: 0;
   }
-  .status {
+  .title {
     display: flex;
-    align-items: center;
+    align-items: baseline;
     justify-content: space-between;
-    gap: 0.75rem;
+    gap: 1rem;
     width: 100%;
-    min-height: 2.75rem;
-    margin-top: 0.75rem;
   }
-  .result {
-    font-family: var(--font-mono);
-    font-size: 0.875rem;
-    line-height: 1.35;
-    white-space: nowrap;
+  .note {
+    flex: 1;
+    text-align: end;
+    color: var(--muted);
+    font-size: var(--size-sm);
+  }
+  .score {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem 1.35rem;
+    width: 100%;
+    margin-top: 0.5rem;
+    padding: 0.7rem 0.75rem 0.7rem 1.1rem;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: 0 12px 28px -14px var(--shadow);
+  }
+  .score p {
+    color: var(--muted);
+    font-size: var(--size-sm);
+    font-weight: 600;
+    line-height: 1.2;
+    text-align: start;
+  }
+  .score p span {
+    display: block;
+    color: var(--tone);
+    font: 800 2.375rem / 1 var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.06em;
+  }
+  /* Room for three digits, so that nothing moves while they count. */
+  .passed {
+    min-width: 4rem;
+    --tone: var(--pass);
+  }
+  .failed {
+    min-width: 2.75rem;
+    --tone: var(--muted);
+  }
+  [data-failures] .failed {
+    --tone: var(--fail);
+  }
+  /* The other tools' runs are not on this board. */
+  [data-phase="busy"] .passed {
+    --tone: var(--muted);
+  }
+  .score .btn {
+    flex: 1;
+    min-width: 8.75rem;
+  }
+  [data-failures] .score .btn:not(:disabled) {
+    border-color: transparent;
+    background: var(--accent);
+    color: var(--on-accent);
   }
   .btn:disabled {
     opacity: 0;
@@ -660,16 +728,16 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
   /* On a laptop's screen, the message is in view without scrolling. */
   @media (min-width: 60.01rem) and (max-height: 60rem) {
     .hero {
-      padding-top: 1.75rem;
+      padding-top: 1.25rem;
     }
     h1 {
       font-size: clamp(2.25rem, min(9.6vw, 9.3vh), 6.25rem);
     }
     .stage {
-      margin-top: 1rem;
+      margin-top: 1.25rem;
     }
     .windows {
-      margin-top: 1.25rem;
+      margin-top: 1rem;
     }
   }
 
