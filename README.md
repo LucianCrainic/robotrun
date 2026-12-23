@@ -93,8 +93,8 @@ The workspace's default members are the engine and the TUI, so a plain
 `cargo` command builds only these two.
 
 ```sh
-# Development: debug build, run against the bundled example suite
-cargo run -- examples/demo
+# Development: debug build, run against the demo suite the tests use
+cargo run -- crates/robotrun-core/tests/fixtures/demo
 cargo test
 
 # Release: optimized binary at target/release/robotrun
@@ -116,10 +116,10 @@ Rust code.
 ```sh
 # Development: build the UI once, then run a debug build in a window
 (cd crates/robotrun-desktop && pnpm install && pnpm build)
-cargo run -p robotrun-desktop -- examples/demo
+cargo run -p robotrun-desktop -- crates/robotrun-core/tests/fixtures/demo
 
 # Development with hot reload: backend on :7878, UI on :5173
-cargo run -p robotrun-desktop --features web --bin robotrun-web -- examples/demo
+cargo run -p robotrun-desktop --features web --bin robotrun-web -- crates/robotrun-core/tests/fixtures/demo
 (cd crates/robotrun-desktop && pnpm dev)
 ```
 

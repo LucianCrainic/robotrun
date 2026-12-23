@@ -101,17 +101,17 @@ and by hand:
    window has loaded the UI (`packaging/verify/desktop-macos.sh`).
 7. **verify-linux**: in **Rocky Linux 9** (x86_64 and aarch64) containers,
    as a normal user (not root, which can read any directory) with a copy of
-   `examples/demo` and its own `.venv` (Robot Framework from PyPI): installs
-   the TUI and the desktop app with `install.sh` from the built files, checks
-   that every library and symbol of the desktop app resolves, starts it on a
-   virtual display until its window loads the UI, then runs every demo test
-   through it with that `.venv`, as the UI would
-   (`packaging/verify/desktop-linux.sh`, `drive-run.py`). It uninstalls,
-   installs the TUI RPM with dnf, checks that dnf refuses the native desktop
-   RPM, then installs the EL9 desktop RPM with dnf, checks that every file is
-   readable by all users, starts it and runs the tests the same way and
-   removes it. In **Fedora** it installs the native desktop RPM with dnf,
-   starts it and runs the tests.
+   the demo project (`crates/robotrun-core/tests/fixtures/demo`) and its own
+   `.venv` (Robot Framework from PyPI): installs the TUI and the desktop app
+   with `install.sh` from the built files, checks that every library and
+   symbol of the desktop app resolves, starts it on a virtual display until
+   its window loads the UI, then runs every demo test through it with that
+   `.venv`, as the UI would (`packaging/verify/desktop-linux.sh`,
+   `drive-run.py`). It uninstalls, installs the TUI RPM with dnf, checks that
+   dnf refuses the native desktop RPM, then installs the EL9 desktop RPM with
+   dnf, checks that every file is readable by all users, starts it and runs
+   the tests the same way and removes it. In **Fedora** it installs the native
+   desktop RPM with dnf, starts it and runs the tests.
 8. **publish** (tags only): uploads everything with `SHA256SUMS` and
    `install.sh` to a GitHub release whose notes
    (`packaging/release-notes.md`) give the install commands. A tag with a `-`

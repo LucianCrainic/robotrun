@@ -3,7 +3,7 @@ use std::path::Path;
 
 #[tokio::test]
 async fn discover_finds_the_demo_project() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/demo");
     let project = startup::discover(&root, true).await.unwrap();
     assert_eq!(project.root, root.canonicalize().unwrap());
     assert_eq!(project.tests.len(), 11);

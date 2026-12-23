@@ -40,8 +40,8 @@ crates/robotrun-gui/        package robotrun-gui (bin `robotrun-gui` + lib for v
 `cargo install robotrun` still installs the TUI. Core and CLI keep `rust-version = "1.88"`.
 The GUI declares its own MSRV (D9). `[profile.release]` moves to the workspace root.
 Each publishable crate carries `LICENSE` as a symlink to the root file (cargo packages
-the target) and `readme = "../../README.md"`. The demo project stays at the repo root
-(`examples/demo`); crate tests reach it via `CARGO_MANIFEST_DIR/../../examples/demo`.
+the target) and `readme = "../../README.md"`. The demo project is a fixture of the core
+crate (`crates/robotrun-core/tests/fixtures/demo`), which the CLI crate's tests share.
 
 ### D2. Phase 1 and Phase 2 are merged (deviation from the brief)
 
@@ -360,8 +360,8 @@ Both were removed in Phase 4 (§12).
 
 ## 6. Test plan
 
-Inventory: `docs/adr/test-inventory.md` lists every test (from `cargo test -- --list`)
-at each gate with its new path. The count only goes up. Baseline: 97 tests, all
+Every test (from `cargo test -- --list`) was tracked at each gate with its new path.
+The count only goes up. Baseline: 97 tests, all
 passing with Robot Framework 7.5.1 (`ROBOTRUN_TEST_PYTHON` set; nothing skipped).
 
 - **Phase 0** — characterization tests against the untouched code: `characterize_*` in
@@ -385,11 +385,11 @@ passing with Robot Framework 7.5.1 (`ROBOTRUN_TEST_PYTHON` set; nothing skipped)
   (handle that won is cancelled → `Finished{cancelled}`); cancel during run;
   refresh ok/failure; shutdown reaps a running child; shutdown waits for a pending
   launch; unit tests in `engine.rs` with an injected launcher for `StartLost`/`RunLost`;
-  one core end-to-end on `examples/demo` (discover → select → plan → run → associated).
+  one core end-to-end on the demo project (discover → select → plan → run → associated).
   Race/shutdown tests run 20× in a loop at the gate.
 - **Phase 4** — CLI: key → `Command` mapping tests per documented shortcut; TestBackend
   render tests (all views/panes/overlays/dialogs; 120×35, 70×20, 38×12, 15×5); PTY
-  tests incl. quit during run; e2e with real robot on `examples/demo` (filter, select,
+  tests incl. quit during run; e2e with real robot on the demo project (filter, select,
   review, run, cancel, rerun failed) asserting screen + output dir; snapshot SVG diff.
 - **Phase 5** — GUI view-model unit tests; headless GPUI tests if supported (§9);
   runtime-bridge test; TUI↔GUI parity test (same scenario → same `Command` sequence,
@@ -524,8 +524,7 @@ re-exports are gone; `robotrun-cli/src` calls no `filter::parse`, `planner::plan
 `runner` (only `Filter::compile` for `--list`). The loop shuts the engine down on every
 exit path, error paths included, before the terminal is restored.
 
-Evidence: 253 tests outside the GUI (236 Gate 3 names all present, 17 new, none skipped;
-see test-inventory.md); a keymap table (163 cases, 13 contexts) cross-checked against the
+Evidence: 253 tests outside the GUI (236 Gate 3 names all present, 17 new, none skipped); a keymap table (163 cases, 13 contexts) cross-checked against the
 help screen and every shortcut bar; a render matrix (13 states × 4 sizes); end-to-end
 tests through the keymap against real Robot (filter → select → review → run → rerun
 failures; cancel of a `Sleep 60s` test, reaped well under 30 s); PTY tests 10/10; the
@@ -551,7 +550,7 @@ engine runs on a background Tokio runtime (§7). 25 tests: 11 view-model unit te
 test, 3 bridge tests, 8 headless `TestAppContext` tests and 2 parity tests.
 
 `tests/parity.rs` plays one scenario through both front-ends (TUI keys through
-`App::map_key`, GUI actions through `map_action`) on examples/demo with simulated engine
+`App::map_key`, GUI actions through `map_action`) on the demo project with simulated engine
 events: tag filter `smoke OR unstable`, select two tests, review and run, one failure,
 rerun the failure. After collapsing consecutive `SetFilterField` edits of one field (the
 TUI types per key), the command sequences are identical, the `Start` plans are equal
@@ -559,7 +558,7 @@ except the timestamped output directory, and a projection of the whole observabl
 session state is equal after every step. A deliberately wrong GUI edit made it fail with
 both command lists printed.
 
-Manual smoke on macOS 26: `robotrun-gui examples/demo` opens a 1280×832 window with the
+Manual smoke on macOS 26: `robotrun-gui` on the demo project opens a 1280×832 window with the
 header, filters, actions, the three-suite tree, the inspector tabs and the status bar; no
 stderr output. Not verified locally: Linux (CI `gui` job only) and Windows (unsupported
 by GPUI 0.2.2, no CI job).

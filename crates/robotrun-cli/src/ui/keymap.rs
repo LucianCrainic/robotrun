@@ -108,7 +108,7 @@ impl Key {
             Key::AnyChar => !ctrl && !alt && matches!(event.code, KeyCode::Char(_)),
         }
     }
-    /// A key event that matches this key (tests and examples).
+    /// A key event that matches this key (for tests).
     pub fn event(self) -> KeyEvent {
         match self {
             Key::Char(c) => KeyEvent::from(KeyCode::Char(c)),

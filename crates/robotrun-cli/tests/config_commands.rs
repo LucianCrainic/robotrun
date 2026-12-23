@@ -60,7 +60,7 @@ fn write(path: &Path, text: &str) {
 }
 fn demo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/demo")
+        .join("../robotrun-core/tests/fixtures/demo")
         .canonicalize()
         .unwrap()
 }

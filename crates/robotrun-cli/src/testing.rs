@@ -112,7 +112,7 @@ pub fn disk(files: &[(&str, &str)]) -> (TempDir, App) {
 pub const THREE: &str =
     "*** Test Cases ***\nOne\n    No Operation\nTwo\n    No Operation\nThree\n    No Operation\n";
 pub fn demo_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../robotrun-core/tests/fixtures/demo")
 }
 pub fn demo() -> App {
     app_for(discover(&demo_path(), true).unwrap())

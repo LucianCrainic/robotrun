@@ -19,12 +19,12 @@ Ratatui TUI + clap CLI        robotrun-desktop (Tauri window) or robotrun-web (b
 ## Repository layout
 
 ```text
-crates/robotrun-core      the engine (library)
+crates/robotrun-core      the engine (library); tests/fixtures/demo is the Robot project
+                          the core and TUI tests and the release checks run
 crates/robotrun-cli       the terminal UI, package `robotrun`
 crates/robotrun-desktop   the graphical front-end: server library, React UI (ui/),
                           the desktop app and robotrun-web
-docs/                     guides, ADRs (adr/), screen designs (design/), logo sources (brand/)
-examples/                 demo projects: demo/ (quick), live/ (slow, for live views)
+docs/                     guides, ADRs (adr/), the TUI's screen design (design/), logo sources (brand/)
 scripts/                  developer and CI helpers: desktop.sh (build and install the
                           desktop app), check-versions.sh, brand.py (logo and icons)
 packaging/linux/          the RHEL 9-compatible app directory and EL9 RPM
@@ -93,4 +93,4 @@ CLI args + global config.toml → Config (+ raw [tui]) → read-only discovery �
 
 ## Tests
 
-Core tests cover business logic without a terminal, compare static metadata with Robot's native model, and compare planned identities with real execution artifacts; `end_to_end` tests wire `Session` and `Engine` against a real Robot run. ADR 0002 features have their own suites: `configuration` (merging, paths, `file:line: key` errors), `state`, `environments` (fake directory trees, resolution order, the prompt), `history`, `merge` (real `rebot --merge`: later results replace earlier ones, sources oldest first), `syntax` and `startup`. Tests that start real processes point `HOME` and `XDG_*` at temporary directories, so they never read or write the developer's configuration or state. The TUI is tested through its keymap (table-driven: every binding and every footer key has a case, cross-checked against the help screen), Ratatui's TestBackend over a matrix of states and sizes, the one-home-per-fact invariant test, CLI tests that pin `--help`, configuration commands and overrides, and pseudo-terminal tests of the real binary (`tests/terminal.rs`, with user flows in `tests/flows.rs`). `examples/snapshot.rs` exports deterministic screens as SVG for design reviews. `examples/benchmark.rs` (in `robotrun-cli`) generates fixed-size projects and measures discovery, cached refresh, filtering, first-frame construction, headless startup and peak process RSS.
+Core tests cover business logic without a terminal, compare static metadata with Robot's native model, and compare planned identities with real execution artifacts; `end_to_end` tests wire `Session` and `Engine` against a real Robot run. ADR 0002 features have their own suites: `configuration` (merging, paths, `file:line: key` errors), `state`, `environments` (fake directory trees, resolution order, the prompt), `history`, `merge` (real `rebot --merge`: later results replace earlier ones, sources oldest first), `syntax` and `startup`. Tests that start real processes point `HOME` and `XDG_*` at temporary directories, so they never read or write the developer's configuration or state. The TUI is tested through its keymap (table-driven: every binding and every footer key has a case, cross-checked against the help screen), Ratatui's TestBackend over a matrix of states and sizes, the one-home-per-fact invariant test, CLI tests that pin `--help`, configuration commands and overrides, and pseudo-terminal tests of the real binary (`tests/terminal.rs`, with user flows in `tests/flows.rs`).

@@ -75,7 +75,7 @@ macro_rules! demo {
     ($name:literal) => {
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../examples/demo/",
+            "/tests/fixtures/demo/",
             $name
         ))
     };

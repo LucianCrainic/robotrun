@@ -125,8 +125,9 @@ sources and Vite config are in `ui/`.
 
 ```bash
 cd crates/robotrun-desktop && pnpm install && pnpm build   # UI → ui/dist, embedded at compile time
-cargo run -p robotrun-desktop -- examples/demo             # debug build in a window
-cargo run -p robotrun-desktop --features web --bin robotrun-web -- examples/demo --open   # in the browser
+demo=crates/robotrun-core/tests/fixtures/demo                    # or any Robot Framework project
+cargo run -p robotrun-desktop -- $demo                     # debug build in a window
+cargo run -p robotrun-desktop --features web --bin robotrun-web -- $demo --open   # in the browser
 ```
 
 The UI bundle is embedded into both binaries at compile time, so a release
@@ -141,7 +142,7 @@ binary Cargo builds, ship only `robotrun-desktop`.
 ### UI development with hot reload
 
 ```bash
-cargo run -p robotrun-desktop --features web --bin robotrun-web -- examples/demo   # backend on :7878
+cargo run -p robotrun-desktop --features web --bin robotrun-web -- crates/robotrun-core/tests/fixtures/demo   # backend on :7878
 cd crates/robotrun-desktop && pnpm dev                              # UI on :5173, proxies /ws and /runs
 ```
 
@@ -156,16 +157,6 @@ your settings and history alone.
 ```bash
 cargo build -p robotrun-desktop --features web --bin robotrun-web
 cd crates/robotrun-desktop && pnpm build && pnpm test
-```
-
-### Smoke test
-
-With `robotrun-web` running on a fast suite, this runs it, switches to
-another project and back, runs again, and checks the console, statuses,
-artifacts and the server's origin and path guards:
-
-```bash
-node crates/robotrun-desktop/ui/scripts/smoke.mjs 7878 examples/live
 ```
 
 ## Features
