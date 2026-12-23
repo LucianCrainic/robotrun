@@ -9,7 +9,7 @@
   <img src="https://img.shields.io/badge/TypeScript-7-28544F" alt="TypeScript 7">
   <img src="https://img.shields.io/badge/Tauri-2-28544F" alt="Tauri 2">
   <img src="https://img.shields.io/badge/Robot%20Framework-7.x-28544F" alt="Robot Framework 7.x">
-  <img src="https://img.shields.io/badge/version-0.2.0-355F80" alt="Version 0.2.0">
+  <img src="https://img.shields.io/badge/version-0.3.0-355F80" alt="Version 0.3.0">
   <img src="https://img.shields.io/badge/status-heavy%20development-785518" alt="Status: heavy development">
 </p>
 
@@ -56,14 +56,10 @@ It comes as two apps that share the same engine, run history and environments:
 
 ## 📦 Packaging status
 
-> [!IMPORTANT]
-> **No version is published yet.** Until the first release, build RobotRun from
-> source: [TUI](#build-the-tui-for-release) or [GUI](#build-the-gui-for-release).
-
 | Where | Systems | 💻 TUI | 🪟 GUI |
 | --- | --- | --- | --- |
 | Source code | Linux, macOS | ✅ Available | ✅ Available |
-| GitHub Releases and the installer script | Linux, macOS | 🚧 Planned | 🚧 Planned |
+| GitHub Releases and the installer script | Linux, macOS | ✅ [![TUI release](https://img.shields.io/github/v/release/LucianCrainic/robotrun?filter=tui-v*&label=release&color=355F80)](https://github.com/LucianCrainic/robotrun/releases?q=tui-v) | ✅ [![GUI release](https://img.shields.io/github/v/release/LucianCrainic/robotrun?filter=gui-v*&label=release&color=355F80)](https://github.com/LucianCrainic/robotrun/releases?q=gui-v) |
 | Homebrew | macOS, Linux (TUI only) | 🚧 Planned | 🚧 Planned |
 | dnf, from COPR | Fedora, RHEL / Rocky / Alma 9 and 10 | 🚧 Planned | 🚧 Planned |
 | Cargo, from crates.io | Any system with Rust | 🚧 Planned | – |
@@ -91,7 +87,7 @@ cd robotrun
 A build from a checkout is either:
 
 - a **development build** (the default), marked with a `DEV` badge and its
-  commit, such as `0.2.0-dev+<commit>`;
+  commit, such as `0.3.0-dev+<commit>`;
 - a **release build**, when you set `ROBOTRUN_CHANNEL=release`.
 
 ---
@@ -101,8 +97,25 @@ A build from a checkout is either:
 ### Install the TUI
 
 > [!NOTE]
-> These commands work once their channel is marked ✅ in
+> A command works once its channel is marked ✅ in
 > [Packaging status](#-packaging-status).
+
+**Installer script** (Linux, macOS; no sudo), into `~/.local/bin/robotrun`
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh
+```
+
+**Direct download**, from the
+[TUI releases](https://github.com/LucianCrainic/robotrun/releases?q=tui-v)
+(`tui-v…`), for `x86_64` and `aarch64`:
+
+| System | File |
+| --- | --- |
+| macOS (Apple silicon and Intel) | `robotrun-*-macos-universal.tar.gz` |
+| Fedora, RHEL, openSUSE and other RPM systems | `robotrun-*.rpm` |
+| Debian, Ubuntu and other deb systems | `robotrun_*.deb` |
+| Any other Linux | `robotrun-*-linux-*.tar.gz` |
 
 **Homebrew** (macOS, Linux)
 
@@ -124,15 +137,6 @@ sudo dnf install robotrun
 cargo install robotrun --locked
 ```
 
-**Installer script** (Linux, macOS; no sudo), into `~/.local/bin/robotrun`
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh
-```
-
-**Direct download**, from [GitHub Releases](https://github.com/LucianCrainic/robotrun/releases):
-an `.rpm` for any RPM distribution, or a `.tar.gz` for Linux and macOS.
-
 <details>
 <summary><b>Update or remove the TUI</b></summary>
 
@@ -142,6 +146,7 @@ an `.rpm` for any RPM distribution, or a `.tar.gz` for Linux and macOS.
 | dnf | `sudo dnf upgrade robotrun` | `sudo dnf remove robotrun` |
 | Cargo | `cargo install robotrun --locked` | `cargo uninstall robotrun` |
 | Installer script | Run it again | Run it with `sh -s -- --uninstall --tui` |
+| `.rpm` or `.deb` | Install the new one | `sudo dnf remove robotrun` or `sudo apt remove robotrun` |
 
 </details>
 
@@ -177,8 +182,26 @@ ROBOTRUN_CHANNEL=release cargo install --path crates/robotrun-cli --locked
 ### Install the GUI
 
 > [!NOTE]
-> These commands work once their channel is marked ✅ in
+> A command works once its channel is marked ✅ in
 > [Packaging status](#-packaging-status).
+
+**Installer script** (Linux, macOS; no sudo), into `~/Applications/RobotRun.app`
+on macOS, or `~/.local/share/robotrun-desktop` with a menu entry on Linux
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh -s -- --desktop
+```
+
+**Direct download**, from the
+[GUI releases](https://github.com/LucianCrainic/robotrun/releases?q=gui-v)
+(`gui-v…`), for `x86_64` and `aarch64`:
+
+| System | File |
+| --- | --- |
+| macOS (Apple silicon and Intel) | `robotrun-desktop-*.dmg` |
+| Fedora, RHEL / Rocky / Alma 9 and 10, openSUSE | `robotrun-desktop-*.rpm` |
+| Debian 12+, Ubuntu 22.04+ | `robotrun-desktop_*.deb` |
+| Any other Linux with glibc 2.34+ | `robotrun-desktop-*.AppImage` |
 
 **Homebrew** (macOS)
 
@@ -194,23 +217,6 @@ sudo dnf copr enable luciancrainic/robotrun   # once
 sudo dnf install robotrun-desktop
 ```
 
-**Installer script** (Linux, macOS; no sudo), into `~/Applications/RobotRun.app`
-on macOS, or `~/.local/share/robotrun-desktop` with a menu entry on Linux
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh -s -- --desktop
-```
-
-**Direct download**, from [GitHub Releases](https://github.com/LucianCrainic/robotrun/releases):
-
-| System | File |
-| --- | --- |
-| macOS (Apple silicon and Intel) | `.dmg` |
-| Fedora, RHEL 10 | `robotrun-desktop-*.rpm` without `el9` in its name |
-| RHEL / Rocky / Alma 9 | `robotrun-desktop-*.el9.*.rpm` |
-| Debian 12+, Ubuntu 22.04+ | `.deb` |
-| Other Linux with glibc 2.34+ | `robotrun-desktop-*-linux.tar.xz` |
-
 <details>
 <summary><b>Update or remove the GUI</b></summary>
 
@@ -219,6 +225,7 @@ curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/inst
 | Homebrew | `brew upgrade --cask robotrun` | `brew uninstall --cask robotrun` |
 | dnf | `sudo dnf upgrade robotrun-desktop` | `sudo dnf remove robotrun-desktop` |
 | Installer script | Run it again | Run it with `sh -s -- --uninstall --desktop` |
+| `.rpm` or `.deb` | Install the new one | `sudo dnf remove robotrun-desktop` or `sudo apt remove robotrun-desktop` |
 
 </details>
 
@@ -274,7 +281,8 @@ The packages are in `target/release/bundle/`.
   `TARGET=universal-apple-darwin`. Its packages are in
   `target/universal-apple-darwin/release/bundle/`.
 - **RHEL / Rocky / Alma 9**: you can't build the GUI there, because the system
-  has no WebKitGTK 4.1. The published packages will include their own copy.
+  has no WebKitGTK 4.1. The published `.rpm` and `.AppImage` include their own
+  copy.
 
 ---
 

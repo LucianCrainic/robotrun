@@ -1,8 +1,8 @@
 #!/bin/sh
 # RobotRun installer for macOS and Linux: the terminal UI, the desktop app or both.
 #
-# Downloads a release from GitHub, checks its SHA-256 and installs it for the
-# current user (no sudo):
+# Downloads them from their GitHub releases (tui-vX.Y.Z and gui-vX.Y.Z), checks
+# their SHA-256 and installs them for the current user (no sudo):
 #
 #   curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh
 #   curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh -s -- --desktop
@@ -31,7 +31,7 @@ Usage: install.sh [--tui] [--desktop] [--version X.Y.Z] [--bin-dir DIR] [--unins
 
 The desktop app goes to ~/Applications/RobotRun.app on macOS, and to
 ~/.local/share/robotrun-desktop with a menu entry on Linux (any distribution
-with glibc 2.34+, RHEL 9 included: it brings its own WebKitGTK and GTK).
+with glibc 2.34+: it brings its own WebKitGTK and GTK).
 
 Environment: ROBOTRUN_VERSION, ROBOTRUN_BIN_DIR, ROBOTRUN_APP_DIR, ROBOTRUN_DOWNLOAD_URL
 EOF
@@ -85,16 +85,16 @@ if [ "$os" = Darwin ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || ec
     arch=aarch64
 fi
 
+# The files to download, as patterns for the names in a release's SHA256SUMS.
 case $os in
 Linux)
-    tui_asset=robotrun-$arch-unknown-linux-musl.tar.gz
-    # Releases after 0.2.0 ship it as .tar.xz; SHA256SUMS says which (below).
-    desktop_asset=robotrun-desktop-$arch-linux.tar.xz
+    tui_asset="^robotrun-[0-9].*-linux-${arch}[.]tar[.]gz\$"
+    desktop_asset="^robotrun-desktop-[0-9].*-linux-${arch}[.]AppImage\$"
     app_dir=${ROBOTRUN_APP_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/robotrun-desktop}
     ;;
 Darwin)
-    tui_asset=robotrun-$arch-apple-darwin.tar.gz
-    desktop_asset=robotrun-desktop-universal-macos.app.tar.gz
+    tui_asset="^robotrun-[0-9].*-macos-universal[.]tar[.]gz\$"
+    desktop_asset="^robotrun-desktop-[0-9].*-macos-universal[.]dmg\$"
     app_dir=${ROBOTRUN_APP_DIR:-$HOME/Applications}/RobotRun.app
     ;;
 *) die "unsupported system '$os' (RobotRun ships for macOS and Linux)" ;;
@@ -121,46 +121,58 @@ need curl
 need tar
 need mktemp
 
-# Releases are tagged vX.Y.Z. Take the newest stable one rather than GitHub's
-# "latest release"; pre-release tags (with a '-') are skipped.
-if [ -n "$version" ]; then
-    tag=v$version
-elif [ -n "${ROBOTRUN_DOWNLOAD_URL:-}" ]; then
-    tag=local
-else
-    tag=$(curl -fsSL "https://api.github.com/repos/$repo/releases?per_page=100" |
-        grep -o "\"tag_name\": *\"v[0-9][0-9.]*\"" |
-        head -n 1 | sed 's/.*"\([^"]*\)"$/\1/') ||
-        die "cannot list releases of $repo"
-    [ -n "$tag" ] || die "no release found at https://github.com/$repo/releases"
-fi
-
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT INT TERM
-# ROBOTRUN_DOWNLOAD_URL points at a mirror (or a local file:// directory for testing).
-base=${ROBOTRUN_DOWNLOAD_URL:-https://github.com/$repo/releases/download/$tag}
-curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || die "cannot download $base/SHA256SUMS"
+mount=
+stage=
+cleanup() {
+    [ -z "$mount" ] || hdiutil detach -quiet -force "$mount" || true
+    rm -rf "$tmp" ${stage:+"$stage"}
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
 
-# Whether SHA256SUMS lists `$1`.
-listed() { awk -v f="$1" '$2 == f || $2 == "*" f { found = 1 } END { exit !found }' "$tmp/SHA256SUMS"; }
-if [ "$os" = Linux ] && [ -n "$desktop" ] && ! listed "$desktop_asset"; then
-    desktop_asset=${desktop_asset%.tar.xz}.tar.gz
-fi
+# Choose the release of product `$1` (tui or gui): sets $tag, and $base to where
+# its files are. Without --version it is the newest stable one; GitHub's "latest
+# release" is one for the whole repository, not one per product.
+# ROBOTRUN_DOWNLOAD_URL names a mirror or a local file:// directory instead.
+release() {
+    if [ -n "${ROBOTRUN_DOWNLOAD_URL:-}" ]; then
+        tag=$ROBOTRUN_DOWNLOAD_URL
+        base=$ROBOTRUN_DOWNLOAD_URL
+    else
+        if [ -n "$version" ]; then
+            tag=$1-v$version
+        else
+            [ -f "$tmp/releases" ] ||
+                curl -fsSL -o "$tmp/releases" "https://api.github.com/repos/$repo/releases?per_page=100" ||
+                die "cannot list the releases of $repo"
+            # Pre-releases have a '-' after the version, which this skips.
+            tag=$(grep -o "\"tag_name\": *\"$1-v[0-9][0-9.]*\"" "$tmp/releases" |
+                head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')
+            [ -n "$tag" ] || die "no $1 release found at https://github.com/$repo/releases"
+        fi
+        base=https://github.com/$repo/releases/download/$tag
+    fi
+    curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || die "cannot download $base/SHA256SUMS"
+}
 
-# Download `$1` into $tmp and check it against SHA256SUMS.
+# Download the release's file that matches `$1` to `$2`/$asset and check it
+# against SHA256SUMS.
 fetch() {
-    say "downloading $1 ($tag)"
-    curl -fSL --progress-bar -o "$tmp/$1" "$base/$1" || die "cannot download $base/$1"
-    expected=$(awk -v f="$1" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS")
-    [ -n "$expected" ] || die "$1 is not listed in SHA256SUMS"
+    line=$(awk -v pattern="$1" '{ sub(/^[*]/, "", $2) } $2 ~ pattern { print $1, $2; exit }' "$tmp/SHA256SUMS")
+    [ -n "$line" ] || die "$tag has no file for $os on $arch"
+    expected=${line%% *}
+    asset=${line#* }
+    say "downloading $asset ($tag)"
+    curl -fSL --progress-bar -o "$2/$asset" "$base/$asset" || die "cannot download $base/$asset"
     if command -v sha256sum >/dev/null 2>&1; then
-        actual=$(sha256sum "$tmp/$1" | cut -d ' ' -f 1)
+        actual=$(sha256sum "$2/$asset" | cut -d ' ' -f 1)
     elif command -v shasum >/dev/null 2>&1; then
-        actual=$(shasum -a 256 "$tmp/$1" | cut -d ' ' -f 1)
+        actual=$(shasum -a 256 "$2/$asset" | cut -d ' ' -f 1)
     else
         die "need sha256sum or shasum to verify the download"
     fi
-    [ "$actual" = "$expected" ] || die "checksum mismatch for $1 (expected $expected, got $actual)"
+    [ "$actual" = "$expected" ] || die "checksum mismatch for $asset (expected $expected, got $actual)"
 }
 
 # Write an executable `$1` that runs `$2` with the arguments it is given.
@@ -176,33 +188,29 @@ EOF
 mkdir -p "$bin_dir"
 
 if [ -n "$tui" ]; then
-    fetch "$tui_asset"
-    tar -xzf "$tmp/$tui_asset" -C "$tmp"
-    cp "$tmp/${tui_asset%.tar.gz}/robotrun" "$bin_dir/robotrun.new"
+    release tui
+    fetch "$tui_asset" "$tmp"
+    tar -xzf "$tmp/$asset" -C "$tmp"
+    cp "$tmp/${asset%.tar.gz}/robotrun" "$bin_dir/robotrun.new"
     chmod 755 "$bin_dir/robotrun.new"
     mv -f "$bin_dir/robotrun.new" "$bin_dir/robotrun"
     say "installed $bin_dir/robotrun"
 fi
 
 if [ -n "$desktop" ]; then
-    fetch "$desktop_asset"
+    release gui
+    mkdir -p "$(dirname "$app_dir")"
     case $os in
     Linux)
-        # An unpacked AppImage (no FUSE needed) that carries WebKitGTK 4.1,
-        # GTK and libstdc++, which RHEL 9 does not ship new enough.
-        case $desktop_asset in
-        *.xz)
-            need xz
-            tar -xJf "$tmp/$desktop_asset" -C "$tmp" || die "cannot unpack $desktop_asset"
-            ;;
-        *) tar -xzf "$tmp/$desktop_asset" -C "$tmp" || die "cannot unpack $desktop_asset" ;;
-        esac
-        [ -x "$tmp/robotrun-desktop/AppRun" ] || die "$desktop_asset has no robotrun-desktop/AppRun"
-        mkdir -p "$(dirname "$app_dir")"
-        rm -rf "$app_dir.new"
-        mv "$tmp/robotrun-desktop" "$app_dir.new"
+        # Unpack the AppImage instead of running it as it is: that needs no
+        # FUSE. It unpacks itself, so not in /tmp, which may be mounted noexec.
+        stage=$(mktemp -d "$(dirname "$app_dir")/.robotrun-desktop.XXXXXX")
+        fetch "$desktop_asset" "$stage"
+        chmod 755 "$stage/$asset"
+        (cd "$stage" && "./$asset" --appimage-extract >/dev/null) || die "cannot unpack $asset"
+        [ -x "$stage/squashfs-root/AppRun" ] || die "$asset has no AppRun"
         rm -rf "$app_dir"
-        mv "$app_dir.new" "$app_dir"
+        mv "$stage/squashfs-root" "$app_dir"
         launcher "$bin_dir/robotrun-desktop" "$app_dir/AppRun"
         mkdir -p "$(dirname "$menu_entry")" "$(dirname "$menu_icon")"
         cp -L "$app_dir/.DirIcon" "$menu_icon" 2>/dev/null || true
@@ -224,11 +232,13 @@ EOF
         say "installed $app_dir, a RobotRun menu entry and $bin_dir/robotrun-desktop"
         ;;
     Darwin)
-        tar -xzf "$tmp/$desktop_asset" -C "$tmp"
-        [ -d "$tmp/RobotRun.app" ] || die "$desktop_asset has no RobotRun.app"
-        mkdir -p "$(dirname "$app_dir")"
+        fetch "$desktop_asset" "$tmp"
+        mkdir "$tmp/dmg"
+        hdiutil attach -quiet -nobrowse -readonly -mountpoint "$tmp/dmg" "$tmp/$asset" || die "cannot open $asset"
+        mount=$tmp/dmg
+        [ -d "$mount/RobotRun.app" ] || die "$asset has no RobotRun.app"
         rm -rf "$app_dir"
-        mv "$tmp/RobotRun.app" "$app_dir"
+        cp -R "$mount/RobotRun.app" "$app_dir"
         # Not notarized: a copy that was never quarantined opens without a prompt.
         xattr -dr com.apple.quarantine "$app_dir" 2>/dev/null || true
         launcher "$bin_dir/robotrun-desktop" "$app_dir/Contents/MacOS/robotrun-desktop"

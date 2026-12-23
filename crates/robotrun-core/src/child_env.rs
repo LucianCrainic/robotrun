@@ -13,7 +13,7 @@
 //! So a child gets the environment back as it was before the launcher: every
 //! entry under `$APPDIR` is dropped from each variable, a variable left empty
 //! is removed, and so are the launcher's own variables. Outside an app
-//! directory (`APPDIR` unset: macOS, the TUI, Fedora's package) nothing
+//! directory (`APPDIR` unset: macOS, the TUI, the deb) nothing
 //! changes.
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};

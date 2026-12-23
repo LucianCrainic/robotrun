@@ -1,0 +1,161 @@
+# Releases the terminal UI, `robotrun`, for Linux and macOS.
+#
+#   Tag tui-vX.Y.Z   -> build and test every package, then publish the GitHub
+#                       release "RobotRun TUI X.Y.Z".
+#   Push release/**  -> dry run: the packages stay workflow artifacts.
+#   or run manually
+#
+# release-gui.yml does the same for the desktop app. See docs/releasing.md.
+name: Release TUI
+
+on:
+  push:
+    tags: ['tui-v*']
+    branches: ['release/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-tui-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: '11.0'
+  # Without it a build of a checkout is a development build.
+  ROBOTRUN_CHANNEL: release
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The versions agree and, for a tag, CI passed
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release.sh check tui
+
+  # Static binaries, which run on any distribution: .tar.gz, .deb and .rpm.
+  linux:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-latest }
+          - { arch: aarch64, os: ubuntu-24.04-arm }
+    name: linux (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.TARGET }}
+      # A key per workflow: the other one's jobs have the same names, and build
+      # scripts from its newer Ubuntu do not run on 22.04.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: tui
+      - name: Install the build tools
+        run: |
+          sudo apt-get update && sudo apt-get install -y musl-tools
+          cargo install --locked cargo-generate-rpm@0.21.1
+      - name: Build
+        run: |
+          cargo build --release --locked -p robotrun --target "$TARGET"
+          file "target/$TARGET/release/robotrun" | tee /dev/stderr | grep -q static
+          [ "$("target/$TARGET/release/robotrun" --version)" = "robotrun $VERSION" ]
+      - name: Package
+        run: packaging/linux/package-tui.sh "$VERSION" "$TARGET" dist
+      - name: Install and use the packages in containers
+        run: packaging/verify/linux-packages.sh tui dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tui-linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  # One binary for Apple silicon and Intel.
+  macos:
+    needs: check
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: tui
+      - name: Build
+        run: cargo build --release --locked -p robotrun --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - name: Package
+        run: |
+          name=robotrun-$VERSION-macos-universal
+          mkdir -p "dist/$name"
+          lipo -create -output "dist/$name/robotrun" target/{aarch64,x86_64}-apple-darwin/release/robotrun
+          cp README.md LICENSE "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          rm -r "dist/${name:?}"
+      - name: Install and use it with install.sh
+        run: |
+          (cd dist && shasum -a 256 -- * > "$RUNNER_TEMP/sums" && mv "$RUNNER_TEMP/sums" SHA256SUMS)
+          ROBOTRUN_DOWNLOAD_URL="file://$PWD/dist" sh install.sh --tui
+          lipo -info ~/.local/bin/robotrun
+          lipo ~/.local/bin/robotrun -verify_arch arm64 x86_64
+          [ "$(~/.local/bin/robotrun --version)" = "robotrun $VERSION" ]
+          ~/.local/bin/robotrun crates/robotrun-core/tests/fixtures/demo --list > /dev/null
+          rm dist/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tui-macos
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: [check, linux, macos]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tui-*
+          path: dist
+          merge-multiple: true
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release.sh publish tui dist
+      # Opt in with the repository variable PUBLISH_CRATES=true and the secret CARGO_REGISTRY_TOKEN.
+      - name: Publish to crates.io
+        if: vars.PUBLISH_CRATES == 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          for crate in robotrun-core robotrun; do
+            if curl -fsS -o /dev/null -A 'robotrun-release-workflow' \
+                "https://crates.io/api/v1/crates/$crate/$VERSION"; then
+              echo "$crate $VERSION is already on crates.io"
+              continue
+            fi
+            cargo publish --locked -p "$crate"
+          done

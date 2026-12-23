@@ -1,10 +1,11 @@
-# The RobotRun desktop app for RHEL / Rocky / Alma 9, which have no WebKitGTK 4.1:
-# the self-contained app directory (packaging/linux/appdir.sh) under /opt, with
-# a command and a menu entry. Built by packaging/linux/el9-rpm.sh.
+# The RobotRun desktop app for every RPM distribution with glibc 2.34+ (Fedora,
+# RHEL / Rocky / Alma 9 and 10, openSUSE): the self-contained app directory
+# (packaging/linux/appdir.sh) under /opt, with a command and a menu entry.
+# Built by packaging/linux/package-gui.sh, which defines app_dir and pkg_version.
 #
-# The directory carries WebKitGTK 4.1, libsoup 3, GTK, glib, libstdc++ and
-# FreeType, so automatic dependencies are off: it requires only the desktop
-# libraries an AppImage leaves to the system, which RHEL 9 has.
+# The directory carries WebKitGTK 4.1, libsoup 3, GTK and glib, so automatic
+# dependencies are off: it requires only what an AppImage leaves to the system,
+# by library name because package names differ between distributions.
 
 %global debug_package %{nil}
 # Bundled libraries stay as built: no stripping, build-id links or rpath checks.
@@ -17,29 +18,27 @@
 
 Name:           robotrun-desktop
 Version:        %{pkg_version}
-Release:        1%{?dist}
+Release:        1
 Summary:        Explore, filter and run Robot Framework tests (desktop app)
 License:        MIT
 URL:            https://github.com/LucianCrainic/robotrun
-Source0:        robotrun-desktop-%{_arch}-linux.tar.xz
 ExclusiveArch:  x86_64 aarch64
 AutoReqProv:    no
 
-Requires:       glibc >= 2.34
-Requires:       gtk3
-Requires:       mesa-libGL
-Requires:       mesa-libEGL
-Requires:       mesa-libgbm
-Requires:       mesa-dri-drivers
+Requires:       libc.so.6(GLIBC_2.34)(64bit)
+Requires:       libgtk-3.so.0()(64bit)
+Requires:       libGL.so.1()(64bit)
+Requires:       libEGL.so.1()(64bit)
+Requires:       libgbm.so.1()(64bit)
+# Mesa's drivers: Fedora's and RHEL's name, then openSUSE's.
+Requires:       (mesa-dri-drivers or Mesa-dri)
 Recommends:     xdg-utils
-# The Fedora / RHEL 10 package of the same app (system WebKitGTK 4.1).
-Conflicts:      robot-run
 
 %description
 RobotRun discovers Robot Framework suites, filters them by name and tag
 expressions, runs them in the Python environment you pick and keeps every
-run's results, log and report. This build brings its own WebKitGTK 4.1 for
-RHEL 9 and its rebuilds.
+run's results, log and report. It brings its own WebKitGTK, so it also runs on
+distributions that do not ship WebKitGTK 4.1.
 
 %prep
 
@@ -49,7 +48,7 @@ RHEL 9 and its rebuilds.
 mkdir -p %{buildroot}/opt %{buildroot}%{_bindir} \
     %{buildroot}%{_datadir}/applications \
     %{buildroot}%{_datadir}/icons/hicolor/128x128/apps
-tar -xJf %{SOURCE0} -C %{buildroot}/opt
+cp -a %{app_dir} %{buildroot}/opt/robotrun-desktop
 test -x %{buildroot}/opt/robotrun-desktop/AppRun
 
 cat > %{buildroot}%{_bindir}/robotrun-desktop <<'EOF'
@@ -74,7 +73,7 @@ Categories=Development;
 EOF
 
 %files
-# Directories 0755 whatever the archive says: the app runs as every user.
+# Directories 0755 whatever the app directory says: the app runs as every user.
 # Files keep their modes; the libraries' symlinks are always 0777.
 %defattr(-,root,root,0755)
 /opt/robotrun-desktop

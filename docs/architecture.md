@@ -26,13 +26,16 @@ crates/robotrun-desktop   the graphical front-end: server library, React UI (ui/
                           the desktop app and robotrun-web
 docs/                     guides, ADRs (adr/), the TUI's screen design (design/), logo sources (brand/)
 scripts/                  developer and CI helpers: desktop.sh (build and install the
-                          desktop app), check-versions.sh, brand.py (logo and icons)
-packaging/linux/          the RHEL 9-compatible app directory and EL9 RPM
-packaging/verify/         smoke tests the release workflow runs on built packages
-packaging/release-notes.md  the release notes template
+                          desktop app), check-versions.sh, release.sh (the release
+                          workflows' shared steps), brand.py (logo and icons)
+packaging/linux/          the Linux packages: package-tui.sh, and package-gui.sh with the
+                          self-contained app directory of the AppImage and RPM
+packaging/verify/         smoke tests the release workflows run on built packages
+packaging/release-notes-{tui,gui}.md  the release notes templates
 install.sh                the installer (its URL is public: keep it at the root)
-.github/workflows/        ci.yml (every change), release.yml (tags, release/** dry runs)
-.github/actions/setup-ui  pnpm, Node and the UI's dependencies, shared by both workflows
+.github/workflows/        ci.yml (every change), release-tui.yml and release-gui.yml
+                          (tags, release/** dry runs)
+.github/actions/setup-ui  pnpm, Node and the UI's dependencies, shared by the workflows
 ```
 
 ## Data flow

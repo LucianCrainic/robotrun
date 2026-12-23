@@ -3216,7 +3216,7 @@ dependencies = [
 
 [[package]]
 name = "robotrun"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3233,7 +3233,7 @@ dependencies = [
 
 [[package]]
 name = "robotrun-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "ignore",
@@ -3248,7 +3248,7 @@ dependencies = [
 
 [[package]]
 name = "robotrun-desktop"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
