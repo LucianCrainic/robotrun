@@ -266,7 +266,15 @@ fn static_discovery_matches_robot_7_parser_model() {
         "nested/pipe.robot",
         "| *** Test Cases *** |\n| Pipe Test |\n| | [Tags] | other |\n| | No Operation |\n",
     );
+    write(dir.path(), "nested/name_rows.robot", NAME_ROWS);
+    write(dir.path(), "nested/name_rows_pipe.robot", NAME_ROWS_PIPE);
+    write(
+        dir.path(),
+        "nested/data.robot",
+        "*** Settings ***\nTest Template    Should Be Equal\n*** Test Cases ***    VALUE    EXPECTED\nSame    a    a\nTagged    [Tags]    row\n    b    b\n",
+    );
     let project = discover(dir.path(), true).unwrap();
+    assert!(project.warnings.is_empty(), "{:?}", project.warnings);
     let mut actual: Vec<String> = project
         .tests
         .iter()
@@ -407,6 +415,146 @@ fn continuation_lines_can_cross_blank_lines_and_comments() {
     );
     let project = discover(dir.path(), true).unwrap();
     assert_eq!(project.tests[0].tags, ["all", "extra", "inherited", "own"]);
+}
+
+/// Settings and other content on test-name rows; also compared with Robot itself.
+const NAME_ROWS: &str = "\
+*** Test Cases ***
+Tagged    [Tags]    smoke
+...    more
+
+# comment
+    ...    last
+    [Documentation]    below
+    Log    hi
+Documented    [Documentation]    first
+    ...    second
+    [Tags]    below
+    Log    hi
+Prepared    [Setup]    Prepare
+    [Teardown]    Clean Up
+    Log    hi
+Cleaned    [Teardown]    Clean Up
+    Log    hi
+Timed    [Timeout]    1 min
+    Log    hi
+Templated    [Template]    Should Be Equal
+    a    a
+Keyword call    Log    [Tags]
+...    [Tags]    argument
+Literal dots    ...    [Tags]    argument
+Commented    # [Tags]    comment
+    [Tags]    real
+    Log    hi
+";
+
+const NAME_ROWS_PIPE: &str = "\
+| *** Test Cases *** |
+| Tagged | [Tags] | smoke |
+| ...    | more   |
+|        | Log    | hi |
+| Documented | [Documentation] | first |
+|            | ...             | second |
+|            | Log             | hi |
+| Keyword call | Log | [Tags] |
+| Empty cell |  | [Tags] | argument |
+";
+
+#[test]
+fn settings_on_test_name_rows_apply_like_indented_ones() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "a.robot", NAME_ROWS);
+    let project = discover(dir.path(), true).unwrap();
+    assert!(project.warnings.is_empty(), "{:?}", project.warnings);
+    let test = |name: &str| project.tests.iter().find(|t| t.name == name).unwrap();
+    assert_eq!(project.tests.len(), 9);
+
+    let tagged = test("Tagged");
+    assert_eq!(tagged.tags, ["last", "more", "smoke"]);
+    assert_eq!(tagged.documentation, "below");
+    // The name row still starts the test, and its source is untouched.
+    assert_eq!((tagged.start_line, tagged.end_line), (2, 8));
+    assert!(
+        tagged
+            .source
+            .starts_with("Tagged    [Tags]    smoke\n...    more\n")
+    );
+    assert!(tagged.source.ends_with("    Log    hi"));
+
+    assert_eq!(test("Documented").documentation, "first\nsecond");
+    assert_eq!(test("Documented").tags, ["below"]);
+    assert_eq!(test("Prepared").setup.as_deref(), Some("Prepare"));
+    assert_eq!(test("Prepared").teardown.as_deref(), Some("Clean Up"));
+    assert_eq!(test("Cleaned").teardown.as_deref(), Some("Clean Up"));
+    assert_eq!(test("Timed").timeout.as_deref(), Some("1 min"));
+    assert_eq!(
+        test("Templated").template.as_deref(),
+        Some("Should Be Equal")
+    );
+    assert_eq!(test("Commented").tags, ["real"]);
+}
+
+#[test]
+fn keyword_calls_on_test_name_rows_are_valid_and_set_nothing() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "a.robot", NAME_ROWS);
+    let project = discover(dir.path(), true).unwrap();
+    assert!(project.warnings.is_empty(), "{:?}", project.warnings);
+    // Only the first cell after the name can be a setting.
+    for name in ["Keyword call", "Literal dots"] {
+        let test = project.tests.iter().find(|t| t.name == name).unwrap();
+        assert!(test.tags.is_empty(), "{name}: {:?}", test.tags);
+    }
+}
+
+#[test]
+fn pipe_separated_test_name_rows_are_read() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "a.robot", NAME_ROWS_PIPE);
+    let project = discover(dir.path(), true).unwrap();
+    assert!(project.warnings.is_empty(), "{:?}", project.warnings);
+    let names: Vec<_> = project.tests.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Tagged", "Documented", "Keyword call", "Empty cell"]
+    );
+    assert_eq!(project.tests[0].tags, ["more", "smoke"]);
+    assert_eq!(project.tests[1].documentation, "first\nsecond");
+    assert!(project.tests[2].tags.is_empty());
+    assert!(project.tests[3].tags.is_empty());
+}
+
+#[test]
+fn templated_data_rows_give_no_warnings() {
+    for header in [
+        "*** Test Cases ***",
+        "*** Test Cases ***    VALUE    EXPECTED",
+    ] {
+        let dir = tempdir().unwrap();
+        write(
+            dir.path(),
+            "data.robot",
+            &format!(
+                "*** Settings ***\nTest Template    Should Be Equal\nTest Tags    data\n{header}\nPlain    a    a\nEmpty value    ${{EMPTY}}    ${{EMPTY}}\nWrapped    b\n...    b\n"
+            ),
+        );
+        let project = discover(dir.path(), true).unwrap();
+        assert!(project.warnings.is_empty(), "{:?}", project.warnings);
+        let rows: Vec<_> = project
+            .tests
+            .iter()
+            .map(|t| (t.name.as_str(), t.start_line, t.end_line))
+            .collect();
+        assert_eq!(
+            rows,
+            [("Plain", 5, 5), ("Empty value", 6, 6), ("Wrapped", 7, 8)]
+        );
+        for test in &project.tests {
+            assert_eq!(test.tags, ["data"]);
+            assert_eq!(test.template.as_deref(), Some("Should Be Equal"));
+            assert!(!test.dynamic_metadata);
+        }
+    }
 }
 
 #[test]
