@@ -1,0 +1,416 @@
+---
+// The philosophy, as a tower: RobotRun stands on Robot Framework, and both stand
+// on your tests. Take the tests away and it all comes down, the headline too.
+import { LOGO_HEIGHT, LOGO_WIDTH } from "../../../crates/robotrun-desktop/ui/src/logo";
+import robotframework from "../assets/logos/robotframework.svg?raw";
+import { link, PIXELS } from "../site";
+
+// Isometric: x runs right and down, y left and down, z up. Every face is drawn flat
+// and then projected by its matrix.
+const COS = 0.866;
+const at = (x: number, y: number, z: number) => `${((x - y) * COS).toFixed(2)} ${((x + y) / 2 - z).toFixed(2)}`;
+const TOP = `${COS} 0.5 ${-COS} 0.5`;
+const LEFT = `${COS} 0.5 0 1`;
+const RIGHT = `${COS} -0.5 0 1`;
+
+const block = (id: string, side: number, base: number, height: number) => {
+  const half = side / 2;
+  const top = base + height;
+  return {
+    id,
+    side,
+    height,
+    top: `matrix(${TOP} ${at(-half, -half, top)})`,
+    left: `matrix(${LEFT} ${at(-half, half, top)})`,
+    right: `matrix(${RIGHT} ${at(half, half, top)})`,
+  };
+};
+const suites = block("suites", 252, 0, 60);
+const framework = block("framework", 192, 60, 48);
+const app = block("app", 142, 108, 40);
+const blocks = [suites, framework, app];
+
+// The tests: squares on the foundation. A few fail, as they do.
+const CELL = 12;
+const squares = (columns: number, rows: number, failing: number[]) =>
+  Array.from({ length: columns * rows }, (_, i) => ({ x: (i % columns) * CELL, y: Math.floor(i / columns) * CELL, fails: failing.includes(i) }));
+const edge = suites.side / CELL;
+const onTop = squares(edge, edge, [65, 206, 335, 380, 434]).filter(({ x, y }) => x >= 222 || y >= 222);
+const onRight = squares(edge, suites.height / CELL, [9, 34, 73, 97]);
+
+// The robot from the logo, one brick per pixel, standing on the top block.
+const BRICK = 9.5;
+const DEPTH = 26;
+const FLOOR = 148;
+const taken = new Set(PIXELS.map(({ x, y }) => `${x},${y}`));
+const point = (x: number, y: number, depth: number) =>
+  at((x - LOGO_WIDTH / 2) * BRICK, DEPTH / 2 - depth, FLOOR + (LOGO_HEIGHT - y) * BRICK);
+const bricks = [...PIXELS].sort((a, b) => a.x - a.y - (b.x - b.y));
+const tops = bricks.filter(({ x, y }) => !taken.has(`${x},${y - 1}`));
+const sides = bricks.filter(({ x, y }) => !taken.has(`${x + 1},${y}`));
+
+const quad = (x: number, y: number) => `M${point(x, y, 0)}L${point(x + 1, y, 0)}L${point(x + 1, y + 1, 0)}L${point(x, y + 1, 0)}Z`;
+// The eyes are the gaps between two pixels of a row.
+const eyes = PIXELS.flatMap(({ x, y }) => {
+  const next = PIXELS.filter((pixel) => pixel.y === y && pixel.x > x).map((pixel) => pixel.x);
+  const gap = next.length > 0 ? Math.min(...next) - x - 1 : 0;
+  return Array.from({ length: gap }, (_, i) => ({ x: x + 1 + i, y }));
+});
+
+const RULES = [
+  { name: "Small on purpose", text: "It runs your tests. That's it." },
+  { name: "Discussed first", text: "Big features start as a conversation." },
+  { name: "Solid before new", text: "Most work goes into what is already there." },
+];
+---
+
+<section class="belief">
+  <div class="wrap">
+    <div>
+      <h2>
+        <span class="line">No <b class="tests">test suites</b>,</span>
+        <span class="line">no <b class="app">RobotRun</b>.</span>
+      </h2>
+      <p class="lead">
+        <strong>Your tests</strong> are the work. <strong>Robot Framework</strong> runs them. <strong>RobotRun</strong> is only the screen and the buttons
+        on top.
+      </p>
+      <dl>
+        {
+          RULES.map(({ name, text }) => (
+            <div>
+              <dt>{name}</dt>
+              <dd>{text}</dd>
+            </div>
+          ))
+        }
+      </dl>
+      <a class="more" href={link("philosophy/")}>Read the philosophy and roadmap <span aria-hidden="true">→</span></a>
+    </div>
+    <div class="model">
+      <svg viewBox="-222 -258 444 400" role="img" aria-label="A tower: RobotRun stands on Robot Framework, which stands on your test suites.">
+        <path class="shade" d={`M${at(-126, -126, 0)}L${at(142, -126, 0)}L${at(142, 142, 0)}L${at(-126, 142, 0)}Z`}></path>
+        {
+          blocks.map(({ id, side, height, top, left, right }) => (
+            <g class={`block ${id}`}>
+              <rect class="top" width={side} height={side} transform={top} />
+              <rect class="left" width={side} height={height} transform={left} />
+              <rect class="right" width={side} height={height} transform={right} />
+              {id === "suites" && (
+                <>
+                  <g transform={top}>
+                    {onTop.map(({ x, y, fails }) => (
+                      <rect class:list={["test", { fails }]} x={x + 1.25} y={y + 1.25} width={CELL - 2.5} height={CELL - 2.5} rx="2" />
+                    ))}
+                  </g>
+                  <g transform={right}>
+                    {onRight.map(({ x, y, fails }) => (
+                      <rect class:list={["test", { fails }]} x={x + 1.25} y={y + 1.25} width={CELL - 2.5} height={CELL - 2.5} rx="2" />
+                    ))}
+                  </g>
+                  <text transform={left} x={side / 2} y="38">Your test suites</text>
+                </>
+              )}
+              {id === "framework" && (
+                <>
+                  <text transform={left} x={side / 2} y="31">Robot Framework</text>
+                  <g transform={right}>
+                    <g class="mark" transform={`translate(${side / 2 - 15} 9) scale(1.25)`} set:html={robotframework.replace(/<title>.*?<\/title>/, "").replace(/<\/?svg[^>]*>/g, "")} />
+                  </g>
+                </>
+              )}
+              {id === "app" && (
+                <>
+                  <text transform={left} x={side / 2} y="26">RobotRun</text>
+                  <g transform={right}>
+                    <rect class="track" x="22" y="15" width={side - 44} height="10" rx="3" />
+                    <rect class="bar" x="22" y="15" width={side - 44} height="10" rx="3" />
+                  </g>
+                </>
+              )}
+            </g>
+          ))
+        }
+        <g class="bot">
+          <path class="bot-side" d={sides.map(({ x, y }) => `M${point(x + 1, y, 0)}L${point(x + 1, y, DEPTH)}L${point(x + 1, y + 1, DEPTH)}L${point(x + 1, y + 1, 0)}Z`).join("")}></path>
+          <path class="bot-top" d={tops.map(({ x, y }) => `M${point(x, y, 0)}L${point(x, y, DEPTH)}L${point(x + 1, y, DEPTH)}L${point(x + 1, y, 0)}Z`).join("")}></path>
+          <path class="bot-front" d={bricks.map(({ x, y }) => quad(x, y)).join("")}></path>
+          <path class="bot-eyes" d={eyes.map(({ x, y }) => quad(x, y)).join("")}></path>
+        </g>
+      </svg>
+      <div class="try" hidden>
+        <button type="button">Take the test suites away</button>
+        <p role="status"></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  const belief = document.querySelector<HTMLElement>(".belief")!;
+  const button = belief.querySelector("button")!;
+  const status = belief.querySelector("[role=status]")!;
+  belief.querySelector<HTMLElement>(".try")!.hidden = false;
+  button.addEventListener("click", () => {
+    const empty = belief.toggleAttribute("data-empty");
+    button.textContent = empty ? "Put them back" : "Take the test suites away";
+    status.textContent = empty ? "Nothing to run." : "";
+  });
+</script>
+
+<style>
+  .belief {
+    /* Two colors that stand out on the accent in either theme. */
+    --ink: light-dark(var(--text), var(--surface));
+    --paper: light-dark(var(--surface), var(--text));
+    --fall: cubic-bezier(0.5, 0, 0.75, 0);
+    --land: cubic-bezier(0.3, 1.4, 0.5, 1);
+    position: relative;
+    isolation: isolate;
+    margin-block: calc(var(--section) / 2);
+    padding-block: clamp(3.5rem, 6vw, 5.5rem);
+    background: var(--accent);
+    color: var(--on-accent);
+    overflow: hidden;
+  }
+  /* The backdrop's squares, in the shade that is furthest from the text's. */
+  .belief::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: light-dark(#000, #fff);
+    opacity: 0.2;
+    mask:
+      url("../assets/squares.svg") 50% 0 / 468px,
+      linear-gradient(90deg, rgb(0 0 0 / 0.35), #000);
+    mask-composite: intersect;
+  }
+  .wrap {
+    display: grid;
+    grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+    align-items: center;
+    gap: clamp(2rem, 5vw, 4.5rem);
+  }
+
+  h2 {
+    font-size: clamp(2.125rem, 1rem + 3.7vw, 4.25rem);
+    font-weight: 500;
+    line-height: 1.24;
+    white-space: nowrap;
+  }
+  .line {
+    display: block;
+  }
+  h2 b {
+    display: inline-block;
+    padding-inline: 0.12em 0.16em;
+    border-radius: 0.09em;
+    background: linear-gradient(var(--on-accent), var(--on-accent)) no-repeat 0 / 100% 100%;
+    color: var(--accent);
+    font-weight: 800;
+    line-height: 1.1;
+    outline: 0.03em dashed transparent;
+    outline-offset: -0.03em;
+    transform-origin: 0 0;
+    transition: background-size 420ms ease-out, color 200ms, outline-color 200ms, transform 420ms var(--land);
+  }
+  [data-empty] .tests {
+    background-size: 0 100%;
+    color: var(--on-accent);
+    outline-color: var(--on-accent);
+  }
+  [data-empty] h2 .app {
+    transform: translateY(0.05em) rotate(4deg);
+    transition: transform 340ms var(--fall) 220ms;
+  }
+
+  .lead {
+    max-width: 36rem;
+    margin-top: 1.5rem;
+    font-size: var(--size-lg);
+    line-height: 1.55;
+  }
+  .lead strong {
+    font-weight: 750;
+  }
+  dl {
+    max-width: 36rem;
+    margin: 1.5rem 0 2rem;
+  }
+  dl div {
+    display: grid;
+    grid-template-columns: 11rem minmax(0, 1fr);
+    gap: 0.1rem 1rem;
+    padding-block: 0.7rem;
+    border-top: 1px solid color-mix(in srgb, var(--on-accent) 28%, transparent);
+  }
+  dt {
+    font: 750 var(--size-base) / 1.5 var(--font-mono);
+    letter-spacing: -0.03em;
+  }
+  dd {
+    margin: 0;
+    line-height: 1.5;
+  }
+  .more {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-height: 3.5rem;
+    padding-inline: 1.5rem;
+    border-radius: var(--radius-card);
+    background: var(--on-accent);
+    color: var(--accent);
+    font-size: var(--size-base);
+    font-weight: 650;
+    text-decoration: none;
+  }
+  .more span {
+    font-family: var(--font-mono);
+    transition: translate 160ms;
+  }
+  .more:hover span {
+    translate: 0.3rem;
+  }
+  .belief :focus-visible {
+    outline-color: var(--on-accent);
+  }
+
+  svg {
+    display: block;
+    width: 100%;
+    max-width: 34rem;
+    height: auto;
+    margin-inline: auto;
+    overflow: visible;
+  }
+  .shade {
+    fill: #000;
+    opacity: 0.16;
+  }
+  .top {
+    fill: color-mix(in srgb, var(--ink) 80%, var(--paper));
+  }
+  .left {
+    fill: var(--ink);
+  }
+  .right {
+    fill: color-mix(in srgb, var(--ink) 90%, var(--paper));
+  }
+  text {
+    fill: var(--paper);
+    font: 700 17px var(--font-mono);
+    letter-spacing: -0.03em;
+    text-anchor: middle;
+  }
+  /* The blocks are dark in both themes, so the light theme's colors are lifted. */
+  .test,
+  .bar {
+    fill: light-dark(oklch(from var(--pass) 0.7 0.17 h), var(--pass));
+  }
+  .fails {
+    fill: light-dark(oklch(from var(--fail) 0.65 0.21 h), var(--fail));
+  }
+  .mark {
+    fill: var(--paper);
+  }
+  .track {
+    fill: color-mix(in srgb, var(--ink) 65%, var(--paper));
+  }
+  /* The bricks' own edges close the gaps between them. */
+  .bot path {
+    stroke-width: 0.4;
+  }
+  .bot-front {
+    fill: color-mix(in srgb, var(--paper) 84%, var(--accent));
+    stroke: color-mix(in srgb, var(--paper) 84%, var(--accent));
+  }
+  .bot-top {
+    fill: #fff;
+    stroke: #fff;
+  }
+  .bot-eyes {
+    fill: var(--ink);
+    stroke: var(--ink);
+  }
+  .bot-side {
+    fill: color-mix(in srgb, var(--paper) 45%, var(--ink));
+    stroke: color-mix(in srgb, var(--paper) 45%, var(--ink));
+  }
+
+  .block,
+  .bot {
+    transition: transform 460ms var(--land), opacity 260ms;
+  }
+  .bot {
+    transform-origin: -60px -150px;
+  }
+  .bar {
+    transform-origin: 22px 0;
+    transition: transform 420ms ease-out 200ms;
+  }
+  [data-empty] .suites {
+    transform: translate(230px, 133px);
+    opacity: 0;
+    transition: transform 420ms ease-in, opacity 260ms 160ms;
+  }
+  /* What stood on the tests drops by their height, a moment later. */
+  [data-empty] :is(.framework, .block.app) {
+    transform: translateY(60px);
+    transition: transform 300ms var(--fall) 260ms;
+  }
+  [data-empty] .bot {
+    transform: translate(-14px, 62px) rotate(-19deg);
+    transition: transform 380ms var(--fall) 300ms;
+  }
+  [data-empty] .bar {
+    transform: scaleX(0);
+  }
+
+  .try {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 1rem;
+    min-height: 2.75rem;
+    margin-top: 1rem;
+  }
+  .try p {
+    margin: 0;
+    font-size: var(--size-sm);
+    font-weight: 600;
+  }
+  .try p:empty {
+    display: none;
+  }
+  button {
+    min-height: 2.75rem;
+    padding-inline: 1.1rem;
+    border: 1.5px solid currentColor;
+    border-radius: var(--radius-card);
+    background: none;
+    color: inherit;
+    font-size: var(--size-sm);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button:hover {
+    background: color-mix(in srgb, currentColor 12%, transparent);
+  }
+  @media (max-width: 60rem) {
+    .wrap {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (max-width: 34rem) {
+    dl div {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .belief * {
+      transition: none !important;
+    }
+  }
+</style>

@@ -1,0 +1,124 @@
+---
+// What a section wants you to remember: a sign that reads from afar, and its words.
+type Cell = "pass" | "fail" | "skip" | "now" | "accent" | "text" | "muted";
+interface Props {
+  points: { name: string; text: string; sign: string | Cell[]; tone?: "accent" | "fail" }[];
+}
+const { points } = Astro.props;
+---
+
+<ul class="points">
+  {
+    points.map(({ name, text, sign, tone }) => (
+      <li>
+        {typeof sign === "string" ? (
+          <span class:list={["sign", tone]} aria-hidden="true">{sign}</span>
+        ) : (
+          <span class="sign cells" aria-hidden="true">{sign.map((cell) => <i data-cell={cell} />)}</span>
+        )}
+        <strong>{name}</strong>
+        <span class="text">{text}</span>
+      </li>
+    ))
+  }
+</ul>
+
+<style>
+  .points {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    margin-bottom: 2.25rem;
+    padding: 0;
+    list-style: none;
+  }
+  li {
+    display: flex;
+    flex-direction: column;
+    padding-inline: clamp(1rem, 2vw, 1.75rem);
+    border-inline-start: 1px solid var(--border-strong);
+  }
+  li:first-child {
+    padding-inline-start: 0;
+    border: 0;
+  }
+  .sign {
+    display: flex;
+    align-items: center;
+    height: 3rem;
+    margin-bottom: 0.6rem;
+    font: 800 clamp(1.75rem, 1rem + 2.1vw, 2.75rem) / 1 var(--font-mono);
+    letter-spacing: -0.06em;
+    white-space: nowrap;
+  }
+  .accent {
+    color: var(--accent);
+  }
+  .fail {
+    color: var(--fail);
+  }
+  .cells {
+    gap: 0.35rem;
+  }
+  i {
+    width: 1.5rem;
+    height: 1.5rem;
+    border-radius: 0.3rem;
+    background: var(--cell);
+  }
+  [data-cell="pass"] {
+    --cell: var(--pass);
+  }
+  [data-cell="fail"] {
+    --cell: var(--fail);
+  }
+  [data-cell="skip"] {
+    --cell: var(--skip);
+  }
+  [data-cell="text"] {
+    --cell: var(--text);
+  }
+  [data-cell="muted"] {
+    --cell: var(--idle);
+  }
+  [data-cell="accent"],
+  [data-cell="now"] {
+    --cell: var(--accent);
+  }
+  [data-cell="now"] {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+    margin-inline: 0.35rem;
+  }
+  strong {
+    font: 750 1.1875rem / 1.35 var(--font-mono);
+    letter-spacing: -0.04em;
+  }
+  .text {
+    margin-top: 0.2rem;
+    color: var(--muted);
+    font-size: var(--size-sm);
+    line-height: 1.5;
+  }
+  @media (max-width: 60rem) {
+    .points {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      row-gap: 1.75rem;
+    }
+    li:nth-child(odd) {
+      padding-inline-start: 0;
+      border: 0;
+    }
+  }
+  @media (max-width: 34rem) {
+    .sign {
+      height: 2.25rem;
+    }
+    i {
+      width: 1.2rem;
+      height: 1.2rem;
+    }
+    strong {
+      font-size: var(--size-base);
+    }
+  }
+</style>

@@ -1,0 +1,82 @@
+---
+// A screen of the terminal app: the text it drew, in the page's theme.
+import scenes from "../data/scenes.json";
+
+interface Props {
+  scene: keyof typeof scenes;
+  label: string;
+}
+const { scene, label } = Astro.props;
+---
+
+<div class="frame term" role="img" aria-label={label} tabindex="0">
+  <pre set:html={scenes[scene].map((row) => `<span>${row}</span>`).join("")} />
+</div>
+
+<style is:global>
+  .term {
+    container-type: inline-size;
+    overflow-x: auto;
+    background: var(--surface);
+  }
+  /* 120 columns of 0.6em fill the width, down to a size that still reads. */
+  .term pre {
+    width: max-content;
+    margin-inline: auto;
+    padding: 1em;
+    border: 0;
+    background: none !important;
+    color: var(--text);
+    font: 400 max(8px, calc(100cqi / 74.2)) / 1.32 var(--font-mono);
+    font-variant-ligatures: none;
+  }
+  .term pre > span {
+    display: block;
+    width: 120ch;
+    height: 1.32em;
+    white-space: pre;
+    overflow: hidden;
+  }
+  .term i {
+    font-style: normal;
+  }
+  .term b {
+    display: inline-block;
+    width: 1ch;
+    font-weight: inherit;
+    text-align: center;
+  }
+  /* The terminal's 16 colors, as RobotRun's own. */
+  .term {
+    --c0: var(--canvas);
+    --c1: var(--fail);
+    --c2: var(--pass);
+    /* The skip color is too light for text on the light theme's surface. */
+    --c3: light-dark(color-mix(in srgb, var(--skip) 68%, var(--text)), var(--skip));
+    --c4: var(--accent);
+    --c5: var(--syn-header);
+    --c6: var(--syn-tag);
+    --c7: var(--text);
+    --c8: var(--muted);
+  }
+  .term .f0 { color: var(--c0); }
+  .term :is(.f1, .f9) { color: var(--c1); }
+  .term :is(.f2, .f10) { color: var(--c2); }
+  .term :is(.f3, .f11) { color: var(--c3); }
+  .term :is(.f4, .f12) { color: var(--c4); }
+  .term :is(.f5, .f13) { color: var(--c5); }
+  .term :is(.f6, .f14) { color: var(--c6); }
+  .term :is(.f7, .f15) { color: var(--c7); }
+  .term .f8 { color: var(--c8); }
+  .term .B { font-weight: 700; }
+  .term .b8 { background: var(--border-strong); }
+  /* Reversed: the text color becomes the background. */
+  .term .R { background: var(--text); color: var(--surface); }
+  .term .R.f1 { background: var(--c1); }
+  .term .R.f2 { background: var(--c2); }
+  .term .R.f3 { background: var(--c3); }
+  .term .R.f4 { background: var(--c4); }
+  .term .R.f5 { background: var(--c5); }
+  .term .R.f6 { background: var(--c6); }
+  .term .R.f8 { background: var(--c8); }
+</style>

@@ -1,0 +1,77 @@
+---
+description: "How to use the RobotRun desktop app: the window, the monitor, reruns, merging, themes, settings and shortcuts."
+---
+
+import Shot from "../../components/Shot.astro";
+
+<div class="frame"><Shot name="merged" alt="The desktop app after a merge: 147 passed, 1 failed, 3 skipped." sizes="(max-width: 50rem) 100vw, 46rem" /></div>
+
+## The window
+
+- **Explorer**, on the left: your suites and tests, with the status of the run you are looking at.
+- **Dashboard**, in the middle: progress, numbers and the test map, where a square is a test.
+- **Tabs**, under it: a test's details and source, the console, the results, and History.
+- **Failures**, on the right: each failure and its message, as soon as Robot reports it.
+
+Drag a pane by the grip in its header to dock it on another side, or hide it with the panes button in the title bar.
+
+## Test suites
+
+The menu next to the RobotRun logo lists your saved test suites. Use it to switch between projects, or to add one.
+
+## Run tests
+
+| Button | What runs |
+| --- | --- |
+| **Run selected** | The tests you checked in the explorer |
+| **Run all** | The whole project |
+| **Run this** | The test, suite or folder you clicked |
+| **Rerun failed** | The failures of the run you are looking at |
+
+Each run opens a review first, with the number of tests and the exact command. You can turn the review off in **Settings → Runs & console**.
+
+## Rerun and merge
+
+The menu next to **Rerun failed** sets how many times failures are rerun automatically: off, once, twice or three times. The run and its reruns are then merged into one run.
+
+To merge runs yourself, check them in the **History** tab and choose **Merge**. Later runs replace earlier results.
+
+**Reset** clears the pass and fail marks from the tree. It deletes nothing: History keeps every run.
+
+## Monitor
+
+Press <kbd>M</kbd> or choose **Monitor**. It is made for a screen you look at from a distance, and it keeps that screen awake. Press <kbd>F</kbd> for full screen and <kbd>Esc</kbd> to close it. Choose which cards it shows in **Settings → Monitor**.
+
+## Close the window during a run
+
+RobotRun asks what to do: **Quit, keep it running** or **Stop and quit**. If you keep it running, RobotRun reconnects the next time you open that test suite.
+
+## Settings
+
+Open them with the gear or <kbd>⌘,</kbd>. Changes apply right away, and <kbd>⌘K</kbd> searches all settings.
+
+- **Themes**: ten built-in families, among them Gruvbox, Catppuccin, Tokyo Night, Solarized, Nord and Dracula. You can also import a color scheme from VS Code, Alacritty, kitty, Ghostty, WezTerm, iTerm2, Windows Terminal and others.
+- **Text & display** and **Layout**: text size, fonts, zoom, motion, and where the panes go.
+- **Explorer & map**: how tests are ordered and how the map groups them.
+- **Runs & console**: the review, automatic reruns and the Python environment.
+- **Run environment**: environment variables, Robot variables, log level, tags and more, for the next run or every run. See [execution overrides](../configuration/#execution-overrides).
+- **Notifications**: messages, and a sound when a run ends.
+- **Backup & reset**: save all settings to a file, or go back to the defaults.
+
+## Shortcuts
+
+On Linux, use <kbd>Ctrl</kbd> for <kbd>⌘</kbd> and <kbd>Alt</kbd> for <kbd>⌥</kbd>.
+
+| Keys | What they do |
+| --- | --- |
+| <kbd>⌘↩</kbd> | Run the selected tests, or confirm the review |
+| <kbd>⌘⇧A</kbd> | Run the whole project |
+| <kbd>⌘.</kbd> | Stop the run |
+| <kbd>⌘K</kbd> | Search tests |
+| <kbd>⌥X</kbd> | Reset results |
+| <kbd>⌥R</kbd> | Reload the test suites |
+| <kbd>⌘⇧↩</kbd> | Change the room for the tabs: normal, tall, full |
+| <kbd>M</kbd> | Open or close the monitor |
+| <kbd>F</kbd> | Full screen, in the monitor |
+| <kbd>⌘,</kbd> | Open or close settings |
+| <kbd>?</kbd> | Show the shortcuts |

@@ -1,0 +1,198 @@
+---
+// "Keep it simple", played out: a board with everything RobotRun could have, which
+// clears until what you need is left. The markup is that end, for a page without
+// scripts and for reduced motion.
+const COULD = [
+  "Edit tests", "Debugger", "Git", "Plugins", "Chat", "Wiki", "Tickets", "Macros",
+  "Calendar", "Test data", "Scheduler", "User roles", "Cloud sync", "Code review", "Snippets", "AI assistant",
+];
+const NEED = [
+  { name: "Run", text: "Pick tests and start them" },
+  { name: "Monitor", text: "Read it away from the desk" },
+  { name: "Rerun", text: "Only what failed" },
+  { name: "Merge", text: "Several runs, one result" },
+];
+---
+
+<div class="board" data-simple>
+  <div class="field">
+    {COULD.map((name, i) => <span class="could" style={`--i:${(i * 7) % 16}`} aria-hidden="true"><span>{name}</span></span>)}
+    <ul>
+      {
+        NEED.map(({ name, text }) => (
+          <li>
+            <strong>{name}</strong>
+            <span>{text}</span>
+          </li>
+        ))
+      }
+    </ul>
+  </div>
+  <div class="foot">
+    <p>
+      <span class="many" aria-hidden="true">Everything we <b>could</b> add.</span>
+      <span class="few">Everything you <b>need</b>.</span>
+    </p>
+    <button class="btn" type="button" hidden>Add it all back</button>
+  </div>
+</div>
+
+<script is:inline>
+  // Before the first paint, so that the board does not flash.
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) document.querySelector(".board").removeAttribute("data-simple");
+</script>
+<script>
+  const board = document.querySelector<HTMLElement>(".board")!;
+  const button = board.querySelector("button")!;
+  let timer = 0;
+  function show(simple: boolean) {
+    clearTimeout(timer);
+    board.toggleAttribute("data-simple", simple);
+    button.textContent = simple ? "Add it all back" : "Keep it simple";
+  }
+  button.hidden = false;
+  button.addEventListener("click", () => show(!board.hasAttribute("data-simple")));
+  if (!board.hasAttribute("data-simple")) {
+    show(false);
+    new IntersectionObserver(([entry], observer) => {
+      if (!entry.isIntersecting) return;
+      observer.disconnect();
+      timer = window.setTimeout(() => show(true), 1800);
+    }, { threshold: 0.5 }).observe(board);
+  }
+</script>
+
+<style>
+  .field {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-auto-rows: 5.25rem;
+    gap: 0.6rem;
+  }
+  /* The four needs hold the middle: four columns, two rows. */
+  ul {
+    grid-area: 2 / 2 / span 2 / span 4;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: inherit;
+    padding: 0;
+    list-style: none;
+  }
+  .could,
+  li {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    border: 1.5px solid var(--border-strong);
+    border-radius: var(--radius);
+    background: var(--raised);
+    text-align: center;
+    transition: background-color 360ms, border-color 360ms, color 360ms, scale 420ms cubic-bezier(0.3, 1.4, 0.5, 1);
+  }
+  .could {
+    color: var(--muted);
+    font-size: var(--size-sm);
+    font-weight: 600;
+  }
+  .could > span {
+    transition: opacity 260ms, translate 360ms ease-in;
+  }
+  li {
+    line-height: 1.3;
+  }
+  li strong {
+    font: 800 clamp(1.25rem, 0.8rem + 1.3vw, 1.75rem) / 1.2 var(--font-mono);
+    letter-spacing: -0.05em;
+  }
+  li span {
+    font-size: var(--size-sm);
+  }
+  [data-simple] .could {
+    border-color: color-mix(in srgb, var(--subtle) 60%, transparent);
+    border-style: dashed;
+    background: transparent;
+    scale: 0.94;
+  }
+  [data-simple] .could,
+  [data-simple] .could > span {
+    transition-delay: calc(var(--i) * 45ms);
+  }
+  [data-simple] .could > span {
+    opacity: 0;
+    translate: 0 1.25rem;
+  }
+  [data-simple] li {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--on-accent);
+    transition-delay: 760ms;
+  }
+  .foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem 1.5rem;
+    margin-top: 1.25rem;
+  }
+  .foot p {
+    display: grid;
+    color: var(--muted);
+    font: 500 clamp(1.25rem, 0.9rem + 1.3vw, 1.875rem) / 1.3 var(--font-mono);
+    letter-spacing: -0.045em;
+  }
+  .foot p > span {
+    grid-area: 1 / 1;
+    transition: opacity 260ms;
+  }
+  .foot b {
+    color: var(--text);
+    font-weight: 800;
+  }
+  [data-simple] .many,
+  .board:not([data-simple]) .few {
+    opacity: 0;
+  }
+  [data-simple] .foot p > span {
+    transition-delay: 760ms;
+  }
+  .btn {
+    min-width: 10rem;
+  }
+  @media (max-width: 60rem) {
+    .field {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      grid-auto-rows: 4.25rem;
+    }
+    ul {
+      grid-area: 3 / 1 / span 2 / span 4;
+    }
+  }
+  @media (max-width: 34rem) {
+    .field {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-auto-rows: 3.25rem;
+      gap: 0.45rem;
+    }
+    /* Twelve of them make the point on a phone. */
+    .could:nth-of-type(n + 13) {
+      display: none;
+    }
+    ul {
+      grid-area: 3 / 1 / span 4 / span 3;
+    }
+    li {
+      padding: 0.5rem;
+    }
+    .could,
+    li span {
+      font-size: var(--size-xs);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .board * {
+      transition: none !important;
+    }
+  }
+</style>

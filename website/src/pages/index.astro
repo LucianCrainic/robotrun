@@ -1,0 +1,159 @@
+---
+import type { ComponentProps } from "astro/types";
+import Belief from "../components/Belief.astro";
+import Film from "../components/Film.astro";
+import Features from "../components/Features.astro";
+import Hero from "../components/Hero.astro";
+import Install from "../components/Install.astro";
+import PointList from "../components/Points.astro";
+import Session from "../components/Session.astro";
+import Testers from "../components/Testers.astro";
+import Tour from "../components/Tour.astro";
+import Base from "../layouts/Base.astro";
+import { DISCUSSIONS, ISSUES, link } from "../site";
+
+type Points = ComponentProps<typeof PointList>;
+
+const MONITOR: Points["points"] = [
+  { sign: "66%", tone: "accent", name: "How far it is", text: "Every square on the board is a test." },
+  { sign: ["pass", "pass", "now", "muted"], name: "What runs now", text: "The test, its suite and its time." },
+  { sign: "4 failed", tone: "fail", name: "What failed", text: "As soon as Robot Framework reports it." },
+  { sign: "≈ 17:40", name: "When it ends", text: "So you know if there's time for lunch." },
+];
+const TERMINAL: Points["points"] = [
+  { sign: "robotrun", name: "One binary", text: "One file to install, no desktop needed." },
+  { sign: "ssh", tone: "accent", name: "Works over SSH", text: "If the connection drops, the run goes on." },
+  { sign: ["pass", "fail", "pass", "pass", "pass"], name: "The same history", text: "Shared with the desktop app, like your environments." },
+  { sign: ["fail", "skip", "pass", "accent", "text"], name: "Your colors", text: "It follows your terminal's theme." },
+];
+---
+
+<Base
+  title="RobotRun: run and monitor your Robot Framework tests"
+  description="A desktop app and a terminal app that run on top of Robot Framework. Pick tests, let them run while you work on something else, rerun what failed and merge the results."
+>
+  <Hero />
+
+  <section id="see" class="wrap">
+    <div class="split">
+      <h2 class="say"><strong>Readable</strong> from the <b>coffee machine</b></h2>
+      <p>Open the monitor on a spare screen and <strong>walk away</strong>. It keeps the screen awake and answers four questions.</p>
+    </div>
+    <PointList points={MONITOR} />
+    <Film />
+  </section>
+
+  <section class="wrap">
+    <div class="split">
+      <h2 class="say">In a <b class="window">window</b></h2>
+      <p>The <strong>tests</strong>, the <strong>run</strong> and the <strong>failures</strong>, side by side in the desktop app.</p>
+    </div>
+    <Tour />
+  </section>
+
+  <section class="wrap">
+    <div class="split">
+      <h2 class="say">Or in your <b class="prompt">terminal</b></h2>
+      <p>The <strong>same engine</strong> as the desktop app, wherever you have a shell.</p>
+    </div>
+    <PointList points={TERMINAL} />
+    <Session />
+    <p class="note">A recorded session, drawn as text. Change the theme of this page and it follows.</p>
+  </section>
+
+  <section class="wrap">
+    <div class="split">
+      <h2 class="say">The <strong>whole</strong> <b>feature list</b></h2>
+      <p><strong>Three things</strong> you do every day, and eight that help. It's short, and that is the point.</p>
+    </div>
+    <Features />
+  </section>
+
+  <Belief />
+
+  <section class="wrap testers">
+    <div>
+      <h2 class="say"><strong>Your system,</strong> tested by <b>you</b></h2>
+      <p>
+        The next goal is an app that installs and works wherever you test. If yours says “Testers wanted”, install RobotRun, run a real suite and tell us
+        what happened. “It just worked” helps too.
+      </p>
+      <div class="actions">
+        <a class="btn primary" href={DISCUSSIONS}>Tell us how it went</a>
+        <a class="btn" href={ISSUES}>Report a bug</a>
+      </div>
+    </div>
+    <Testers />
+  </section>
+
+  <section id="install" class="wrap get">
+    <h2>Install it</h2>
+    <p>No sudo needed. To run tests, you also need a virtual environment with Robot Framework 7 and your suite's dependencies.</p>
+    <Install />
+    <p class="note">
+      Prefer a <code>.dmg</code>, <code>.rpm</code>, <code>.deb</code> or AppImage? See <a href={link("docs/install/")}>all the ways to install</a>. RobotRun
+      is under heavy development, so features and file formats can still change.
+    </p>
+  </section>
+</Base>
+
+<style>
+  section {
+    padding-block: calc(var(--section) / 2);
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-top: 2rem;
+  }
+  .split {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+    align-items: end;
+    gap: 1rem clamp(2rem, 5vw, 4.5rem);
+    margin-bottom: clamp(2rem, 4vw, 3rem);
+  }
+  .split h2 {
+    font-size: clamp(2.125rem, 1rem + 3.5vw, 3.75rem);
+  }
+  .split p {
+    max-width: 32rem;
+    color: var(--muted);
+    font-size: var(--size-lg);
+    line-height: 1.5;
+  }
+  .split p strong {
+    color: var(--text);
+    font-weight: 700;
+  }
+  .note {
+    margin-top: 1rem;
+    color: var(--muted);
+    font-size: var(--size-sm);
+  }
+  .testers {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+    align-items: start;
+    gap: clamp(2rem, 6vw, 5.5rem);
+  }
+  .testers p {
+    margin-top: 1.25rem;
+    color: var(--muted);
+  }
+  .get {
+    max-width: calc(58rem + 2 * var(--gutter));
+    padding-bottom: var(--section);
+  }
+  .get h2 + p {
+    margin-block: 0.75rem 1.75rem;
+    color: var(--muted);
+  }
+  @media (max-width: 56rem) {
+    .split,
+    .testers {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

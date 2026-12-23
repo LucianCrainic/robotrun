@@ -1,0 +1,26 @@
+---
+import Base from "../layouts/Base.astro";
+import { link } from "../site";
+---
+
+<Base title="Page not found · RobotRun" description="This page does not exist.">
+  <div class="wrap page">
+    <h1>0 pages found</h1>
+    <p>Nothing matches this address. The page may have moved.</p>
+    <a class="btn primary" href={link()}>Go to the start page</a>
+  </div>
+</Base>
+
+<style>
+  .page {
+    padding-block: var(--section);
+  }
+  h1 {
+    font-size: clamp(2.25rem, 1.2rem + 3.4vw, 3.75rem);
+  }
+  p {
+    margin-block: 1.25rem 2rem;
+    color: var(--muted);
+    font-size: var(--size-lg);
+  }
+</style>

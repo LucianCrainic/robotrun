@@ -1,0 +1,63 @@
+---
+import { SYSTEMS } from "../systems";
+
+const LABEL = { every: "Every release", wanted: "Testers wanted" } as Record<string, string>;
+---
+
+<table class="systems">
+  <thead>
+    <tr><th scope="col">System</th><th scope="col">Desktop app</th><th scope="col">Terminal app</th></tr>
+  </thead>
+  <tbody>
+    {
+      SYSTEMS.map(({ name, gui, tui }) => (
+        <tr>
+          <th scope="row">{name}</th>
+          {[gui, tui].map((state) => (
+            <td>
+              <span class={state}>{LABEL[state]}</span>
+            </td>
+          ))}
+        </tr>
+      ))
+    }
+  </tbody>
+</table>
+
+<style>
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--size-sm);
+    line-height: 1.4;
+  }
+  :is(th, td) {
+    padding: 0.7rem 0.75rem 0.7rem 0;
+    border-bottom: 1px solid var(--border);
+    text-align: start;
+    vertical-align: baseline;
+  }
+  thead th {
+    border-color: var(--border-strong);
+    font-weight: 600;
+  }
+  tbody th {
+    font-weight: 450;
+  }
+  span::before {
+    content: "";
+    display: inline-block;
+    width: 0.7em;
+    height: 0.7em;
+    margin-inline-end: 0.55em;
+    border-radius: 22%;
+    background: var(--pass);
+  }
+  .wanted::before {
+    background: none;
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+  .wanted {
+    font-weight: 600;
+  }
+</style>

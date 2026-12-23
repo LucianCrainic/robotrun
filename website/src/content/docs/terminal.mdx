@@ -1,0 +1,94 @@
+---
+description: "How to use the RobotRun terminal app: its screens, keys, options, colors and use over SSH."
+---
+
+import Screen from "../../components/Screen.astro";
+
+```sh
+robotrun [path]
+```
+
+The path is a project folder or a single suite file. Without one, RobotRun opens the current folder.
+
+<Screen scene="running" label="The terminal app during a run: the test tree on the left, Robot's output on the right, progress at the top." />
+
+The bottom line always shows the keys that work where you are. Press <kbd>?</kbd> for all of them.
+
+## Run and watch
+
+| Key | What it does |
+| --- | --- |
+| <kbd>r</kbd> | Review the selected tests, then run them |
+| <kbd>t</kbd> | Run the test, suite or folder under the cursor |
+| <kbd>F</kbd> | Rerun what failed |
+| <kbd>A</kbd> | Rerun failures automatically: off, once, twice or three times |
+| <kbd>c</kbd> | Cancel the run |
+| <kbd>M</kbd> | Open the monitor |
+| <kbd>s</kbd> | Choose what <kbd>r</kbd> runs |
+| <kbd>e</kbd> | Pick the Python environment |
+| <kbd>E</kbd> | Edit the run environment: variables, log level, tags |
+
+## Find and select
+
+| Key | What it does |
+| --- | --- |
+| <kbd>j</kbd> <kbd>k</kbd> or arrows | Move |
+| <kbd>h</kbd> <kbd>l</kbd> | Collapse, expand |
+| <kbd>Space</kbd> | Select or unselect |
+| <kbd>a</kbd> <kbd>u</kbd> | Select all that match, clear the selection |
+| <kbd>/</kbd> | Search test names |
+| <kbd>f</kbd> | Filter by tags, suite or directory |
+| <kbd>Enter</kbd> | Show a test's source, or open and close a group |
+
+## Panes
+
+| Key | What it does |
+| --- | --- |
+| <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> | Source, Output, History |
+| <kbd>Tab</kbd> | Go to the other pane |
+| <kbd>z</kbd> | Zoom the pane you are in |
+| <kbd>{"\\"}</kbd> | Change the layout |
+| <kbd>&lt;</kbd> <kbd>&gt;</kbd> | Make the tree narrower or wider |
+
+## History
+
+| Key | What it does |
+| --- | --- |
+| <kbd>H</kbd> | Go to History |
+| <kbd>Enter</kbd> | Show a run's results in the tree |
+| <kbd>Space</kbd>, then <kbd>m</kbd> | Mark runs, then merge them |
+| <kbd>o</kbd> <kbd>O</kbd> | Open Robot's report or log, in the run's details |
+| <kbd>p</kbd> | Pin a run, so that it is never cleaned up |
+| <kbd>d</kbd> | Delete a run |
+
+## Monitor
+
+<Screen scene="monitor" label="The monitor in the terminal: a mark per test, failures, pace, latest results and progress per suite." />
+
+<kbd>M</kbd> opens it, and <kbd>Esc</kbd> closes it. <kbd>Tab</kbd> moves between the cards and <kbd>z</kbd> makes one fill the screen.
+
+## Quit during a run
+
+<kbd>q</kbd> asks what to do with the run. <kbd>Enter</kbd> stops it, <kbd>l</kbd> quits and leaves it running, and <kbd>Esc</kbd> goes back. RobotRun reconnects when you open the project again, even if your SSH session dropped.
+
+## Colors and icons
+
+RobotRun uses your terminal's own 16 colors, so it matches the theme you already have. To change the focus color, or to use icons from a [Nerd Font](https://www.nerdfonts.com):
+
+```sh
+robotrun --accent magenta --icons nerd
+```
+
+To keep these, or to give RobotRun colors of its own, set them in the [configuration file](../configuration/#tui). The mouse is off by default and can be turned on there too.
+
+## Options you may need
+
+| Option | What it does |
+| --- | --- |
+| `--python <path>` | Use this Python instead of looking for an environment |
+| `--tags <expression>` | Start with a tag filter |
+| `-v name:value` | Set a Robot variable. Repeat it for more |
+| `--list` | Print the tests that were found, and exit |
+| `--init-config` | Write a configuration file with every default |
+
+`robotrun --help` prints the rest, and the [configuration reference](../configuration/#command-line-flags) explains them.

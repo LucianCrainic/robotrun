@@ -1,0 +1,66 @@
+# Builds the website (website/) when something it is made of changes. It is
+# published to GitHub Pages only when started by hand.
+name: Website
+
+on:
+  push:
+    branches: [develop, main]
+    paths:
+      - website/**
+      - docs/configuration.md
+      - Cargo.toml
+      - crates/robotrun-desktop/ui/src/theme.css
+      - crates/robotrun-desktop/ui/src/logo.ts
+      - .github/workflows/website.yml
+  pull_request:
+    paths:
+      - website/**
+      - docs/configuration.md
+      - Cargo.toml
+      - crates/robotrun-desktop/ui/src/theme.css
+      - crates/robotrun-desktop/ui/src/logo.ts
+      - .github/workflows/website.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: website-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: website/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: website
+      - run: pnpm build
+        working-directory: website
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          path: website/dist
+
+  publish:
+    needs: build
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,31 @@
+---
+// A picture of the desktop app, in the theme of the page.
+import type { ImageMetadata } from "astro";
+import { Image } from "astro:assets";
+
+interface Props {
+  name: string;
+  alt: string;
+  sizes?: string;
+}
+const { name, alt, sizes = "(max-width: 76rem) 100vw, 76rem" } = Astro.props;
+const files = import.meta.glob<{ default: ImageMetadata }>("../assets/shots/*.webp", { eager: true });
+const image = (theme: string) => {
+  const file = files[`../assets/shots/${name}-${theme}.webp`];
+  if (!file) throw new Error(`no picture ${name}-${theme}.webp`);
+  return file.default;
+};
+---
+
+{
+  ["light", "dark"].map((theme) => (
+    <Image src={image(theme)} alt={alt} class={`only-${theme}`} widths={[720, 1200, 1800, 2400]} sizes={sizes} quality={82} />
+  ))
+}
+
+<style>
+  img {
+    width: 100%;
+    height: auto;
+  }
+</style>

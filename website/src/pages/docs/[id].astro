@@ -1,0 +1,26 @@
+---
+import { getEntry, render } from "astro:content";
+import Docs from "../../layouts/Docs.astro";
+import { DOCS } from "../../site";
+
+export const getStaticPaths = () => DOCS.map((page) => ({ params: { id: page.id }, props: page }));
+const { id, title } = Astro.props;
+
+const page = id === "configuration" ? undefined : await getEntry("docs", id);
+const entry = page ?? (await getEntry("reference", id));
+if (!entry) throw new Error(`no documentation page ${id}`);
+const { Content, headings } = await render(entry);
+const description = page?.data.description ?? "Every setting, command-line flag and file RobotRun reads or writes.";
+const source = page ? `website/src/content/docs/${id}.mdx` : `docs/${id}.md`;
+---
+
+<Docs {id} {title} {description} {headings} {source}>
+  <Content />
+</Docs>
+
+<style is:global>
+  /* The layout prints the title; docs/configuration.md also starts with one. */
+  .prose h1 ~ h1 {
+    display: none;
+  }
+</style>
