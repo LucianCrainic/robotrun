@@ -98,9 +98,17 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
         </div>
       </div>
       <b>RobotRun</b>
-      <span class="note">Only needs Robot Framework</span>
-      <p class="result">{total - FAILING.length} passed, {FAILING.length} failed</p>
-      <button class="btn" type="button" hidden><Icon name="rerun" size={16} /><span>Rerun failed</span></button>
+      <div class="venv">
+        <p>All it needs is a virtual environment with</p>
+        <ul>
+          <li>Robot Framework</li>
+          <li>Your suite's dependencies</li>
+        </ul>
+      </div>
+      <div class="status">
+        <p class="result">{total - FAILING.length} passed, {FAILING.length} failed</p>
+        <button class="btn" type="button" hidden><Icon name="rerun" size={16} /><span>Rerun failed</span></button>
+      </div>
     </div>
   </div>
   <p class="windows">
@@ -175,7 +183,7 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
   }
 
   async function apart() {
-    const mine = begin("busy", `${tools.length} tools, ${tools.length} separate runs`);
+    const mine = begin("busy", `${tools.length} separate runs`);
     for (const cell of cells) cell.dataset.s = "idle";
     progress();
     // Each tool at its own pace, until RobotRun takes over.
@@ -209,7 +217,7 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
       if (mine !== story) return;
     }
     hero.dataset.done = "";
-    settle(`${cells.length} passed, merged into one result`, "Play again");
+    settle(`${cells.length} passed, merged`, "Play again");
   }
 
   button.hidden = false;
@@ -259,7 +267,7 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
   /* 16 characters of 0.55em in the longer line, and never more than its share of the height. */
   h1 {
     color: var(--muted);
-    font-size: clamp(2.25rem, min(9.6vw, 11.2vh), 6.25rem);
+    font-size: clamp(2.25rem, min(9.6vw, 10.6vh), 6.25rem);
     font-weight: 500;
     line-height: 1.17;
     white-space: nowrap;
@@ -339,7 +347,7 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
 
   .stage {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 18.5rem) repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 21.5rem) repeat(2, minmax(0, 1fr));
     grid-template-areas:
       ". vscode core alacritty ."
       "intellij vscode core alacritty ghostty"
@@ -398,14 +406,39 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
   [data-phase="busy"] .tile :global(:is(svg, img)) {
     filter: grayscale(1);
   }
-  .note {
+  /* What RobotRun stands on, drawn as the box it is. */
+  .venv {
+    width: 100%;
+    margin-top: 0.6rem;
+    padding: 0.55rem 0.6rem 0.65rem;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: 0 1px 2px var(--shadow), 0 10px 24px -8px var(--shadow);
     color: var(--muted);
     font-size: var(--size-sm);
+  }
+  .venv ul {
+    display: flex;
+    gap: 0.4rem;
+    margin: 0.45rem 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .venv li {
+    flex: 1 0 auto;
+    padding: 0.3rem 0.6rem;
+    border-radius: var(--radius-row);
+    background: var(--accent-soft);
+    color: var(--text);
+    font-size: var(--size-xs);
+    font-weight: 600;
+    white-space: nowrap;
   }
   /* What it means for the tools, said once. Both texts share one place. */
   .windows {
     display: grid;
-    margin-top: 1.25rem;
+    margin-top: 0.9rem;
     font-size: var(--size-lg);
     font-weight: 600;
     line-height: 1.4;
@@ -432,8 +465,8 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
   }
   .robot {
     display: grid;
-    width: 100%;
-    margin-bottom: 0.9rem;
+    width: min(100%, 18.5rem);
+    margin-bottom: 0.7rem;
     container-type: inline-size;
   }
   .robot > * {
@@ -497,8 +530,16 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
     background: var(--pass);
     opacity: 0;
   }
+  .status {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    width: 100%;
+    min-height: 2.75rem;
+    margin-top: 0.75rem;
+  }
   .result {
-    margin-block: 0.7rem 0.6rem;
     font-family: var(--font-mono);
     font-size: 0.875rem;
     line-height: 1.35;
@@ -527,7 +568,7 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
   }
 
   /* Editors above RobotRun, terminals below. */
-  @media (max-width: 52rem) {
+  @media (max-width: 60rem) {
     .stage {
       grid-template-columns: repeat(3, minmax(0, 1fr));
       grid-template-areas:
@@ -538,7 +579,10 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
     }
     .core {
       justify-self: center;
-      width: min(100%, 17rem);
+      width: min(100%, 21.5rem);
+    }
+    .venv ul {
+      flex-wrap: wrap;
     }
     .ring {
       width: min(100%, 6.5rem);

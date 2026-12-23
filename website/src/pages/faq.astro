@@ -20,6 +20,7 @@ const GROUPS: { title: string; questions: [string, string][] }[] = [
     title: "Install and set up",
     questions: [
       ["Which systems does it run on?", `Linux and macOS 11 or later, on Intel/AMD and ARM. The ${a(link("docs/install/"), "install page")} lists the packages.`],
+      ["What do I need to run my tests?", `A virtual environment with Robot Framework 7 and the dependencies of your test suites: the same one you would run ${code("robot")} from today. RobotRun finds it and does not install anything into it.`],
       ["Is there a Windows version?", `Not today. RobotRun is only built and tested for Linux and macOS. If you need it on Windows, ${a(DISCUSSIONS, "say so in Discussions")}.`],
       ["Which Robot Framework versions work?", "Robot Framework 7. Every change is tested with 7.0.1 and 7.5.1."],
       ["macOS says the app cannot be opened. What now?", `The app is not notarized yet. Open it once, then choose <strong>Open Anyway</strong> in System Settings → Privacy &amp; Security. The ${a(link("docs/install/"), "install command")} avoids this.`],

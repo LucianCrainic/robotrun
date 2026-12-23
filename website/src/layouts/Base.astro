@@ -1,5 +1,7 @@
 ---
 import "../styles/global.css";
+import inter from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
+import mono from "@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2?url";
 import Footer from "../components/Footer.astro";
 import Header from "../components/Header.astro";
 import { link } from "../site";
@@ -20,6 +22,7 @@ const image = new URL(link("social.png"), Astro.site);
     <title>{title}</title>
     <meta name="description" content={description} />
     <link rel="canonical" href={new URL(Astro.url.pathname, Astro.site)} />
+    {[inter, mono].map((font) => <link rel="preload" href={font} as="font" type="font/woff2" crossorigin />)}
     <link rel="icon" href={link("robotrun.svg")} type="image/svg+xml" />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />

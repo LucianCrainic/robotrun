@@ -14,13 +14,16 @@ RobotRun is two apps that share one engine, one run history and one set of envir
 
 ## Before you start
 
-To run tests, both apps need Python with Robot Framework 7:
+To run tests, both apps need a virtual environment with Robot Framework 7 and everything your suites import, such as SeleniumLibrary or your own packages:
 
 ```sh
-python3 -m pip install robotframework
+# In your project's folder
+python3 -m venv .venv
+.venv/bin/pip install robotframework
+.venv/bin/pip install -r requirements.txt   # your suite's dependencies, if you list them in a file
 ```
 
-If your project has its own virtual environment with Robot Framework in it, you are ready. RobotRun finds it.
+If your project already has an environment that runs your tests, you are ready. RobotRun finds it, and does not install anything into it.
 
 ## Install with one command
 
