@@ -1,0 +1,544 @@
+---
+// The first screen, and why RobotRun exists. Editors need an extension to run
+// tests and terminals have to stay open, so each logo carries a ring of tests: its
+// own run. RobotRun takes them all, and they form its robot. The headline tells
+// the same: "run" fills up with the run, and "desk" empties when you can leave.
+// The markup is the end of the story, for a page without scripts.
+import { LOGO_HEIGHT, LOGO_WIDTH } from "../../../crates/robotrun-desktop/ui/src/logo";
+import alacritty from "../assets/logos/alacritty.svg?raw";
+import ghostty from "../assets/logos/ghostty.svg?raw";
+import intellij from "../assets/logos/intellij.svg?url";
+import vscode from "../assets/logos/vscode.svg?url";
+import wezterm from "../assets/logos/wezterm.svg?raw";
+import zed from "../assets/logos/zed.svg?raw";
+import { PIXELS, VERSION } from "../site";
+import Icon from "./Icon.astro";
+import Logo from "./Logo.astro";
+
+// A logo is a picture in its own colors, or a shape that takes the brand's color.
+const EDITOR = "Needs an extension";
+const TERMINAL = "Must stay open";
+const TOOLS = [
+  { id: "vscode", name: "VS Code", needs: EDITOR, image: vscode },
+  { id: "intellij", name: "IntelliJ IDEA", needs: EDITOR, image: intellij },
+  { id: "zed", name: "Zed", needs: EDITOR, shape: zed, color: "#084ccf" },
+  { id: "alacritty", name: "Alacritty", needs: TERMINAL, shape: alacritty, color: "#f46d01" },
+  { id: "ghostty", name: "Ghostty", needs: TERMINAL, shape: ghostty, color: "#3551f3" },
+  { id: "wezterm", name: "WezTerm", needs: TERMINAL, shape: wezterm, color: "#4e49ee" },
+];
+
+const FAILING = [8, 27, 45, 66, 88];
+const total = PIXELS.length;
+const SHARE = total / TOOLS.length;
+
+// Each tool gives the part of the robot that is nearest to it: a half, top to bottom.
+const owner = new Map<number, string>();
+const byColumn = PIXELS.map((pixel, i) => ({ ...pixel, i })).sort((a, b) => a.x - b.x);
+for (const side of [0, 1]) {
+  const half = byColumn.slice((side * total) / 2, ((side + 1) * total) / 2).sort((a, b) => a.y - b.y || a.x - b.x);
+  half.forEach(({ i }, n) => owner.set(i, TOOLS[side * 3 + Math.floor(n / SHARE)].id));
+}
+
+const filled = new Set(PIXELS.map(({ x, y }) => `${x},${y}`));
+// The holes in the head, on the rows between forehead and chin.
+const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => ({ x, y }))).filter(({ x, y }) => !filled.has(`${x},${y}`));
+---
+
+<section class="hero wrap" data-phase="free" data-failing={FAILING.join()}>
+  <script is:inline>
+    // Before the first paint, so that the story does not start with its end.
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) document.currentScript.parentElement.dataset.phase = "busy";
+  </script>
+
+  <h1>
+    <span class="line"><b>Start</b> the <span class="key goes" data-word="run">run</span>.</span>
+    <span class="line"><b>Leave</b> the <span class="key left" data-word="desk">desk</span>.</span>
+  </h1>
+  <p class="lead">One app on top of Robot Framework, made to run your tests. No editor, no extension.</p>
+  <div class="actions">
+    <a class="btn primary" href="#install">Install RobotRun</a>
+    <a class="btn" href="#see">See it run</a>
+  </div>
+
+  <div class="stage">
+    {
+      TOOLS.map(({ id, name, needs, image, shape, color }) => (
+        <div class="tool" style={`grid-area:${id}`}>
+          <div class="ring" data-owner={id}>
+            <div class="tile" style={color && `--brand:${color}`}>
+              {image ? <img src={image} alt="" width="40" height="40" /> : <Fragment set:html={shape!.replace("<title>", '<title hidden="">').replace("<svg", '<svg aria-hidden="true"')} />}
+            </div>
+          </div>
+          <b>{name}</b>
+          <span class="note">
+            <span class="when-busy">{needs}</span>
+            <span class="when-free" aria-hidden="true">
+              Free for other work
+            </span>
+          </span>
+        </div>
+      ))
+    }
+
+    <div class="core">
+      <div class="robot">
+        <div class="ghost"><Logo scale={26} /></div>
+        <div
+          class="map"
+          role="img"
+          aria-label="RobotRun's robot logo, drawn as a map of tests"
+          data-columns={LOGO_WIDTH}
+          data-rows={LOGO_HEIGHT}
+          style={`--columns:${LOGO_WIDTH}`}
+        >
+          {
+            PIXELS.map(({ x, y }, i) => (
+              <i
+                data-s={FAILING.includes(i) ? "fail" : "pass"}
+                data-from={owner.get(i)}
+                data-x={x}
+                data-y={y}
+                style={`grid-area:${y + 1}/${x + 1};--x:${x};--y:${y}`}
+              />
+            ))
+          }
+          {EYES.map(({ x, y }) => <i class="eye" style={`grid-area:${y + 1}/${x + 1}`} />)}
+        </div>
+      </div>
+      <b>RobotRun</b>
+      <span class="note">Only needs Robot Framework</span>
+      <p class="result">{total - FAILING.length} passed, {FAILING.length} failed</p>
+      <button class="btn" type="button" hidden><Icon name="rerun" size={16} /><span>Rerun failed</span></button>
+    </div>
+  </div>
+  <p class="facts">Version {VERSION} for Linux and macOS. Free and open source.</p>
+</section>
+
+<script>
+  const hero = document.querySelector<HTMLElement>(".hero")!;
+  const map = hero.querySelector<HTMLElement>(".map")!;
+  const cells = [...map.querySelectorAll<HTMLElement>("[data-s]")];
+  const failing = hero.dataset.failing!.split(",").map(Number);
+  const result = new Map(cells.map((cell, i) => [cell, failing.includes(i) ? "fail" : "pass"]));
+  const tools = [...hero.querySelectorAll<HTMLElement>(".ring")].map((ring) => ({
+    ring,
+    cells: cells.filter((cell) => cell.dataset.from === ring.dataset.owner),
+  }));
+  const status = hero.querySelector(".result")!;
+  const button = hero.querySelector("button")!;
+  const label = button.querySelector("span")!;
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const sleep = (ms: number) => new Promise((done) => setTimeout(done, still ? 0 : ms));
+
+  // One story at a time: a newer one makes the older stop at its next step.
+  let story = 0;
+  const count = (state: string) => cells.filter((cell) => cell.dataset.s === state).length;
+  /** The headline's progress bar: how much of RobotRun's run is over. */
+  const progress = () => hero.style.setProperty("--over", String(hero.dataset.phase === "free" ? (count("pass") + count("fail")) / cells.length : 0));
+  function begin(phase: string, text: string) {
+    hero.dataset.phase = phase;
+    delete hero.dataset.done;
+    button.disabled = true;
+    status.textContent = text;
+    return ++story;
+  }
+  function settle(text: string, next: string) {
+    status.textContent = text;
+    label.textContent = next;
+    button.disabled = false;
+  }
+  async function test(cell: HTMLElement, ms: number, mine: number, state = result.get(cell)!) {
+    if (!still) cell.dataset.s = "running";
+    await sleep(ms);
+    if (mine !== story) return;
+    cell.dataset.s = state;
+    progress();
+  }
+
+  /** Where each test sits in the ring around its tool. All reads, then all writes. */
+  function place() {
+    // From the grid's own size: offsetLeft and offsetTop round to whole pixels.
+    const home = map.getBoundingClientRect();
+    const gap = parseFloat(getComputedStyle(map).columnGap);
+    const column = (home.width + gap) / Number(map.dataset.columns);
+    const row = (home.height + gap) / Number(map.dataset.rows);
+    const size = column - gap;
+    const rings = tools.map(({ ring }) => ring.getBoundingClientRect());
+    for (const [t, { cells }] of tools.entries()) {
+      const ring = rings[t];
+      const scale = (ring.width * 0.1) / size;
+      for (const [i, cell] of cells.entries()) {
+        cell.style.setProperty("--dx", `${ring.x + ring.width / 2 - home.x - Number(cell.dataset.x) * column - size / 2}px`);
+        cell.style.setProperty("--dy", `${ring.y + ring.height / 2 - home.y - Number(cell.dataset.y) * row - size / 2}px`);
+        cell.style.setProperty("--turn", `${(i / cells.length) * 360 - 90}deg`);
+        // In the square's own size, which the scale then changes.
+        cell.style.setProperty("--out", `${(ring.width * 0.45) / scale}px`);
+        cell.style.setProperty("--k", String(scale));
+      }
+    }
+  }
+
+  async function apart() {
+    const mine = begin("busy", `${tools.length} tools, ${tools.length} separate runs`);
+    for (const cell of cells) cell.dataset.s = "idle";
+    progress();
+    // Each tool at its own pace, until RobotRun takes over.
+    for (const [t, { cells }] of tools.entries())
+      (async () => {
+        await sleep(t * 60);
+        for (const cell of cells) {
+          if (mine !== story) return;
+          await test(cell, 170 + ((t * 37) % 100), mine);
+        }
+      })();
+    await sleep(2100);
+    if (mine === story) together();
+  }
+  async function together() {
+    const mine = begin("free", `Running ${cells.length} tests`);
+    for (const cell of cells) if (cell.dataset.s === "running") cell.dataset.s = "idle";
+    progress();
+    await sleep(1250);
+    for (const cell of cells) {
+      if (mine !== story) return;
+      if (cell.dataset.s === "idle") await test(cell, 18, mine);
+    }
+    if (mine === story) settle(`${count("pass")} passed, ${count("fail")} failed`, "Rerun failed");
+  }
+  async function rerun() {
+    const failed = cells.filter((cell) => cell.dataset.s === "fail");
+    const mine = begin("free", `Rerunning ${failed.length} tests`);
+    for (const cell of failed) {
+      await test(cell, 420, mine, "pass");
+      if (mine !== story) return;
+    }
+    hero.dataset.done = "";
+    settle(`${cells.length} passed, merged into one result`, "Play again");
+  }
+
+  button.hidden = false;
+  button.addEventListener("click", () => {
+    // Announced from here on: the story on arrival is decoration.
+    status.setAttribute("role", "status");
+    if (count("fail")) rerun();
+    else if (still) {
+      for (const cell of cells) cell.dataset.s = result.get(cell);
+      delete hero.dataset.done;
+      settle(`${count("pass")} passed, ${count("fail")} failed`, "Rerun failed");
+    } else apart();
+  });
+
+  new ResizeObserver(() => {
+    place();
+    // The first time they appear in place, and only later moves are animated.
+    requestAnimationFrame(() => (hero.dataset.ready = ""));
+  }).observe(hero);
+
+  if (!still) {
+    for (const cell of cells) cell.dataset.s = "idle";
+    progress();
+    button.disabled = true;
+    const seen = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry.isIntersecting) return;
+        seen.disconnect();
+        apart();
+      },
+      { threshold: 0.3 },
+    );
+    seen.observe(hero.querySelector(".stage")!);
+  }
+</script>
+
+<style>
+  .hero {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding-block: clamp(1.5rem, 4vh, 2.75rem) clamp(2.5rem, 6vw, 5rem);
+    text-align: center;
+    --over: 1;
+  }
+
+  /* 16 characters of 0.55em in the longer line, and never more than its share of the height. */
+  h1 {
+    color: var(--muted);
+    font-size: clamp(2.25rem, min(9.6vw, 11.2vh), 6.25rem);
+    font-weight: 500;
+    line-height: 1.17;
+    white-space: nowrap;
+  }
+  .line {
+    display: block;
+  }
+  h1 b {
+    color: var(--text);
+    font-weight: 800;
+  }
+  .key {
+    position: relative;
+    display: inline-block;
+    padding-inline: 0.1em 0.14em;
+    margin-inline-end: -0.1em;
+    border-radius: 0.09em;
+    color: var(--text);
+    font-weight: 800;
+    line-height: 1.06;
+    outline: 0.03em solid var(--border-strong);
+    outline-offset: -0.03em;
+  }
+  /* The same word on a filled block, as the terminal app marks what is active. */
+  .key::before {
+    content: attr(data-word) / "";
+    position: absolute;
+    inset: 0;
+    padding: inherit;
+    border-radius: inherit;
+  }
+  .goes::before {
+    background: var(--accent);
+    color: var(--on-accent);
+    clip-path: inset(0 calc(100% - var(--over) * 100%) 0 0);
+    transition: clip-path 160ms linear, background-color 300ms;
+  }
+  [data-done] .goes::before {
+    background: var(--pass);
+  }
+  .left {
+    outline: 0.03em dashed var(--muted);
+  }
+  .left::before {
+    background: var(--text);
+    color: var(--canvas);
+    clip-path: inset(0);
+    transition: clip-path 800ms cubic-bezier(0.6, 0, 0.15, 1) 350ms;
+  }
+  [data-phase="free"] .left::before {
+    clip-path: inset(0 0 0 100%);
+  }
+
+  .lead {
+    margin-top: 1rem;
+    color: var(--muted);
+    font-size: var(--size-lg);
+    line-height: 1.45;
+    text-wrap: balance;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.75rem;
+    margin-top: 1.1rem;
+  }
+  .facts {
+    margin-top: 1.5rem;
+    color: var(--muted);
+    font-size: var(--size-sm);
+  }
+
+  .stage {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 18.5rem) repeat(2, minmax(0, 1fr));
+    grid-template-areas:
+      ". vscode core alacritty ."
+      "intellij vscode core alacritty ghostty"
+      "intellij zed core wezterm ghostty"
+      ". zed core wezterm .";
+    align-items: center;
+    row-gap: 0.6rem;
+    width: 100%;
+    margin-top: 1.75rem;
+  }
+  .tool,
+  .core {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-width: 0;
+    line-height: 1.4;
+  }
+  .tool > b,
+  .core > b {
+    font-weight: 650;
+  }
+  .ring {
+    display: grid;
+    place-items: center;
+    width: 8.25rem;
+    aspect-ratio: 1;
+    margin-bottom: 0.4rem;
+  }
+  .tile {
+    display: grid;
+    place-items: center;
+    width: 55%;
+    aspect-ratio: 1;
+    border: 1px solid var(--border-strong);
+    border-radius: 24%;
+    background: var(--raised);
+    color: light-dark(var(--brand), color-mix(in srgb, var(--brand) 72%, white));
+    /* Once its ring is gone, a logo takes that room. */
+    scale: 1.28;
+    transition: scale 700ms cubic-bezier(0.6, 0, 0.15, 1) 250ms;
+  }
+  .tile :global(:is(svg, img)) {
+    width: 56%;
+    height: auto;
+    transition: filter 500ms;
+  }
+  .tile :global(svg) {
+    fill: currentColor;
+  }
+  /* Held by its run, and then itself again. */
+  [data-phase="busy"] .tile {
+    scale: 0.95;
+  }
+  [data-phase="busy"] .tile :global(:is(svg, img)) {
+    filter: grayscale(1);
+  }
+  .note {
+    display: grid;
+    color: var(--muted);
+    font-size: var(--size-sm);
+  }
+  .note > * {
+    grid-area: 1 / 1;
+    transition: opacity 260ms;
+  }
+  .note .when-free {
+    color: light-dark(color-mix(in srgb, var(--pass) 82%, var(--text)), var(--pass));
+    font-weight: 600;
+  }
+  [data-phase="busy"] .when-free,
+  [data-phase="free"] .when-busy {
+    opacity: 0;
+  }
+
+  /* RobotRun. A test in a ring is the same square, moved there. */
+  .core {
+    grid-area: core;
+    position: relative;
+    z-index: 1;
+  }
+  .robot {
+    display: grid;
+    width: 100%;
+    margin-bottom: 0.9rem;
+    container-type: inline-size;
+  }
+  .robot > * {
+    grid-area: 1 / 1;
+  }
+  /* Where RobotRun will be, until the tests arrive. */
+  .ghost {
+    color: var(--border);
+    transition: opacity 400ms 700ms;
+  }
+  [data-phase="free"] .ghost {
+    opacity: 0;
+  }
+  .ghost :global(svg) {
+    width: 100%;
+    height: auto;
+  }
+  .map {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+    gap: 1.05cqi;
+  }
+  .map i {
+    aspect-ratio: 1;
+    border-radius: 22%;
+    background: var(--state);
+  }
+  /* To the tool, turned, then outwards. All of it undone at once is a spiral. */
+  [data-phase="busy"] .map [data-s] {
+    translate: var(--dx, 0) var(--dy, 0);
+    rotate: var(--turn, 0deg);
+    scale: var(--k, 1);
+    transform: translateX(var(--out, 0));
+  }
+  [data-phase="busy"]:not([data-ready]) .map [data-s] {
+    opacity: 0;
+  }
+  [data-ready] .map [data-s] {
+    --wait: calc(var(--y) * 34ms + var(--x) * 7ms);
+    transition:
+      translate 850ms cubic-bezier(0.65, 0, 0.2, 1) var(--wait),
+      rotate 850ms cubic-bezier(0.3, 0, 0.2, 1) var(--wait),
+      scale 850ms cubic-bezier(0.65, 0, 0.2, 1) var(--wait),
+      transform 850ms cubic-bezier(0.8, 0, 0.3, 1) var(--wait),
+      background-color 180ms;
+  }
+  [data-s="idle"] {
+    --state: var(--border-strong);
+  }
+  [data-s="running"] {
+    --state: var(--accent);
+  }
+  [data-s="pass"] {
+    --state: var(--pass);
+  }
+  [data-s="fail"] {
+    --state: var(--fail);
+  }
+  .map .eye {
+    background: var(--pass);
+    opacity: 0;
+  }
+  .result {
+    margin-block: 0.7rem 0.6rem;
+    font-family: var(--font-mono);
+    font-size: 0.875rem;
+    line-height: 1.35;
+    white-space: nowrap;
+  }
+  .btn:disabled {
+    opacity: 0;
+    visibility: hidden;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    [data-done] .eye {
+      animation: blink 1.5s 250ms 1;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .hero *,
+    .hero *::before,
+    [data-ready] .map [data-s] {
+      transition: none;
+    }
+  }
+  @keyframes blink {
+    0%, 12%, 24%, 80%, 92%, 100% { opacity: 0; }
+    4%, 9%, 16%, 21%, 84%, 89% { opacity: 1; }
+  }
+
+  /* Editors above RobotRun, terminals below. */
+  @media (max-width: 52rem) {
+    .stage {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-areas:
+        "vscode intellij zed"
+        "core core core"
+        "alacritty ghostty wezterm";
+      row-gap: 1.5rem;
+    }
+    .core {
+      justify-self: center;
+      width: min(100%, 17rem);
+    }
+    .ring {
+      width: min(100%, 6.5rem);
+    }
+    .tool {
+      font-size: var(--size-sm);
+    }
+    .tool .note {
+      font-size: 0.75rem;
+    }
+  }
+</style>

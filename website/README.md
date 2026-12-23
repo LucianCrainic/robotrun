@@ -16,8 +16,9 @@ pnpm build    # type-check, then write dist/
 | --- | --- |
 | `src/pages/` | The landing page, FAQ and philosophy |
 | `src/content/docs/` | The documentation pages. Their order is in `src/site.ts` |
-| `src/components/` | The first screen (`Scene.astro`), the monitor's film, the terminal session and the other parts |
+| `src/components/` | The first screen (`Hero.astro`), the monitor's film, the terminal session and the other parts |
 | `src/assets/shots/`, `public/media/`, `src/data/` | Recordings of the real apps |
+| `src/assets/logos/` | Logos of the editors and terminals on the first screen, from [Devicon](https://devicon.dev) (VS Code, IntelliJ IDEA) and [Simple Icons](https://simpleicons.org) (the others) |
 | `capture/` | The scripts that make those recordings |
 
 Some of the site is read from the rest of the repository, so it has one source:
