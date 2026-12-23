@@ -83,6 +83,10 @@ git clone https://github.com/LucianCrainic/robotrun.git
 cd robotrun
 ```
 
+What you build from a checkout is a **development build**: it shows a `DEV`
+badge and its commit (`0.2.0-dev+<commit>`). Set `ROBOTRUN_CHANNEL=release` to
+build it as a release instead.
+
 ### TUI
 
 The workspace's default members are the engine and the TUI, so a plain
@@ -94,10 +98,10 @@ cargo run -- examples/demo
 cargo test
 
 # Release: optimized binary at target/release/robotrun
-cargo build --release
+ROBOTRUN_CHANNEL=release cargo build --release
 
-# Install: release build into ~/.cargo/bin/robotrun
-cargo install --path crates/robotrun-cli --locked
+# Install: the same, into ~/.cargo/bin/robotrun
+ROBOTRUN_CHANNEL=release cargo install --path crates/robotrun-cli --locked
 ```
 
 Run `robotrun --help` to see the options, such as `--python`, `--tags`,
@@ -119,18 +123,24 @@ cargo run -p robotrun-desktop --features web --bin robotrun-web -- examples/demo
 (cd crates/robotrun-desktop && pnpm dev)
 ```
 
-To build a release package and install it, use
-[`scripts/desktop.sh`](scripts/desktop.sh):
+To build packages and install them, use
+[`scripts/desktop.sh`](scripts/desktop.sh). It makes **RobotRun Dev**, which
+installs next to a released RobotRun. With `ROBOTRUN_CHANNEL=release` it makes
+the release app, **RobotRun**:
 
 ```sh
 scripts/desktop.sh deps      # Linux, once: WebKitGTK 4.1, GTK and the packaging tools (uses sudo)
 scripts/desktop.sh build     # macOS: .app and .dmg; Linux: .rpm, .deb and .AppImage
 scripts/desktop.sh install   # build, then install the package for this system
+
+ROBOTRUN_CHANNEL=release scripts/desktop.sh install   # the same, as the release app
 ```
 
 The packages are written to `target/release/bundle/`. On macOS, `install`
-copies `RobotRun.app` to `~/Applications`. To build one app for both Apple
-silicon and Intel, run `TARGET=universal-apple-darwin scripts/desktop.sh build`.
+copies `RobotRun Dev.app` (or `RobotRun.app`) to `~/Applications`. To build one
+app for both Apple silicon and Intel, run
+`TARGET=universal-apple-darwin scripts/desktop.sh build`: its packages are in
+`target/universal-apple-darwin/release/bundle/`.
 On Linux, `install` uses dnf or zypper for the RPM, apt for the `.deb`, and
 otherwise copies the AppImage to `~/.local/bin`. RHEL 9 has no WebKitGTK 4.1,
 so you can't build the GUI there: use the installer script instead.
