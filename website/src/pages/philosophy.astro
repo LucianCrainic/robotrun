@@ -1,7 +1,12 @@
 ---
+import Board from "../components/Board.astro";
 import Testers from "../components/Testers.astro";
 import Base from "../layouts/Base.astro";
 import { DISCUSSIONS, ISSUES, link } from "../site";
+import { SYSTEMS } from "../systems";
+
+const checks = SYSTEMS.flatMap(({ gui, tui }) => [gui, tui]).sort();
+const wanted = checks.filter((state) => state === "wanted").length;
 ---
 
 <Base
@@ -10,121 +15,274 @@ import { DISCUSSIONS, ISSUES, link } from "../site";
 >
   <div class="wrap page">
     <header>
-      <h1>Simple on&nbsp;purpose</h1>
-      <p>
-        RobotRun runs on top of Robot Framework. Without your test suites it is an empty window, and we want to keep it in that role: a good interface to
-        the tests you already have.
+      <h1 class="say"><strong>Simple</strong> on <b>purpose</b></h1>
+      <p class="lead">
+        RobotRun is an interface to <strong>the tests you already have</strong>. We follow an old rule: <strong>keep it simple, stupid</strong>. So we
+        never ask what we could add, only what you need.
       </p>
     </header>
+    <Board />
 
-    <article class="prose">
-      <h2>Your editor is not a test runner</h2>
-      <p>
-        Some of us start tests from VS Code, some from IntelliJ, some from a terminal. All of us then keep that window open until a long run ends.
-        RobotRun takes the run away from the editor. Open its window, or type <code>robotrun</code> in a shell, start the tests and go back to your work,
-        even on another project.
-      </p>
+    <section>
+      <div class="split">
+        <h2 class="say">Your <strong>editor</strong> is not a <b>test runner</b></h2>
+        <p class="lead">Start the tests in RobotRun and <strong>go back to your work</strong>, even on another project.</p>
+      </div>
+      <div class="lanes">
+        <div>
+          <h3>When the editor runs them</h3>
+          <dl>
+            <dt>Editor</dt>
+            <dd style="--columns: 2fr 6fr 2fr"><span class="work">Work</span><span class="wait">Keep it open and wait</span><span class="work">Work</span></dd>
+          </dl>
+        </div>
+        <div>
+          <h3>When RobotRun runs them</h3>
+          <dl>
+            <dt>Editor</dt>
+            <dd style="--columns: 1fr"><span class="work">Work, work and more work</span></dd>
+            <dt>RobotRun</dt>
+            <dd style="--columns: 2fr 6fr 2fr"><span></span><span class="run">The run</span><span class="done">Result</span></dd>
+          </dl>
+        </div>
+      </div>
+    </section>
 
-      <h2>What a test engineer needs</h2>
-      <p>
-        We follow an old rule: keep it simple, stupid. So the question is never what we could add. It is what you need between “these are my tests” and
-        “this is the result”:
-      </p>
-      <ul>
-        <li>an interface to pick tests and run them;</li>
-        <li>a monitor you can read while you do something else, or from away from the desk;</li>
-        <li>a button that reruns what failed;</li>
-        <li>an easy way to merge several runs into one result.</li>
-      </ul>
-      <p>That is RobotRun. It should do these things well, look good doing them, and get out of the way.</p>
+    <section>
+      <div class="split">
+        <h2 class="say">How <strong>new features</strong><br /><b>get in</b></h2>
+        <p class="lead">Every feature has a price: <strong>it makes the app less simple for everyone</strong>.</p>
+      </div>
+      <div class="gates">
+        <div>
+          <div class="gate small" aria-hidden="true"><i></i><i></i><i></i></div>
+          <h3>Small ones walk in</h3>
+          <p>A missing shortcut, a clearer message, one more thing to see during a run. If it helps you run tests, it will probably be added.</p>
+          <a class="btn" href={ISSUES}>Open an issue</a>
+        </div>
+        <div>
+          <div class="gate big" aria-hidden="true"><i></i></div>
+          <h3>Big ones talk first</h3>
+          <p>If it changes what RobotRun is, we discuss it at length, and the answer can be no. Ask before you write code, so your time is not wasted.</p>
+          <a class="btn" href={DISCUSSIONS}>Start a discussion</a>
+        </div>
+      </div>
+    </section>
 
-      <h2>How new features get in</h2>
-      <p>
-        <strong>Small ones</strong> that help with the list above are welcome, and will probably be added. A missing shortcut, a clearer message or one more
-        thing you need to see during a run: <a href={ISSUES}>open an issue</a>.
-      </p>
-      <p>
-        <strong>Big ones</strong> that would change what RobotRun is get a long conversation first. We weigh what they give you against what they cost
-        everyone in simplicity, and the answer can be no. <a href={DISCUSSIONS}>Start a discussion</a> before you write code, so that your time is not wasted.
-      </p>
-
-      <h2 id="roadmap">Roadmap</h2>
-      <p>There are no dates here, only an order.</p>
+    <section id="roadmap">
+      <div class="split">
+        <h2 class="say"><strong>No dates,</strong> only an <b>order</b></h2>
+        <p class="lead">The roadmap: <strong>solid</strong> first, then <strong>everywhere</strong>, and only then <strong>more</strong>.</p>
+      </div>
       <ol class="roadmap">
         <li class="now">
-          <h3>Make what exists solid</h3>
-          <p>
-            Fix regressions, bugs and anything that looks wrong in the current features. This comes before everything else.
-          </p>
           <span class="state">Now</span>
+          <h3>Solid</h3>
+          <p>Fix regressions, bugs and anything that looks wrong in what exists. This comes before everything else.</p>
         </li>
         <li class="now">
-          <h3>Make it easy to get and use on every platform</h3>
-          <p>
-            RobotRun installs today with one command or a package, on Linux and macOS. Homebrew, dnf and Cargo are planned. We are looking for beta testers
-            on as many systems as possible.
-          </p>
           <span class="state">Now</span>
+          <h3>Everywhere</h3>
+          <p>Easy to install and use on every platform. One command or a package does it today, on Linux and macOS. Homebrew, dnf and Cargo are planned.</p>
         </li>
         <li>
-          <h3>Then, talk about what is next</h3>
-          <p>Once RobotRun is easy to install and works well where people use it, we will look at new features and bigger changes.</p>
           <span class="state">Later</span>
+          <h3>More</h3>
+          <p>Once RobotRun works well where people use it, we talk about new features and bigger changes.</p>
         </li>
       </ol>
+    </section>
 
-      <h2 id="testers">Become a beta tester</h2>
-      <p>
-        You do not need to know Rust, only to have a Robot Framework project and a system we have not seen enough of. <a href={link("docs/install/")}>Install RobotRun</a>, run your tests with it, and tell us three things:
-      </p>
-      <ol>
-        <li>your system and its version, and which of the two apps you used;</li>
-        <li>how you installed it, and whether that went smoothly;</li>
-        <li>anything that broke, looked wrong or confused you. A screenshot helps a lot.</li>
-      </ol>
-      <p>
-        <a href={DISCUSSIONS}>Share it in Discussions</a>, or <a href={ISSUES}>report a bug</a>. Releases are installed and used automatically on some
-        systems. The others depend on you:
-      </p>
+    <section id="testers" class="testers">
+      <div>
+        <h2 class="say"><strong>Become a</strong> <b>beta tester</b></h2>
+        <div class="count">
+          <div aria-hidden="true">{checks.map((state) => <i class={state} />)}</div>
+          <p><strong>{wanted} of {checks.length}</strong> combinations of system and app still need someone like you.</p>
+        </div>
+        <p>You don't need to know Rust. Bring a Robot Framework project, <a href={link("docs/install/")}>install RobotRun</a>, run your tests and tell us:</p>
+        <ol class="tell">
+          <li><strong>Where:</strong> your system, its version and which app.</li>
+          <li><strong>How:</strong> the way you installed it, and if it went smoothly.</li>
+          <li><strong>What:</strong> anything that broke, looked wrong or confused you. A screenshot helps a lot.</li>
+        </ol>
+        <div class="actions">
+          <a class="btn primary" href={DISCUSSIONS}>Tell us how it went</a>
+          <a class="btn" href={ISSUES}>Report a bug</a>
+        </div>
+      </div>
       <Testers />
-    </article>
+    </section>
   </div>
 </Base>
 
 <style>
   .page {
-    max-width: calc(50rem + 2 * var(--gutter));
-    padding-block: clamp(3rem, 7vw, 6rem) var(--section);
+    padding-block: clamp(2.5rem, 5vw, 4.5rem) var(--section);
   }
-  header p {
-    margin-top: 1.5rem;
+  section {
+    margin-top: var(--section);
+  }
+  header {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+    align-items: end;
+    gap: 1.25rem clamp(2rem, 5vw, 4.5rem);
+    margin-bottom: clamp(2rem, 4vw, 3rem);
+  }
+  h1 {
+    font-size: clamp(2.75rem, 1rem + 6.4vw, 5.75rem);
+  }
+  h2 {
+    font-size: clamp(2.125rem, 1rem + 3.5vw, 3.75rem);
+  }
+  h3 {
+    font: 750 1.375rem / 1.3 var(--font-mono);
+    letter-spacing: -0.045em;
+  }
+  .lead {
+    max-width: 34rem;
     color: var(--muted);
     font-size: var(--size-lg);
-    line-height: 1.55;
+    line-height: 1.5;
   }
+  .lead strong {
+    color: var(--text);
+    font-weight: 700;
+  }
+  .split {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+    align-items: end;
+    gap: 1rem clamp(2rem, 5vw, 4.5rem);
+    margin-bottom: clamp(2rem, 4vw, 3rem);
+  }
+
+  /* The same morning, twice, on one scale. */
+  .lanes {
+    display: grid;
+    gap: 2.25rem;
+  }
+  .lanes dl {
+    display: grid;
+    grid-template-columns: 7rem minmax(0, 1fr);
+    align-items: center;
+    gap: 0.6rem 1rem;
+    margin-top: 0.9rem;
+  }
+  dt {
+    color: var(--muted);
+    font-size: var(--size-sm);
+    font-weight: 600;
+  }
+  dd {
+    display: grid;
+    grid-template-columns: var(--columns);
+    gap: 0.4rem;
+  }
+  dd span {
+    display: grid;
+    align-items: center;
+    min-height: 3.5rem;
+    padding-inline: 1rem;
+    border-radius: var(--radius-card);
+    font-weight: 650;
+    line-height: 1.25;
+  }
+  .work {
+    border: 1px solid var(--border-strong);
+    background: var(--raised);
+  }
+  .wait {
+    border: 1.5px dashed var(--muted);
+    background: repeating-linear-gradient(-45deg, transparent 0 8px, var(--idle-soft) 8px 16px);
+    color: var(--muted);
+  }
+  .run {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  .done {
+    background: var(--pass);
+    color: var(--on-accent);
+  }
+
+  /* A wall with one opening. */
+  .gates {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: clamp(1.5rem, 4vw, 3rem);
+  }
+  .gates p {
+    margin-block: 0.4rem 1.25rem;
+    color: var(--muted);
+  }
+  .gate {
+    position: relative;
+    height: 11rem;
+    margin-bottom: 1.5rem;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    background:
+      linear-gradient(var(--subtle) 3.75rem, transparent 0 7.25rem, var(--subtle) 0) 50% 0 / 0.9rem 100% no-repeat,
+      var(--surface);
+    overflow: hidden;
+  }
+  .gate i {
+    position: absolute;
+    top: calc(50% - var(--side) / 2);
+    left: var(--at);
+    width: var(--side);
+    height: var(--side);
+    border-radius: 0.4rem;
+    background: var(--pass);
+    --side: 2rem;
+  }
+  .small i:nth-child(1) {
+    --at: 14%;
+    opacity: 0.3;
+  }
+  .small i:nth-child(2) {
+    --at: calc(50% - 1rem);
+    opacity: 0.6;
+  }
+  .small i:nth-child(3) {
+    --at: calc(86% - 2rem);
+  }
+  .big i {
+    --side: 7rem;
+    --at: calc(50% - 8rem);
+    border-radius: 0.9rem;
+    background: var(--accent);
+  }
+
   .roadmap {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.6rem;
     padding: 0;
     list-style: none;
   }
   .roadmap li {
-    display: grid;
-    grid-template-columns: 5.5rem 1fr;
-    margin: 0;
-    padding-block: 1.35rem;
-    border-top: 1px solid var(--border);
+    padding: 1.4rem clamp(0.5rem, 2vw, 1.5rem) 0 0;
+    border-top: 0.75rem solid var(--accent);
   }
-  .roadmap :is(h3, p) {
-    grid-column: 2;
-    margin: 0;
+  .roadmap li:last-child {
+    border-top: 0;
+    background: repeating-linear-gradient(90deg, var(--subtle) 0 0.75rem, transparent 0 1.35rem) 0 0 / 100% 0.75rem no-repeat;
+    padding-top: 2.15rem;
+  }
+  .roadmap h3 {
+    margin-top: 0.7rem;
+    font-size: clamp(1.75rem, 1.2rem + 1.4vw, 2.375rem);
+    font-weight: 800;
   }
   .roadmap p {
-    margin-top: 0.35rem;
+    margin-top: 0.4rem;
     color: var(--muted);
   }
   .state {
-    grid-area: 1 / 1;
-    align-self: start;
-    justify-self: start;
+    display: inline-block;
     padding: 0.1rem 0.6rem;
     border-radius: var(--radius-badge);
     background: var(--idle-soft);
@@ -134,5 +292,80 @@ import { DISCUSSIONS, ISSUES, link } from "../site";
   .now .state {
     background: var(--accent);
     color: var(--on-accent);
+  }
+
+  .testers {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    align-items: start;
+    gap: 2.5rem clamp(2rem, 6vw, 5.5rem);
+  }
+  .count {
+    margin-block: 1.75rem 1.5rem;
+  }
+  .count div {
+    display: grid;
+    grid-template-columns: repeat(9, 1.6rem);
+    gap: 0.4rem;
+  }
+  .count i {
+    aspect-ratio: 1;
+    border-radius: 0.3rem;
+    background: var(--pass);
+  }
+  .count .wanted {
+    border: 2px solid var(--accent);
+    background: var(--accent-soft);
+  }
+  .count p {
+    margin-top: 0.9rem;
+    font-size: var(--size-lg);
+    line-height: 1.45;
+  }
+  .count strong {
+    font-family: var(--font-mono);
+    letter-spacing: -0.03em;
+  }
+  .tell {
+    display: grid;
+    gap: 0.6rem;
+    margin-top: 1rem;
+    padding: 0;
+    list-style: none;
+  }
+  .tell li {
+    padding-inline-start: 1rem;
+    border-inline-start: 3px solid var(--accent);
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-top: 1.75rem;
+  }
+  @media (max-width: 60rem) {
+    header,
+    .split,
+    .testers {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (max-width: 44rem) {
+    .gates,
+    .roadmap {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 2.25rem;
+    }
+    .lanes dl {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.35rem;
+    }
+    dd + dt {
+      margin-top: 0.6rem;
+    }
+    dd span {
+      padding-inline: 0.6rem;
+      font-size: var(--size-sm);
+    }
   }
 </style>

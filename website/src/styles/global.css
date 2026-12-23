@@ -91,7 +91,7 @@ h2 {
 .say b {
   position: relative;
   display: inline-block;
-  padding-inline: 0.12em 0.16em;
+  padding: 0 0.16em 0.06em 0.12em;
   border-radius: 0.1em;
   background: var(--accent);
   color: var(--on-accent);
