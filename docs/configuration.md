@@ -235,10 +235,9 @@ Error: Configuration /home/me/project/rr.toml does not exist
 ```
 
 A 0.1-style file (top-level `robot = "robot"`, `icons = …`) is rejected with the same kind
-of message; see [Upgrading from 0.1](../README.md#upgrading-from-01-breaking-changes) for
-where each setting moved. A `robotrun.toml` inside the project is no longer read: when one
-exists, the TUI shows a notice saying it is ignored, unless you pass that same file with
-`--config`.
+of message; `robotrun --init-config` writes a file in the current format. A
+`robotrun.toml` inside the project is no longer read: when one exists, the TUI shows a
+notice saying it is ignored, unless you pass that same file with `--config`.
 
 ## Per-project state
 

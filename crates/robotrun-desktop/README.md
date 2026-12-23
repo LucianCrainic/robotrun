@@ -42,7 +42,9 @@ pick a different interpreter, use the environment chip in the title bar.
 
 ## Install
 
-Released builds, for the current user (no sudo):
+No version is published yet: see
+[Packaging status](../../README.md#-packaging-status). Once one is, this installs
+it for the current user (no sudo):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh -s -- --desktop
