@@ -2,7 +2,7 @@ import mdx from "@astrojs/mdx";
 import { defineConfig } from "astro/config";
 
 export default defineConfig({
-  site: "https://luciancrainic.github.io",
+  site: "https://luciancrainic.work",
   base: "/robotrun/",
   trailingSlash: "always",
   integrations: [mdx()],
