@@ -38,7 +38,7 @@ pub mod picker;
 
 pub use history::{HistoryFocus, HistoryView, Opener};
 pub use layout::LayoutView;
-pub use monitor::MonitorView;
+pub use monitor::{Card, MonitorView};
 pub use overrides::OverridesView;
 pub use picker::PickerView;
 
@@ -168,6 +168,8 @@ pub struct App {
     /// after the next frame.
     pub escapes: Vec<String>,
     filter_view: Option<ViewSnapshot>,
+    /// The test the tree cursor goes to once this step's commands applied.
+    reveal: Option<String>,
     /// When (`clock`) the delete confirmation opened, then when it was first
     /// drawn (`drawn`): keys before `DELETE_PAUSE` after it are ignored.
     delete_opened: Option<Instant>,
@@ -215,6 +217,7 @@ impl App {
             regions: Regions::default(),
             escapes: vec![],
             filter_view: None,
+            reveal: None,
             delete_opened: None,
             delete_shown: false,
             prompt_deferred: false,
@@ -524,6 +527,7 @@ impl App {
                 self.source_scroll = view.source_scroll;
             }
         }
+        self.reveal();
         self.clamp_history();
         self.refresh_overrides();
         self.open_deferred_prompt();
@@ -808,26 +812,6 @@ impl App {
         }
     }
 
-    /// Monitor mode's keys: the run's own actions, and the way back.
-    fn monitor_action(&mut self, action: Action) -> Vec<Command> {
-        match action {
-            Action::CloseMonitor => self.view = View::Explorer,
-            Action::OpenHelp => {
-                self.view = View::Help;
-                self.help_back = View::Monitor;
-                self.help_scroll = 0;
-            }
-            Action::Quit => return vec![Command::Quit],
-            Action::Cancel => return vec![Command::RequestCancel],
-            Action::RerunFailed => {
-                self.dialog_scroll = 0;
-                return vec![Command::ReviewFailed];
-            }
-            Action::CycleRerun => return self.cycle_rerun(),
-            _ => {}
-        }
-        vec![]
-    }
     /// `A`: automatic reruns of failures off, then up to 1, 2 and 3 times.
     fn cycle_rerun(&self) -> Vec<Command> {
         let attempts = match self.session.rerun_failed() {

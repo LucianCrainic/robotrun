@@ -5,7 +5,7 @@
 use super::keymap::{self, BINDINGS, Binding, Key};
 use crate::{
     app::{
-        App, HistoryFocus, Pane, PickerView, View,
+        App, Card, HistoryFocus, Pane, PickerView, View,
         overrides::{OverrideInput, Target},
     },
     config::Layout,
@@ -123,6 +123,8 @@ struct Viewed {
     tag_cursor: usize,
     overrides: Option<Seen>,
     attach: Option<usize>,
+    /// The monitor's focused card, whether it is zoomed, the selected test.
+    monitor: (Option<Card>, bool, Option<String>),
 }
 /// What the keys change of the run environment editor.
 #[derive(Clone, Debug, PartialEq)]
@@ -185,6 +187,11 @@ impl Viewed {
                 input: view.input.clone(),
             }),
             attach: app.attach,
+            monitor: (
+                app.monitor.focus,
+                app.monitor.zoomed,
+                app.monitor.selected.clone(),
+            ),
         }
     }
 }
@@ -311,6 +318,8 @@ fn context(at: At) -> (TempDir, App) {
         At::Monitor | At::MonitorRunning | At::MonitorFailures => {
             press(&mut app, KeyCode::Char('M'));
             assert_eq!(app.view, View::Monitor);
+            // The keys move in the cards the last frame drew.
+            crate::testing::draw(&mut app, 120, 35);
         }
     }
     (directory, app)
@@ -562,7 +571,34 @@ fn cases() -> Vec<Case> {
         case(At::MonitorFailures, c('?'), nothing, |v| (v.view, v.help_scroll) = (View::Help, 0)),
         case(At::MonitorRunning, ctrl(Char('c')), |_| vec![Command::Quit], same),
         // Workspace keys do nothing there.
-        case(At::Monitor, c('j'), nothing, same),
+        case(At::MonitorFailures, c('r'), |_| vec![Command::ReviewSelection], |v| v.dialog_scroll = 0),
+        case(At::Monitor, c('r'), |_| vec![Command::ReviewSelection], |v| v.dialog_scroll = 0),
+        case(At::Monitor, k(Tab), nothing, |v| v.monitor.0 = Some(Card::Map)),
+        case(At::MonitorRunning, k(Tab), nothing, |v| v.monitor.0 = Some(Card::Map)),
+        case(At::MonitorFailures, k(Tab), nothing, |v| v.monitor.0 = Some(Card::Map)),
+        case(At::Monitor, k(BackTab), nothing, |v| v.monitor.0 = Some(Card::Pace)),
+        case(At::Monitor, c('z'), nothing, |v| v.monitor = (Some(Card::Map), true, None)),
+        case(At::MonitorRunning, c('z'), nothing, |v| v.monitor = (Some(Card::Map), true, None)),
+        case(At::MonitorFailures, c('z'), nothing, |v| v.monitor = (Some(Card::Map), true, None)),
+        // The failures take the keys first, the map when there are none.
+        case(At::MonitorFailures, c('j'), nothing, |v| v.monitor = (Some(Card::Failures), false, Some("id1".into()))),
+        case(At::MonitorRunning, c('j'), nothing, |v| v.monitor = (Some(Card::Map), false, Some("id0".into()))),
+        case(At::Monitor, c('j'), nothing, |v| v.monitor = (Some(Card::Map), false, Some("id0".into()))),
+        case(At::Monitor, k(Down), nothing, |v| v.monitor = (Some(Card::Map), false, Some("id0".into()))),
+        case(At::Monitor, c('k'), nothing, |v| v.monitor = (Some(Card::Map), false, Some("id0".into()))),
+        case(At::Monitor, k(Up), nothing, |v| v.monitor = (Some(Card::Map), false, Some("id0".into()))),
+        case(At::Monitor, c('h'), nothing, |v| v.monitor = (Some(Card::Map), false, Some("id0".into()))),
+        case(At::Monitor, k(Left), nothing, |v| v.monitor = (Some(Card::Map), false, Some("id0".into()))),
+        case(At::Monitor, c('l'), nothing, |v| v.monitor = (Some(Card::Map), false, Some("id0".into()))),
+        case(At::Monitor, k(Right), nothing, |v| v.monitor = (Some(Card::Map), false, Some("id0".into()))),
+        case(At::Monitor, k(PageDown), nothing, |v| v.monitor = (Some(Card::Map), false, Some("id0".into()))),
+        case(At::Monitor, k(PageUp), nothing, |v| v.monitor = (Some(Card::Map), false, Some("id0".into()))),
+        case(At::Monitor, c('g'), nothing, |v| v.monitor = (Some(Card::Map), false, Some("id0".into()))),
+        case(At::Monitor, k(Home), nothing, |v| v.monitor = (Some(Card::Map), false, Some("id0".into()))),
+        case(At::Monitor, c('G'), nothing, |v| v.monitor = (Some(Card::Map), false, Some("id2".into()))),
+        case(At::Monitor, k(End), nothing, |v| v.monitor = (Some(Card::Map), false, Some("id2".into()))),
+        // Nothing is selected yet, so there is nothing to open.
+        case(At::Monitor, k(Enter), nothing, same),
         case(At::Monitor, c('t'), nothing, same),
         // ---- environment picker ----
         case(At::Picker, k(Enter), |_| vec![Command::SelectRobotCommand], |v| v.picker = None),

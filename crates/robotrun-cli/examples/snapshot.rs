@@ -46,7 +46,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const MODES: [&str; 15] = [
+const MODES: [&str; 18] = [
     "source",
     "filters",
     "output",
@@ -62,6 +62,9 @@ const MODES: [&str; 15] = [
     "stacked",
     "narrow",
     "wide",
+    "monitor",
+    "monitor-failed",
+    "monitor-narrow",
 ];
 /// The home directory the simulated environments live in.
 const HOME: &str = "/home/user";
@@ -76,7 +79,7 @@ const CONSOLE: usize = 58;
 
 fn size(mode: &str) -> (u16, u16) {
     match mode {
-        "narrow" => (80, 24),
+        "narrow" | "monitor-narrow" => (80, 24),
         "wide" => (200, 50),
         _ => (122, 35),
     }
@@ -711,6 +714,18 @@ fn scene(mode: &str) -> Result<Demo> {
             demo.freeze(5.0);
         }
         "running" => demo.running(),
+        "monitor" | "monitor-narrow" => {
+            demo.key(KeyCode::Char('M'), 2.0);
+            demo.running();
+        }
+        // The failure selected, in its list and in the map.
+        "monitor-failed" => {
+            demo.key(KeyCode::Char('M'), 2.0);
+            demo.finish();
+            let (width, height) = size(mode);
+            render(&mut demo, width, height)?;
+            demo.key(KeyCode::Char('j'), 15.2);
+        }
         "output" => {
             demo.finish();
             demo.app.show_pane(Pane::Output);
@@ -949,13 +964,19 @@ fn box_path(symbol: &str, x: f32, y: f32) -> Option<(String, f32)> {
     };
     Some((path, weight))
 }
-/// A block element as (x offset, width) within its cell.
-fn block(symbol: &str) -> Option<(f32, f32)> {
+/// A block element as (x offset, y offset, width, height) within its cell.
+fn block(symbol: &str) -> Option<(f32, f32, f32, f32)> {
+    const EIGHTHS: &str = "▁▂▃▄▅▆▇█";
+    let c = symbol.chars().next()?;
+    if let Some(at) = EIGHTHS.chars().position(|eighth| eighth == c) {
+        let height = 18.0 * (at + 1) as f32 / 8.0;
+        return Some((0.0, 18.0 - height, 10.0, height));
+    }
     Some(match symbol {
-        "█" => (0.0, 10.0),
-        "▌" => (0.0, 5.0),
-        "▐" => (5.0, 5.0),
-        "▏" => (0.0, 1.5),
+        "▀" => (0.0, 0.0, 10.0, 9.0),
+        "▌" => (0.0, 0.0, 5.0, 18.0),
+        "▐" => (5.0, 0.0, 5.0, 18.0),
+        "▏" => (0.0, 0.0, 1.5, 18.0),
         _ => return None,
     })
 }
@@ -994,11 +1015,12 @@ fn svg(buffer: &Buffer, palette: &Palette) -> Result<String> {
                     svg,
                     "<path d=\"{path}\" stroke=\"{fg}\" stroke-width=\"{weight}\" fill=\"none\"{opacity}/>"
                 )?;
-            } else if let Some((x, width)) = block(cell.symbol()) {
+            } else if let Some((x, y, width, height)) = block(cell.symbol()) {
                 write!(
                     svg,
-                    "<rect x=\"{}\" y=\"{py}\" width=\"{width}\" height=\"18\" fill=\"{fg}\"{opacity}/>",
-                    px as f32 + x
+                    "<rect x=\"{}\" y=\"{}\" width=\"{width}\" height=\"{height}\" fill=\"{fg}\"{opacity}/>",
+                    px as f32 + x,
+                    py as f32 + y
                 )?;
             } else if cell.symbol() != " " && !cell.symbol().is_empty() {
                 let mut style = String::new();

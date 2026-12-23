@@ -277,6 +277,10 @@ pub enum Action {
     CloseHelp,
     // ---- monitor ----
     CloseMonitor,
+    NextCard,
+    PrevCard,
+    Left,
+    Right,
 }
 
 /// When a binding is worth a footer slot (it always works when its keys match).
@@ -311,6 +315,10 @@ pub enum When {
     EnvRow,
     /// The editor's text field filters the variables.
     Searching,
+    /// The monitor has a test selected.
+    MonitorTest,
+    /// A card of the monitor fills the screen.
+    MonitorZoomed,
 }
 impl When {
     pub fn holds(self, app: &App) -> bool {
@@ -345,6 +353,8 @@ impl When {
                     Some(crate::app::overrides::Row::Env(_))
                 )
             }),
+            When::MonitorTest => app.monitor.selected.is_some(),
+            When::MonitorZoomed => app.monitor.zoomed,
             When::Searching => (app.overrides.as_ref())
                 .and_then(|view| view.input.as_ref())
                 .is_some_and(|input| input.target == crate::app::overrides::Target::Search),
@@ -902,7 +912,8 @@ pub static BINDINGS: &[Binding] = &[
         1,
         "Esc",
         When::Always,
-    ),
+    )
+    .or(When::MonitorZoomed, "back"),
     f(
         C::Monitor,
         &[Ch('c')],
@@ -923,10 +934,48 @@ pub static BINDINGS: &[Binding] = &[
     ),
     f(
         C::Monitor,
+        &[Ch('r')],
+        A::ReviewSelection,
+        "run",
+        4,
+        "",
+        When::Idle,
+    ),
+    f(
+        C::Monitor,
+        &[Code(Enter)],
+        A::Activate,
+        "open test",
+        5,
+        "",
+        When::MonitorTest,
+    ),
+    f(
+        C::Monitor,
+        &[Code(Tab)],
+        A::NextCard,
+        "next card",
+        6,
+        "",
+        When::Always,
+    ),
+    f(
+        C::Monitor,
+        &[Ch('j'), Code(Down)],
+        A::Down,
+        "select",
+        7,
+        "j/k",
+        When::Always,
+    ),
+    f(C::Monitor, &[Ch('z')], A::Zoom, "zoom", 8, "", When::Always)
+        .or(When::MonitorZoomed, "all cards"),
+    f(
+        C::Monitor,
         &[Ch('A')],
         A::CycleRerun,
         "auto-rerun",
-        4,
+        9,
         "",
         When::Always,
     ),
@@ -935,10 +984,24 @@ pub static BINDINGS: &[Binding] = &[
         &[Ch('?')],
         A::OpenHelp,
         "help",
-        5,
+        10,
         "",
         When::Always,
     ),
+    b(
+        C::Monitor,
+        &[Code(BackTab)],
+        A::PrevCard,
+        "previous card",
+        0,
+    ),
+    b(C::Monitor, &[Ch('k'), Code(Up)], A::Up, "select", 0),
+    b(C::Monitor, &[Ch('h'), Code(Left)], A::Left, "select", 0),
+    b(C::Monitor, &[Ch('l'), Code(Right)], A::Right, "select", 0),
+    b(C::Monitor, &[Code(PageDown)], A::PageDown, "page", 0),
+    b(C::Monitor, &[Code(PageUp)], A::PageUp, "page", 0),
+    b(C::Monitor, &[Ch('g'), Code(Home)], A::Top, "first", 0),
+    b(C::Monitor, &[Ch('G'), Code(End)], A::Bottom, "last", 0),
     b(C::Monitor, &[Ctrl('c')], A::Quit, "quit", 0),
     // ---- environment picker ----
     f(
