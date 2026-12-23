@@ -36,6 +36,7 @@
   display: none !important;
 }
 html {
+  background: var(--canvas);
   scroll-padding-top: calc(var(--header) + 1.5rem);
   -webkit-text-size-adjust: 100%;
 }
@@ -46,7 +47,6 @@ html {
 }
 body {
   margin: 0;
-  background: var(--canvas);
   color: var(--text);
   font: 400 var(--size-base) / 1.6 var(--font-ui);
   -webkit-font-smoothing: antialiased;
@@ -109,6 +109,41 @@ pre {
 }
 ::selection {
   background: var(--selection);
+}
+
+/* Behind every page: a field of tests under a soft light. It stays while the page
+   moves over it. */
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  background:
+    radial-gradient(60% 55% at 50% -8%, color-mix(in srgb, var(--accent) var(--light), transparent), transparent),
+    radial-gradient(45% 60% at 104% 88%, color-mix(in srgb, var(--pass) calc(var(--light) * 0.6), transparent), transparent),
+    radial-gradient(45% 60% at -6% 70%, color-mix(in srgb, var(--accent) calc(var(--light) * 0.7), transparent), transparent);
+  --light: 20%;
+}
+.backdrop::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--border-strong);
+  opacity: 0.5;
+  /* Strong outside the text's column, faint behind it. */
+  mask:
+    url("../assets/squares.svg") 50% 0 / 468px,
+    linear-gradient(90deg, #000 calc(50% - 47rem), rgb(0 0 0 / 0.36) calc(50% - 38rem) calc(50% + 38rem), #000 calc(50% + 47rem));
+  mask-composite: intersect;
+}
+/* On the light theme the squares are brighter than the page and the light is weaker:
+   a darker background would cost the text its contrast. */
+:root[data-theme="light"] .backdrop {
+  --light: 6%;
+}
+:root[data-theme="light"] .backdrop::before {
+  background: var(--raised);
+  opacity: 1;
 }
 
 .wrap {
@@ -193,6 +228,7 @@ kbd {
   border-radius: var(--radius);
   overflow: hidden;
   background: var(--surface);
+  box-shadow: 0 1px 2px var(--shadow), 0 24px 48px -20px var(--shadow);
 }
 :root[data-theme="light"] .only-dark,
 :root[data-theme="dark"] .only-light {

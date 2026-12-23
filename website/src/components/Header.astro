@@ -75,7 +75,8 @@ const THEMES = ["system", "light", "dark"] as const;
     position: sticky;
     top: 0;
     z-index: 10;
-    background: var(--canvas);
+    background: color-mix(in srgb, var(--canvas) 84%, transparent);
+    backdrop-filter: blur(14px);
     border-bottom: 1px solid var(--border);
   }
   .bar {

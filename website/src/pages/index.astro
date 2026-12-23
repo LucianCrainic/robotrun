@@ -189,6 +189,21 @@ const FEATURES = [
     background: var(--accent);
     color: var(--on-accent);
     overflow: hidden;
+    position: relative;
+    isolation: isolate;
+  }
+  /* The backdrop's squares, in the shade that is furthest from the text's. */
+  .belief::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: light-dark(#000, #fff);
+    opacity: 0.2;
+    mask:
+      url("../assets/squares.svg") 50% 0 / 468px,
+      linear-gradient(90deg, rgb(0 0 0 / 0.35), #000);
+    mask-composite: intersect;
   }
   .belief .wrap {
     display: grid;
