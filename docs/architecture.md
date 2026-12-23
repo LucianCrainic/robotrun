@@ -24,8 +24,7 @@ crates/robotrun-core      the engine (library); tests/fixtures/demo is the Robot
 crates/robotrun-cli       the terminal UI, package `robotrun`
 crates/robotrun-desktop   the graphical front-end: server library, React UI (ui/),
                           the desktop app and robotrun-web
-docs/                     guides, ADRs (adr/), the TUI's screen design (design/), logo sources (brand/),
-                          the README's video and poster in Git LFS (media/)
+docs/                     guides, ADRs (adr/), the TUI's screen design (design/), logo sources (brand/)
 scripts/                  developer and CI helpers: desktop.sh (build and install the
                           desktop app), check-versions.sh, brand.py (logo and icons)
 packaging/linux/          the RHEL 9-compatible app directory and EL9 RPM
