@@ -17,6 +17,16 @@
   RobotRun is under heavy development: features, commands, configuration and file formats can change at any time.
 </p>
 
+<p align="center">
+  <a href="docs/media/robotrun.mp4">
+    <img src="docs/media/robotrun.jpg" width="800" alt="RobotRun demo video: pick tests, watch them run, rerun the failures and merge the results">
+  </a>
+  <br>
+  <a href="docs/media/robotrun.mp4">▶ Demo video</a> (44 seconds, 36.5 MB download)
+  <br>
+  <sub>Music: “Discovery” by <a href="https://www.scottbuckley.com.au">Scott Buckley</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, shortened and levelled.</sub>
+</p>
+
 ## Packaging status
 
 Each badge shows the newest version a package source carries, read live
