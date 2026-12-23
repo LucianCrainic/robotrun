@@ -4,9 +4,7 @@ name: Website
 
 on:
   push:
-    # TEST: docs/website publishes on every push. Remove it here and in
-    # the two conditions below before this branch is merged.
-    branches: [develop, main, docs/website]
+    branches: [develop, main]
     paths:
       - website/**
       - docs/configuration.md
@@ -49,13 +47,13 @@ jobs:
       - run: pnpm build
         working-directory: website
       - uses: actions/upload-pages-artifact@v3
-        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/docs/website'
+        if: github.event_name == 'workflow_dispatch'
         with:
           path: website/dist
 
   publish:
     needs: build
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/docs/website'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       pages: write
