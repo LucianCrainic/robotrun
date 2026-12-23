@@ -8,6 +8,7 @@ import { LOGO_HEIGHT, LOGO_WIDTH } from "../../../crates/robotrun-desktop/ui/src
 import alacritty from "../assets/logos/alacritty.svg?raw";
 import ghostty from "../assets/logos/ghostty.svg?raw";
 import intellij from "../assets/logos/intellij.svg?url";
+import robotframework from "../assets/logos/robotframework.svg?raw";
 import vscode from "../assets/logos/vscode.svg?url";
 import wezterm from "../assets/logos/wezterm.svg?raw";
 import zed from "../assets/logos/zed.svg?raw";
@@ -104,31 +105,31 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
       </div>
     </div>
   </div>
-  <div class="panel">
-    <div class="message">
-      <p class="windows">
-        <span class="when-busy" aria-hidden="true">Editors need an extension. Terminals must stay open.</span>
-        <span class="when-free">Your editors and terminals are <em>free</em> for other work.</span>
-      </p>
-      <ul class="facts">
-        <li><Icon name="check" />Linux and macOS</li>
-        <li><Icon name="check" />Free and open source</li>
-      </ul>
-    </div>
-    <div class="needs">
-      <h2>All it needs</h2>
-      <div class="venv">
-        <p>Your virtual environment, with</p>
-        <ul>
-          <li>
-            <b>Robot Framework</b>
-            <span>Version 7</span>
-          </li>
-          <li>
-            <b>Your suite's dependencies</b>
-            <span>The libraries your tests import</span>
-          </li>
-        </ul>
+  <p class="windows">
+    <span class="when-busy" aria-hidden="true">Editors need an extension. Terminals must stay <b>open</b>.</span>
+    <span class="when-free">Your <strong>editors</strong> and <strong>terminals</strong> are <b>free</b> for other work.</span>
+  </p>
+
+  <div class="needs">
+    <p class="tab">.venv</p>
+    <ul class="facts">
+      <li><Icon name="check" />Linux and macOS</li>
+      <li><Icon name="check" />Free and open source</li>
+    </ul>
+    <div class="folder">
+      <div>
+        <h2>All it needs</h2>
+        <p>The virtual environment your tests already run in.</p>
+      </div>
+      <div class="part">
+        <span class="mark" set:html={robotframework} />
+        <h3>Robot Framework</h3>
+        <p>Version 7</p>
+      </div>
+      <div class="part">
+        <span class="mark"><Icon name="blocks" /></span>
+        <h3>Your suite's dependencies</h3>
+        <p>SeleniumLibrary, Browser, your own packages: whatever your tests import.</p>
       </div>
     </div>
   </div>
@@ -416,52 +417,64 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
   [data-phase="busy"] .tile :global(:is(svg, img)) {
     filter: grayscale(1);
   }
-  /* What it means for you, and what it takes. */
-  .panel {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
-    width: 100%;
-    margin-top: 1.75rem;
-    border: 1px solid var(--border-strong);
-    border-radius: calc(var(--radius) * 1.4);
-    background: var(--surface);
-    box-shadow: 0 1px 2px var(--shadow), 0 24px 48px -20px var(--shadow);
-    text-align: start;
-  }
-  .message,
-  .needs {
-    padding: clamp(1.25rem, 2.6vw, 2rem);
-  }
-  .message {
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    gap: 1rem;
-  }
-  /* Both texts share one place, so the panel keeps its height. */
+  /* What it means for you. Both texts share one place, so nothing moves. */
   .windows {
     display: grid;
-    font: 750 clamp(1.375rem, 1rem + 1.3vw, 1.875rem) / 1.22 var(--font-mono);
-    letter-spacing: -0.045em;
+    margin-top: 2.25rem;
+    font: 500 clamp(1.625rem, 0.9rem + 2.7vw, 3rem) / 1.24 var(--font-mono);
+    letter-spacing: -0.05em;
+    color: var(--muted);
     text-wrap: balance;
   }
   .windows > * {
     grid-area: 1 / 1;
+    max-width: 20em;
     transition: opacity 260ms;
   }
-  .windows .when-busy {
-    color: var(--muted);
+  .windows b {
+    display: inline-block;
+    padding-inline: 0.12em 0.16em;
+    border-radius: 0.12em;
+    font-weight: 800;
+    line-height: 1.12;
   }
-  .windows em {
-    color: var(--pass);
-    font-style: normal;
+  .when-free b {
+    background: var(--pass);
+    color: var(--canvas);
+  }
+  .windows strong {
+    color: var(--text);
+    font-weight: 800;
+  }
+  .when-busy b {
+    outline: 0.04em dashed currentColor;
+    outline-offset: -0.04em;
+  }
+
+  /* What it takes: a folder with two things in it. */
+  .needs {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: end;
+    width: 100%;
+    margin-top: 2.5rem;
+    text-align: start;
+  }
+  .tab {
+    padding: 0.5rem 1.4rem 0.45rem;
+    border-radius: var(--radius) var(--radius) 0 0;
+    background: var(--accent);
+    color: var(--on-accent);
+    font: 750 1.125rem / 1.4 var(--font-mono);
+    letter-spacing: -0.03em;
   }
   .facts {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.5rem 1.5rem;
+    justify-content: end;
+    gap: 0.35rem 1.5rem;
     margin: 0;
-    padding: 0;
+    padding: 0 0 0.6rem;
     list-style: none;
     font-weight: 600;
   }
@@ -473,48 +486,61 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
   .facts :global(svg) {
     color: var(--pass);
   }
-  .needs {
-    border-inline-start: 1px solid var(--border);
-  }
-  .needs h2 {
-    font: 650 var(--size-base) / 1.4 var(--font-ui);
-    letter-spacing: 0;
-  }
-  /* The environment is a box, and these are in it. */
-  .venv {
-    margin-top: 0.6rem;
-    padding: 0.65rem 0.75rem 0.75rem;
-    border: 1.5px dashed var(--accent);
-    border-radius: var(--radius);
-    background: var(--accent-soft);
-  }
-  .venv p {
-    font-size: var(--size-sm);
-    font-weight: 600;
-  }
-  .venv ul {
+  .folder {
+    grid-column: 1 / -1;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
-    gap: 0.6rem;
-    margin: 0.55rem 0 0;
-    padding: 0;
-    list-style: none;
+    grid-template-columns: minmax(0, 0.95fr) minmax(0, 1fr) minmax(0, 1.3fr);
+    padding: clamp(1.25rem, 2.4vw, 2rem) 0;
+    border: 2px solid var(--accent);
+    border-radius: 0 calc(var(--radius) * 1.4) calc(var(--radius) * 1.4);
+    background: linear-gradient(100deg, color-mix(in srgb, var(--accent) 24%, var(--surface)), var(--surface) 62%);
+    box-shadow: 0 28px 56px -24px var(--shadow);
   }
-  .venv li {
-    display: flex;
-    flex-direction: column;
-    padding: 0.6rem 0.8rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    background: var(--raised);
-    line-height: 1.4;
+  .folder > * {
+    padding-inline: clamp(1.25rem, 2.4vw, 2rem);
   }
-  .venv b {
-    font-weight: 650;
+  .folder h2 {
+    font-size: clamp(1.625rem, 1.2rem + 1vw, 2.125rem);
   }
-  .venv span {
+  .folder p {
+    margin-top: 0.4rem;
     color: var(--muted);
-    font-size: var(--size-sm);
+    line-height: 1.45;
+  }
+  .folder > :first-child p {
+    color: var(--text);
+  }
+  .part {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-content: start;
+    column-gap: 1rem;
+    border-inline-start: 1px solid var(--border-strong);
+  }
+  .part h3 {
+    font: 700 1.1875rem / 1.35 var(--font-ui);
+    letter-spacing: -0.01em;
+  }
+  .part p {
+    grid-column: 2;
+    margin-top: 0.15rem;
+  }
+  .mark {
+    grid-row: span 2;
+    display: grid;
+    place-items: center;
+    width: 3.25rem;
+    height: 3.25rem;
+    border-radius: var(--radius);
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  .mark :global(svg) {
+    width: 1.875rem;
+    height: 1.875rem;
+  }
+  .mark :global(svg:not([stroke])) {
+    fill: currentColor;
   }
   [data-phase="busy"] .when-free,
   [data-phase="free"] .when-busy {
@@ -639,9 +665,11 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
     h1 {
       font-size: clamp(2.25rem, min(9.6vw, 9.3vh), 6.25rem);
     }
-    .stage,
-    .panel {
+    .stage {
       margin-top: 1rem;
+    }
+    .windows {
+      margin-top: 1.25rem;
     }
   }
 
@@ -659,12 +687,12 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
       justify-self: center;
       width: min(100%, 21.5rem);
     }
-    .panel {
+    .folder {
       grid-template-columns: minmax(0, 1fr);
+      row-gap: 1.25rem;
     }
-    .needs {
-      border-block-start: 1px solid var(--border);
-      border-inline-start: 0;
+    .part {
+      border: 0;
     }
     .ring {
       width: min(100%, 6.5rem);
@@ -674,8 +702,14 @@ const EYES = [4, 5].flatMap((y) => Array.from({ length: LOGO_WIDTH }, (_, x) => 
     }
   }
   @media (max-width: 34rem) {
-    .venv ul {
+    .needs {
       grid-template-columns: minmax(0, 1fr);
+      justify-items: start;
+    }
+    .facts {
+      order: 1;
+      justify-content: start;
+      padding: 1rem 0 0;
     }
   }
 </style>
