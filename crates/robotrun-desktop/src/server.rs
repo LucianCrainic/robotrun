@@ -249,6 +249,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_requests_from_our_own_loopback_address_are_served() {
+        use std::io::{Read as _, Write as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (host, _requests) = mpsc::channel(1);
+        let app = router(AppState {
+            host,
+            allowed_hosts: vec![address.to_string()],
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let status = move |headers: String| {
+            tokio::task::spawn_blocking(move || {
+                let mut stream = std::net::TcpStream::connect(address).unwrap();
+                write!(
+                    stream,
+                    "GET /api/health HTTP/1.1\r\n{headers}Connection: close\r\n\r\n"
+                )
+                .unwrap();
+                let mut response = String::new();
+                stream.read_to_string(&mut response).unwrap();
+                response.split(' ').nth(1).unwrap().to_owned()
+            })
+        };
+        let ours = format!("Host: {address}\r\n");
+        let with_origin = |origin: &str| format!("{ours}Origin: {origin}\r\n");
+        assert_eq!(status(ours.clone()).await.unwrap(), "200");
+        let same = with_origin(&format!("http://{address}"));
+        assert_eq!(status(same).await.unwrap(), "200");
+        let cross = with_origin("http://evil.example");
+        assert_eq!(status(cross).await.unwrap(), "403");
+        let rebound = "Host: evil.example\r\n".to_owned();
+        assert_eq!(status(rebound).await.unwrap(), "403");
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn the_build_route_names_the_version_and_the_channel() {
         use robotrun_core::build as b;
         let axum::Json(body) = build().await;

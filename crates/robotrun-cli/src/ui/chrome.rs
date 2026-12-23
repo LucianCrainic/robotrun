@@ -519,6 +519,18 @@ pub fn reason_label(reason: EnvReason) -> &'static str {
     }
 }
 
+/// How long the viewed run took, or has been running; `None` when its record
+/// does not say.
+pub fn viewed_elapsed(app: &App) -> Option<Duration> {
+    let session = &app.session;
+    match session.viewed() {
+        Some(entry) if !session.run().active() => (entry.meta.as_ref())
+            .and_then(|meta| meta.elapsed_ms)
+            .map(Duration::from_millis),
+        _ => Some(session.elapsed(app.clock.now())),
+    }
+}
+
 /// The header's right: the one home of the viewed run's state.
 fn run_state(app: &App, level: u8) -> Vec<Span<'static>> {
     let session = &app.session;
@@ -584,14 +596,8 @@ fn run_state(app: &App, level: u8) -> Vec<Span<'static>> {
     }
     let viewed = session.viewed();
     let mut spans = counts(app, (pass, fail, skip), true);
-    let elapsed = match viewed {
-        Some(entry) => (entry.meta.as_ref())
-            .and_then(|meta| meta.elapsed_ms)
-            .map(Duration::from_millis),
-        None => Some(session.elapsed(now)),
-    };
     if level < 7
-        && let Some(elapsed) = elapsed
+        && let Some(elapsed) = viewed_elapsed(app)
     {
         spans.push(Span::styled(" · ", theme::dim()));
         spans.push(Span::styled(duration(elapsed), theme::info()));
@@ -623,7 +629,15 @@ pub fn gauge_spans(
     elapsed: Duration,
 ) -> Vec<Span<'static>> {
     let total = planned.max(1);
-    let edge = |count: usize| (count * width).div_ceil(total).min(width);
+    // Full only when every test is done: rounding up must not finish it early.
+    let edge = |count: usize| {
+        let most = if count < total {
+            width.saturating_sub(1)
+        } else {
+            width
+        };
+        (count * width).div_ceil(total).min(most)
+    };
     let mut spans = vec![];
     let mut used = 0;
     let mut done = 0;

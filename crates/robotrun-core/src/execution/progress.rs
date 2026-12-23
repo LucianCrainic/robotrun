@@ -135,7 +135,7 @@ fn same(left: &Name, right: &Name) -> bool {
 mod tests {
     use super::*;
 
-    // Verbatim Robot Framework console output for an earlier examples/demo at --consolewidth 58.
+    // Verbatim Robot Framework console output for an earlier demo project at --consolewidth 58.
     const DEMO: &str = "\
 ==========================================================
 Demo :: RobotRun demonstration: inherited tags and suit...

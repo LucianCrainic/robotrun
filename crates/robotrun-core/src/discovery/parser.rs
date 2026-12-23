@@ -247,7 +247,8 @@ pub(crate) fn parse(path: &Path, source: &str) -> ParsedFile {
             index += 1;
             continue;
         }
-        if section == Section::Tests && !first.is_empty() && first != "..." {
+        let starts_test = section == Section::Tests && !first.is_empty() && first != "...";
+        if starts_test {
             finish(&mut parsed, &mut current, index);
             let name = first.to_owned();
             current = Some((
@@ -260,17 +261,9 @@ pub(crate) fn parse(path: &Path, source: &str) -> ParsedFile {
                 },
                 false,
             ));
-            if row.len() > 1 {
-                parsed.warnings.push(format!(
-                    "{}:{}: cells on test-name row are not inspected",
-                    path.display(),
-                    index + 1
-                ));
-            }
-            index += 1;
-            continue;
         }
-        let setting_start = if first.is_empty() { 1 } else { 0 };
+        // The cells after a test's name are its first body row.
+        let setting_start = usize::from(first.is_empty() || starts_test);
         if setting_start >= row.len() {
             index += 1;
             continue;

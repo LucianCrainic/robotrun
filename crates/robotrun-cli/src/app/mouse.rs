@@ -1,7 +1,8 @@
 //! Clicks and the wheel (`tui.mouse`), on what the last frame drew
 //! (`ui::mouse::Regions`). A click does what the keys would: a tree row
 //! moves the cursor there, a History row moves History's cursor (and loads
-//! its run, like `j`/`k`), a tab title shows that tab; the wheel scrolls the
+//! its run, like `j`/`k`), a tab title shows that tab, a test in a card of the
+//! monitor is selected; the wheel scrolls the
 //! pane under the pointer. While a modal or overlay is open, clicks do
 //! nothing and the wheel scrolls only Help and the review.
 use super::{App, HistoryFocus, Pane};
@@ -41,7 +42,8 @@ impl App {
             | Context::Source
             | Context::Output
             | Context::HistoryList
-            | Context::HistoryDetail => self.wheel(event.column, event.row, up),
+            | Context::HistoryDetail
+            | Context::Monitor => self.wheel(event.column, event.row, up),
             // A modal's list scrolls wherever the pointer is.
             Context::Help | Context::Review | Context::DeleteConfirm => {
                 let action = if up { Action::Up } else { Action::Down };
@@ -63,6 +65,7 @@ impl App {
                 | Context::Output
                 | Context::HistoryList
                 | Context::HistoryDetail
+                | Context::Monitor
         )
     }
 
@@ -102,6 +105,12 @@ impl App {
                 self.history.focus = HistoryFocus::Detail;
             }
             Target::Detail(_) => self.detail_focus = true,
+            Target::Card(card, entry) => {
+                self.monitor_focus(card);
+                if let Some(entry) = entry {
+                    self.monitor_select(entry);
+                }
+            }
         }
         vec![]
     }
@@ -141,6 +150,12 @@ impl App {
             }
             Target::Detail(Pane::Output) => self.scroll_output(lines),
             Target::Tab(_) => {}
+            // The view keeps the selection in it, so the wheel moves that.
+            Target::Card(card, _) => {
+                self.monitor_focus(card);
+                let action = if up { Action::Up } else { Action::Down };
+                self.monitor_move(action, WHEEL);
+            }
         }
         vec![]
     }

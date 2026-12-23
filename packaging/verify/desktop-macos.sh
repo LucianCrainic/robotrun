@@ -5,12 +5,12 @@
 #
 #   packaging/verify/desktop-macos.sh RobotRun.app [project]
 #
-# project defaults to examples/demo.
+# project defaults to crates/robotrun-core/tests/fixtures/demo.
 set -euo pipefail
 
 app=$(cd "${1:?usage: $0 <RobotRun.app> [project]}" && pwd)
 here=$(cd "$(dirname "$0")" && pwd)
-project=${2:-$here/../../examples/demo}
+project=${2:-$here/../../crates/robotrun-core/tests/fixtures/demo}
 timeout=${SMOKE_TIMEOUT:-60}
 
 home=$(mktemp -d)

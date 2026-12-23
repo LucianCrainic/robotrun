@@ -35,7 +35,7 @@ pub fn isolate(command: &mut Command, home: &Path) {
 }
 
 pub fn demo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../robotrun-core/tests/fixtures/demo")
 }
 
 /// The Robot Framework Python of the tests (`ROBOTRUN_TEST_PYTHON`), `None`

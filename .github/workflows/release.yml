@@ -84,7 +84,7 @@ jobs:
           echo "$version"
           [ "$version" = "robotrun ${{ needs.version.outputs.version }}" ] ||
             { echo "::error::expected a release build, got '$version'"; exit 1; }
-          "$bin" examples/demo --list > /dev/null
+          "$bin" crates/robotrun-core/tests/fixtures/demo --list > /dev/null
       - name: Statically linked
         if: contains(matrix.target, 'musl')
         run: |
@@ -284,7 +284,7 @@ jobs:
         run: |
           useradd -m tester
           install -d -m 755 /srv/checks
-          cp -r dist install.sh packaging/verify examples/demo /srv/checks/
+          cp -r dist install.sh packaging/verify crates/robotrun-core/tests/fixtures/demo /srv/checks/
           rm -rf /srv/checks/demo/.robotrun
           chmod -R a+rX /srv/checks
           runuser -u tester -- sh -ec '

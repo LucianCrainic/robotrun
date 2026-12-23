@@ -124,7 +124,7 @@ async fn demo_boolean_plan_matches_actual_results_and_legacy_xml() {
     let Some(python) = python() else {
         return;
     };
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/demo");
     let project = discovery::discover(&root, true).unwrap();
     let temp = tempfile::tempdir().unwrap();
     let mut config = Config {
@@ -252,7 +252,7 @@ async fn robot_7_results_carry_test_and_suite_timing() {
         eprintln!("Set ROBOTRUN_TEST_PYTHON to run engine integration tests");
         return;
     };
-    let demo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo");
+    let demo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/demo");
     let project = discovery::discover(&demo, true).unwrap();
     let temp = tempfile::tempdir().unwrap();
     let config = Config {

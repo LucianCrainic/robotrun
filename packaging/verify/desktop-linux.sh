@@ -9,13 +9,13 @@
 #   packaging/verify/desktop-linux.sh <command> [project [python]]
 #
 # <command> is robotrun-desktop, an AppImage's AppRun or an installed wrapper;
-# project defaults to examples/demo and must be writable when running tests.
+# project defaults to crates/robotrun-core/tests/fixtures/demo and must be writable when running tests.
 # Needs xvfb-run, setsid, ss (iproute), pgrep and, to run tests, python3.
 set -euo pipefail
 
 command=${1:?usage: $0 <command> [project]}
 here=$(cd "$(dirname "$0")" && pwd)
-project=${2:-$here/../../examples/demo}
+project=${2:-$here/../../crates/robotrun-core/tests/fixtures/demo}
 python=${3:-}
 timeout=${SMOKE_TIMEOUT:-60}
 

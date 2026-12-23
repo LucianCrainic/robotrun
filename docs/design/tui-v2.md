@@ -1,10 +1,7 @@
 # TUI v2 — screen design
 
 Decisions are in [ADR 0002](../adr/0002-tui-v2.md). This file is the visual spec the
-render code and the snapshot reviews are checked against. "Before" screenshots are in
-[before/](before/), "after" in [after/](after/). The "after" set is regenerated with
-`cargo run -p robotrun --example snapshot -- <dir> all` (14 modes × 3 palettes, frozen
-clock, simulated engine events) and `rsvg-convert <name>.svg -o <name>.png`.
+render code is checked against.
 
 ## Tokens
 
@@ -268,34 +265,52 @@ again). Robot's closing `Output:/Log:/Report:` paths are drawn as links.
 ## 11. Monitor (`M`) and automatic reruns (`A`)
 
 `M` opens monitor mode: the viewed run as a full-screen dashboard (`ui/monitor.rs`), as
-the desktop app's monitor. The header and footer stay; the footer's `MONITOR` pill offers
-`Esc`/`M`/`q` close, `c` cancel, `F` rerun failed, `A` auto-rerun and `?` help (the help
-returns to the monitor). Below the header:
+the desktop app's monitor. The header and footer stay. Below the header:
 
 ```
- ▀▀█ ▀▀█ ▀ ▄   Running · 1 failure
-  ▀█  ▀█ ▄▀    6 of 11 tests · rerun 1 of 2 of the failures
- ▀▀▀ ▀▀▀ ▀ ▄   failures rerun automatically up to 2× · A changes
- Passed 4   Failed 1   Skipped 1   Remaining 5   Elapsed 3.2s   ETA 2.7s   Pace 112.5/min
- ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸─────────────────────────────────────
-╭─ Tests 11 ──────────────────────────╮╭─ Now running ──────────────╮
-│ T01 Authentication ■ ■ ■ ▣           ││ ⠹ T02-TC01 Required  1.2s  │
-│ T02 Data           □ □ □ □           │╰────────────────────────────╯
-╰─ ■ pass ■ fail ■ skip □ queued ▣ running ╯ Failures · Slowest · Latest results
-╭─ Pace ─╮ ╭─ Suites ─╮
+ Running · 1 failure                                                        █▀▀▀ █  █
+ 6 of 11 tests · Whole project                                              ▀▀▀█ ▀▀▀█
+ ⠹ T02-TC03 Literal * Question ?  1s  T02 Data Validation                   ▄▄▄█    █ %
+ Passed 4    Failed 1    Skipped 1    Remaining 5    Elapsed 12s      ETA 10s
+ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸─────────────────────────────────────────
+
+╭─ Tests 11 ────────────────────────────────╮╭─ Failures 1 ────────────────────────────╮
+│ T01 Authentication     ■ ✗ ■ ▨   4/4 ✗ 1  ││ ✗ T01-TC02 Invalid Password       ~1.2s │
+│ T02 Data Validation    ■ ■ ▣ □   2/4      ││                                         │
+│ T03 System Integration □ □ □     0/3      ││                                         │
+╰─ ■ pass  ✗ fail  ▨ skip  □ queued  … ─────╯╰─────────────────────────────────────────╯
+╭─ Pace 30/min ─────────────────────────────╮╭─ Latest results ────────────────────────╮
 ```
 
-- A big percentage (a one-line summary below 60 × 20), the verdict, the run's scope or
-  which automatic rerun it is, the reruns setting; the counts, elapsed time, an estimate
-  from the pace so far and tests per minute; a gauge across the screen.
-- The heat map has one cell per planned test (every test before a run), grouped by suite
-  file when that fits, one grid otherwise, and counts what does not fit (`+N more`). The
-  running test's cell blinks with the spinner clock.
-- From 100 columns the cards sit in two columns (map, pace, suites | now running,
-  failures, slowest, latest results); narrower, the map is on top and the cards below
-  it, as many as fit. The pace stacks the tests finished per time slice by status; the
-  times are when the TUI saw each status arrive (`app/monitor.rs`), so the monitor shows
-  them for the session's own run only.
+- **Nothing moves during a run.** Cards are placed by the terminal's size and the planned
+  tests, never by the results (`ui/monitor/layout.rs`); every number has a column as wide
+  as the largest value it can take; the percentage is on the right, flush with the gauge's
+  end, so 9 → 10 → 100 % pushes nothing. A test checks this from 38 × 12 to 220 × 60.
+- The summary: the verdict, the scope or which automatic rerun it is, the test running now,
+  the counts, elapsed time, an estimate from the pace so far, tests per minute. Below
+  60 × 20 it is four rows with a plain percentage; narrow rows swap the names of the counts
+  for their glyphs, then drop the least important. The gauge is full only when every test
+  is done.
+- The map has one cell per planned test (every test before a run), a line per suite file
+  with its numbers when that fits, one block otherwise. Each status has its own glyph, so
+  it reads without color. What does not fit scrolls and follows the running test, whose
+  cell blinks with the spinner clock.
+- From 100 columns the cards sit in two columns (map, pace, slowest | failures, latest
+  results); *Suites* replaces *Slowest* when the map had to drop the suites. Narrower, the
+  map is on top and the cards below it, as many as are worth reading.
+- In a list a long name is cut before the duration in the right column is. `~` marks a
+  duration taken from when results arrived, until output.xml has the exact one.
+- The pace stacks the tests finished per slice of time by status. A slice is a round length
+  counted from the start, so bars already drawn stay; the times are when the TUI saw each
+  status arrive (`app/monitor.rs`), so it exists for the session's own run only.
+
+`Tab` / `Shift+Tab` go through the cards, `z` zooms one (then `Tab` reaches every card, also
+those a small terminal leaves out). `j`/`k`, `PgUp`/`PgDn`, `g`/`G`, and `h`/`l` in the map
+select a test; without a focused card the failures take the keys. One test is selected
+whatever the card: a failure picked in the list is marked in the map, and stays selected
+when newer results push it down. `Enter` opens it in the workspace with its source and
+result. `r` reviews a run, `F` reruns failures, `c` cancels, `Esc` goes one step back. With
+`tui.mouse` a click selects and the wheel moves.
 
 `A` (anywhere, in the review and in the monitor) cycles the automatic reruns of failures:
 off, 1, 2, 3 times (`Command::SetRerunFailed`, saved in the project state and shared with

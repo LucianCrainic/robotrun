@@ -26,7 +26,7 @@ fn python() -> Option<String> {
     python
 }
 fn demo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../robotrun-core/tests/fixtures/demo")
 }
 fn app(root: &Path, python: String, output: &Path) -> App {
     let config = Config {

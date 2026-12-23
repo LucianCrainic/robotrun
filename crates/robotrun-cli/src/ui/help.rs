@@ -234,6 +234,26 @@ pub static SECTIONS: &[Section] = &[
         ],
     },
     Section {
+        title: "Monitor",
+        rows: &[
+            row(
+                "Tab  z",
+                "next card · zoom it",
+                &[(C::Monitor, A::NextCard), (C::Monitor, A::Zoom)],
+            ),
+            row(
+                "j  k",
+                "pick a test (h l in the map)",
+                &[(C::Monitor, A::Down), (C::Monitor, A::Up)],
+            ),
+            row(
+                "Enter",
+                "open the picked test",
+                &[(C::Monitor, A::Activate)],
+            ),
+        ],
+    },
+    Section {
         title: "Anywhere",
         rows: &[
             row(

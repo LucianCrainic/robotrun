@@ -167,6 +167,7 @@ mod tests {
             "*** Test Cases ***\nOne\n    Log    x\nTwo\n    Log    y\n",
             "\u{feff}*** Settings ***\r\nName    X\r\n\r\n*** Tasks ***\r\nOne\r\n\tLog\tx\r\n",
             "# note\n*** Test Cases ***\n\n# note\nOne    Log    x\n...    y\n    # note\n",
+            "*** Test Cases ***    VALUE\nOne    [Tags]    x\n...    y\n    Log    x\nTwo    z\n",
             "| *** Test Cases *** |\n| One | Log | x |\n|     | Log | y |\n| Two |\n",
             "*** Test Cases ***\nOne\n    Log\u{a0}\u{a0}x\n*** Keywords ***\nKey\n    Log    x\n",
             "*** Comments ***\nLanguage: fi\n*** Test Cases ***\nOne\n    Log    x\n",

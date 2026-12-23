@@ -16,7 +16,7 @@ use std::{
 use tokio::sync::mpsc::Receiver;
 
 fn demo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/demo")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/demo")
 }
 
 /// The front-end loop: route engine effects, feed events back, collect

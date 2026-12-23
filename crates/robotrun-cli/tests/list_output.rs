@@ -28,7 +28,7 @@ fn mask_discovery_time(stderr: &str) -> String {
 }
 fn list(args: &[&str], stdout_fixture: &str, stderr_fixture: &str) {
     let root = manifest()
-        .join("../../examples/demo")
+        .join("../robotrun-core/tests/fixtures/demo")
         .canonicalize()
         .unwrap();
     let scratch = tempfile::tempdir().unwrap();
