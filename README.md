@@ -25,133 +25,268 @@ https://github.com/user-attachments/assets/895d6545-bea4-44c8-9913-32d321fd0f9a
 
 </div>
 
-## Packaging status
+## 🧭 Contents
 
-Each badge shows the newest version a package source carries, read live
-from that source. The Homebrew and COPR badges read *resource not found* until the
-first package is published.
+| | [💻 Terminal UI (TUI)](#-terminal-ui-tui) | [🪟 Desktop app (GUI)](#-desktop-app-gui) |
+| --- | --- | --- |
+| **Install** a published version | [Install the TUI](#install-the-tui) | [Install the GUI](#install-the-gui) |
+| **Develop**: run your changes | [Develop the TUI](#develop-the-tui) | [Develop the GUI](#develop-the-gui) |
+| **Release build** from source | [Build the TUI for release](#build-the-tui-for-release) | [Build the GUI for release](#build-the-gui-for-release) |
 
-| Package manager | Source | Terminal UI | Desktop app |
+Also: [What is RobotRun?](#-what-is-robotrun) ·
+[Packaging status](#-packaging-status) ·
+[Before you start](#-before-you-start) ·
+[Documentation](#-documentation) ·
+[License](#-license)
+
+## 🤖 What is RobotRun?
+
+RobotRun finds the [Robot Framework](https://robotframework.org) tests in a
+project and lets you pick them in a tree, filter them by tag, watch them run,
+rerun only the failures and merge the rerun into one result.
+
+It comes as two apps that share the same engine, run history and environments:
+
+| | 💻 TUI | 🪟 GUI |
+| --- | --- | --- |
+| Command | `robotrun` | `robotrun-desktop` |
+| What it is | A terminal app in a single binary | A desktop app with a native window |
+| Good for | Terminals, SSH sessions, servers | Everyday work on a desktop |
+| Runs on | Linux, macOS | Linux, macOS |
+
+## 📦 Packaging status
+
+> [!IMPORTANT]
+> **No version is published yet.** Until the first release, build RobotRun from
+> source: [TUI](#build-the-tui-for-release) or [GUI](#build-the-gui-for-release).
+
+| Where | Systems | 💻 TUI | 🪟 GUI |
 | --- | --- | --- | --- |
-| Homebrew (macOS, Linux) | tap [`luciancrainic/tap`](https://github.com/LucianCrainic/homebrew-tap) | [![Homebrew formula](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2FLucianCrainic%2Fhomebrew-tap%2Fmain%2FFormula%2Frobotrun.rb&search=%28%3F%3Aversion%20%22%7C%2Fdownload%2Fv%29%28%5B0-9%5D%5B%5E%22%2F%5D%2A%29&replace=%241&label=formula&color=355F80)](https://github.com/LucianCrainic/homebrew-tap/blob/main/Formula/robotrun.rb) | [![Homebrew cask](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2FLucianCrainic%2Fhomebrew-tap%2Fmain%2FCasks%2Frobotrun.rb&search=%28%3F%3Aversion%20%22%7C%2Fdownload%2Fv%29%28%5B0-9%5D%5B%5E%22%2F%5D%2A%29&replace=%241&label=cask&color=355F80)](https://github.com/LucianCrainic/homebrew-tap/blob/main/Casks/robotrun.rb) |
-| dnf (Fedora, RHEL / Rocky / Alma 9 and 10) | COPR [`luciancrainic/robotrun`](https://copr.fedorainfracloud.org/coprs/luciancrainic/robotrun/) | [![COPR](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fcopr.fedorainfracloud.org%2Fapi_3%2Fpackage%3Fownername%3Dluciancrainic%26projectname%3Drobotrun%26packagename%3Drobotrun%26with_latest_succeeded_build%3DTrue&query=%24.builds.latest_succeeded.source_package.version&label=COPR&color=355F80)](https://copr.fedorainfracloud.org/coprs/luciancrainic/robotrun/package/robotrun/) | [![COPR](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fcopr.fedorainfracloud.org%2Fapi_3%2Fpackage%3Fownername%3Dluciancrainic%26projectname%3Drobotrun%26packagename%3Drobotrun-desktop%26with_latest_succeeded_build%3DTrue&query=%24.builds.latest_succeeded.source_package.version&label=COPR&color=355F80)](https://copr.fedorainfracloud.org/coprs/luciancrainic/robotrun/package/robotrun-desktop/) |
-| Direct download | GitHub Releases | [![GitHub release](https://img.shields.io/github/v/release/LucianCrainic/robotrun?label=release&color=355F80)](https://github.com/LucianCrainic/robotrun/releases/latest) | [![GitHub release](https://img.shields.io/github/v/release/LucianCrainic/robotrun?label=release&color=355F80)](https://github.com/LucianCrainic/robotrun/releases/latest) |
+| Source code | Linux, macOS | ✅ Available | ✅ Available |
+| GitHub Releases and the installer script | Linux, macOS | 🚧 Planned | 🚧 Planned |
+| Homebrew | macOS, Linux (TUI only) | 🚧 Planned | 🚧 Planned |
+| dnf, from COPR | Fedora, RHEL / Rocky / Alma 9 and 10 | 🚧 Planned | 🚧 Planned |
+| Cargo, from crates.io | Any system with Rust | 🚧 Planned | – |
 
-## Install
+✅ works today · 🚧 the install command is ready below, but nothing is published
+there yet · – not offered
 
-RobotRun runs on Linux and macOS. It runs your tests with Robot Framework 7,
-so it needs Python with Robot Framework installed (`python3 -m pip install robotframework`).
-It comes in two forms that share the same engine, history and saved suites:
+## 🧰 Before you start
 
-- **TUI**, `robotrun`: a terminal app, one static binary.
-- **GUI**, `robotrun-desktop`: a desktop app, with a native window on
-  macOS and Linux.
-
-### With a package manager
-
-> [!NOTE]
-> The Homebrew tap and the COPR repository are not published yet. Until
-> they are, use the installer script or the release packages below.
+**To run tests**, both apps need Python with Robot Framework 7:
 
 ```sh
-# Homebrew (macOS, Linux)
-brew install luciancrainic/tap/robotrun          # TUI
-brew install --cask luciancrainic/tap/robotrun   # GUI (macOS)
-
-# dnf: Fedora, and RHEL / Rocky / Alma 9 and 10
-sudo dnf copr enable luciancrainic/robotrun      # once (RHEL: sudo dnf install dnf-plugins-core first)
-sudo dnf install robotrun                        # TUI
-sudo dnf install robotrun-desktop                # GUI
+python3 -m pip install robotframework
 ```
 
-Upgrades then arrive with `brew upgrade` and `sudo dnf upgrade`.
-
-### With the installer script (no sudo)
-
-```sh
-# TUI → ~/.local/bin/robotrun
-curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh
-# GUI → ~/Applications/RobotRun.app (macOS), ~/.local/share/robotrun-desktop and a menu entry (Linux)
-curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh -s -- --desktop
-```
-
-The script checks each download against the release's `SHA256SUMS`. Use
-`--version X.Y.Z` to install a specific version and `--uninstall` to remove
-RobotRun. On Linux the GUI includes its own WebKitGTK, so it also runs on
-RHEL / Rocky / Alma 9. Every release also ships `.rpm`, `.deb`, `.dmg` and
-`.tar.gz` packages: see [docs/releasing.md](docs/releasing.md#what-a-release-contains).
-
-## Build from source
-
-You need [Rust](https://rustup.rs) 1.88 or later. To build the GUI you also
-need [pnpm](https://pnpm.io/installation) with Node 20 or later.
+**To build from source**, you need [Rust](https://rustup.rs) 1.88 or later and
+a copy of the code. The GUI also needs
+[pnpm](https://pnpm.io/installation) with Node 20 or later.
 
 ```sh
 git clone https://github.com/LucianCrainic/robotrun.git
 cd robotrun
 ```
 
-What you build from a checkout is a **development build**: it shows a `DEV`
-badge and its commit (`0.2.0-dev+<commit>`). Set `ROBOTRUN_CHANNEL=release` to
-build it as a release instead.
+A build from a checkout is either:
 
-### TUI
+- a **development build** (the default), marked with a `DEV` badge and its
+  commit, such as `0.2.0-dev+<commit>`;
+- a **release build**, when you set `ROBOTRUN_CHANNEL=release`.
 
-The workspace's default members are the engine and the TUI, so a plain
-`cargo` command builds only these two.
+---
+
+## 💻 Terminal UI (TUI)
+
+### Install the TUI
+
+> [!NOTE]
+> These commands work once their channel is marked ✅ in
+> [Packaging status](#-packaging-status).
+
+**Homebrew** (macOS, Linux)
 
 ```sh
-# Development: debug build, run against the demo suite the tests use
-cargo run -- crates/robotrun-core/tests/fixtures/demo
-cargo test
+brew install luciancrainic/tap/robotrun
+```
 
-# Release: optimized binary at target/release/robotrun
+**dnf** (Fedora, RHEL / Rocky / Alma 9 and 10)
+
+```sh
+sudo dnf install dnf-plugins-core             # RHEL, Rocky and Alma, once
+sudo dnf copr enable luciancrainic/robotrun   # once
+sudo dnf install robotrun
+```
+
+**Cargo** (any system with Rust)
+
+```sh
+cargo install robotrun --locked
+```
+
+**Installer script** (Linux, macOS; no sudo), into `~/.local/bin/robotrun`
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh
+```
+
+**Direct download**, from [GitHub Releases](https://github.com/LucianCrainic/robotrun/releases):
+an `.rpm` for any RPM distribution, or a `.tar.gz` for Linux and macOS.
+
+<details>
+<summary><b>Update or remove the TUI</b></summary>
+
+| Installed with | Update | Remove |
+| --- | --- | --- |
+| Homebrew | `brew upgrade robotrun` | `brew uninstall robotrun` |
+| dnf | `sudo dnf upgrade robotrun` | `sudo dnf remove robotrun` |
+| Cargo | `cargo install robotrun --locked` | `cargo uninstall robotrun` |
+| Installer script | Run it again | Run it with `sh -s -- --uninstall --tui` |
+
+</details>
+
+### Develop the TUI
+
+A plain `cargo` command builds only the engine and the TUI.
+
+```sh
+# Run a debug build on the demo project the tests use
+cargo run -- crates/robotrun-core/tests/fixtures/demo
+
+# Run the tests
+cargo test
+```
+
+`cargo run -- --help` lists the options, such as `--python`, `--tags` and
+`--list`.
+
+### Build the TUI for release
+
+```sh
+# Build target/release/robotrun
 ROBOTRUN_CHANNEL=release cargo build --release
 
-# Install: the same, into ~/.cargo/bin/robotrun
+# Or build it and install it as ~/.cargo/bin/robotrun
 ROBOTRUN_CHANNEL=release cargo install --path crates/robotrun-cli --locked
 ```
 
-Run `robotrun --help` to see the options, such as `--python`, `--tags`,
-`--list` and `--init-config`. [docs/configuration.md](docs/configuration.md)
-describes the configuration file.
+---
 
-### GUI
+## 🪟 Desktop app (GUI)
 
-The React UI is compiled into the binary, so build it before you build the
-Rust code.
+### Install the GUI
+
+> [!NOTE]
+> These commands work once their channel is marked ✅ in
+> [Packaging status](#-packaging-status).
+
+**Homebrew** (macOS)
 
 ```sh
-# Development: build the UI once, then run a debug build in a window
+brew install --cask luciancrainic/tap/robotrun
+```
+
+**dnf** (Fedora, RHEL / Rocky / Alma 9 and 10)
+
+```sh
+sudo dnf install dnf-plugins-core             # RHEL, Rocky and Alma, once
+sudo dnf copr enable luciancrainic/robotrun   # once
+sudo dnf install robotrun-desktop
+```
+
+**Installer script** (Linux, macOS; no sudo), into `~/Applications/RobotRun.app`
+on macOS, or `~/.local/share/robotrun-desktop` with a menu entry on Linux
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh | sh -s -- --desktop
+```
+
+**Direct download**, from [GitHub Releases](https://github.com/LucianCrainic/robotrun/releases):
+
+| System | File |
+| --- | --- |
+| macOS (Apple silicon and Intel) | `.dmg` |
+| Fedora, RHEL 10 | `robotrun-desktop-*.rpm` without `el9` in its name |
+| RHEL / Rocky / Alma 9 | `robotrun-desktop-*.el9.*.rpm` |
+| Debian 12+, Ubuntu 22.04+ | `.deb` |
+| Other Linux with glibc 2.34+ | `robotrun-desktop-*-linux.tar.xz` |
+
+<details>
+<summary><b>Update or remove the GUI</b></summary>
+
+| Installed with | Update | Remove |
+| --- | --- | --- |
+| Homebrew | `brew upgrade --cask robotrun` | `brew uninstall --cask robotrun` |
+| dnf | `sudo dnf upgrade robotrun-desktop` | `sudo dnf remove robotrun-desktop` |
+| Installer script | Run it again | Run it with `sh -s -- --uninstall --desktop` |
+
+</details>
+
+### Develop the GUI
+
+On Linux, install the system libraries once with `scripts/desktop.sh deps`
+(it uses sudo). Then build the web UI, which is compiled into the app:
+
+```sh
 (cd crates/robotrun-desktop && pnpm install && pnpm build)
-cargo run -p robotrun-desktop -- crates/robotrun-core/tests/fixtures/demo
-
-# Development with hot reload: backend on :7878, UI on :5173
-cargo run -p robotrun-desktop --features web --bin robotrun-web -- crates/robotrun-core/tests/fixtures/demo
-(cd crates/robotrun-desktop && pnpm dev)
 ```
 
-To build packages and install them, use
-[`scripts/desktop.sh`](scripts/desktop.sh). It makes **RobotRun Dev**, which
-installs next to a released RobotRun. With `ROBOTRUN_CHANNEL=release` it makes
-the release app, **RobotRun**:
+**In a window**
 
 ```sh
-scripts/desktop.sh deps      # Linux, once: WebKitGTK 4.1, GTK and the packaging tools (uses sudo)
-scripts/desktop.sh build     # macOS: .app and .dmg; Linux: .rpm, .deb and .AppImage
-scripts/desktop.sh install   # build, then install the package for this system
-
-ROBOTRUN_CHANNEL=release scripts/desktop.sh install   # the same, as the release app
+cargo run -p robotrun-desktop -- crates/robotrun-core/tests/fixtures/demo
 ```
 
-The packages are written to `target/release/bundle/`. On macOS, `install`
-copies `RobotRun Dev.app` (or `RobotRun.app`) to `~/Applications`. To build one
-app for both Apple silicon and Intel, run
-`TARGET=universal-apple-darwin scripts/desktop.sh build`: its packages are in
-`target/universal-apple-darwin/release/bundle/`.
-On Linux, `install` uses dnf or zypper for the RPM, apt for the `.deb`, and
-otherwise copies the AppImage to `~/.local/bin`. RHEL 9 has no WebKitGTK 4.1,
-so you can't build the GUI there: use the installer script instead.
+**In the browser with hot reload**, using two terminals
 
-To run the browser version (`robotrun-web`), see the
-[desktop crate's README](crates/robotrun-desktop/README.md).
+```sh
+# Terminal 1: the backend on port 7878
+cargo run -p robotrun-desktop --features web --bin robotrun-web -- crates/robotrun-core/tests/fixtures/demo
+```
+
+```sh
+# Terminal 2: the UI on http://localhost:5173
+cd crates/robotrun-desktop && pnpm dev
+```
+
+**As an installed app**: `scripts/desktop.sh install` builds and installs
+**RobotRun Dev**, which sits next to a released RobotRun without replacing it.
+
+The [desktop app's README](crates/robotrun-desktop/README.md) covers its tests,
+its features and the browser version, `robotrun-web`.
+
+### Build the GUI for release
+
+```sh
+# Linux, once: WebKitGTK 4.1, GTK and the packaging tools (uses sudo)
+scripts/desktop.sh deps
+
+# Build the packages: .app and .dmg on macOS; .rpm, .deb and .AppImage on Linux
+ROBOTRUN_CHANNEL=release scripts/desktop.sh build
+
+# Or build them and install the one for this system
+ROBOTRUN_CHANNEL=release scripts/desktop.sh install
+```
+
+The packages are in `target/release/bundle/`.
+
+- **macOS**: to build one app for both Apple silicon and Intel, add
+  `TARGET=universal-apple-darwin`. Its packages are in
+  `target/universal-apple-darwin/release/bundle/`.
+- **RHEL / Rocky / Alma 9**: you can't build the GUI there, because the system
+  has no WebKitGTK 4.1. The published packages will include their own copy.
+
+---
+
+## 📚 Documentation
+
+| Guide | What it covers |
+| --- | --- |
+| [Configuration](docs/configuration.md) | The configuration file, command-line flags, environments and run history |
+| [Desktop app](crates/robotrun-desktop/README.md) | GUI features, settings, tests and design |
+| [Architecture](docs/architecture.md) | How the engine, TUI and GUI fit together, and the repository layout |
+| [Releasing](docs/releasing.md) | What a release contains, and how to publish one |
+
+## 📄 License
+
+RobotRun is available under the [MIT License](LICENSE).

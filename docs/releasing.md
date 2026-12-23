@@ -140,6 +140,53 @@ packages from the run's artifacts to try them.
 5. Merge the release branch into `develop`: the install command fetches
    `install.sh` from there.
 
+## When a package channel goes live
+
+The README lists every channel under
+[Packaging status](../README.md#-packaging-status), and its install commands are
+already written. Once a package installs with its command on a clean machine:
+
+1. In the README's status table, replace that channel's `🚧 Planned` with
+   `✅` and its badge from below. The badge reads the newest version from the
+   channel, so later releases need no edit.
+2. With the first GitHub release, remove the "No version is published yet"
+   notice there.
+3. When every channel is live, remove the notes under *Install the TUI* and
+   *Install the GUI*, and the 🚧 line of the legend.
+
+The release workflow publishes to GitHub Releases, and to crates.io when
+`PUBLISH_CRATES` is set. Nothing publishes to Homebrew or COPR yet: create the
+[`LucianCrainic/homebrew-tap`](https://github.com/LucianCrainic/homebrew-tap)
+repository (`Formula/robotrun.rb`, `Casks/robotrun.rb`) and the
+[`luciancrainic/robotrun`](https://copr.fedorainfracloud.org/coprs/luciancrainic/robotrun/)
+COPR project (packages `robotrun` and `robotrun-desktop`) first.
+
+GitHub Releases, TUI and GUI:
+
+```markdown
+[![GitHub release](https://img.shields.io/github/v/release/LucianCrainic/robotrun?label=release&color=355F80)](https://github.com/LucianCrainic/robotrun/releases/latest)
+```
+
+Homebrew, TUI then GUI:
+
+```markdown
+[![Homebrew formula](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2FLucianCrainic%2Fhomebrew-tap%2Fmain%2FFormula%2Frobotrun.rb&search=%28%3F%3Aversion%20%22%7C%2Fdownload%2Fv%29%28%5B0-9%5D%5B%5E%22%2F%5D%2A%29&replace=%241&label=formula&color=355F80)](https://github.com/LucianCrainic/homebrew-tap/blob/main/Formula/robotrun.rb)
+[![Homebrew cask](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2FLucianCrainic%2Fhomebrew-tap%2Fmain%2FCasks%2Frobotrun.rb&search=%28%3F%3Aversion%20%22%7C%2Fdownload%2Fv%29%28%5B0-9%5D%5B%5E%22%2F%5D%2A%29&replace=%241&label=cask&color=355F80)](https://github.com/LucianCrainic/homebrew-tap/blob/main/Casks/robotrun.rb)
+```
+
+COPR, TUI then GUI:
+
+```markdown
+[![COPR](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fcopr.fedorainfracloud.org%2Fapi_3%2Fpackage%3Fownername%3Dluciancrainic%26projectname%3Drobotrun%26packagename%3Drobotrun%26with_latest_succeeded_build%3DTrue&query=%24.builds.latest_succeeded.source_package.version&label=COPR&color=355F80)](https://copr.fedorainfracloud.org/coprs/luciancrainic/robotrun/package/robotrun/)
+[![COPR](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fcopr.fedorainfracloud.org%2Fapi_3%2Fpackage%3Fownername%3Dluciancrainic%26projectname%3Drobotrun%26packagename%3Drobotrun-desktop%26with_latest_succeeded_build%3DTrue&query=%24.builds.latest_succeeded.source_package.version&label=COPR&color=355F80)](https://copr.fedorainfracloud.org/coprs/luciancrainic/robotrun/package/robotrun-desktop/)
+```
+
+crates.io, TUI:
+
+```markdown
+[![crates.io](https://img.shields.io/crates/v/robotrun?label=crates.io&color=355F80)](https://crates.io/crates/robotrun)
+```
+
 ## Installing
 
 ```sh
