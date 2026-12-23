@@ -11,6 +11,8 @@ describes all three.
 - [Errors](#errors)
 - [Per-project state](#per-project-state)
 - [Run sidecar `robotrun-run.toml`](#run-sidecar-robotrun-runtoml)
+- [Execution overrides](#execution-overrides)
+- [Runs that outlive RobotRun](#runs-that-outlive-robotrun)
 
 ## The configuration file
 
@@ -164,6 +166,9 @@ Settings of the terminal interface. They are read only by `robotrun`.
 | `syntax_highlighting` | bool | `true` | Highlight `.robot` syntax in the Source tab. |
 | `follow_running` | bool | `true` | During a run, the explorer cursor follows the running test until you move it. |
 | `mouse` | bool | `false` | Clicks and the wheel. A click on a tree row moves the cursor there, on a History run moves History's cursor, on a tab title (`1 Source`, `2 Output`, `3 History`) shows that tab; the wheel scrolls the pane under the pointer. While a dialog is open, clicks do nothing. Off by default because capturing the mouse takes plain text selection away from the terminal: hold Shift (Option in iTerm2) to select text while it is on. |
+| `sort` | `"lexical"` \| `"natural"` \| `"modified"` | `"lexical"` | How the explorer orders the entries of every directory and suite. `lexical` is plain character order (`test10` before `test2`), RobotRun's order so far; `natural` compares runs of digits as numbers (`test2` before `test10`) and ignores case; `modified` puts the most recently changed files last (first with `sort_descending`). Tests inside a suite file keep their order in the file. In the GUI this is *Settings → Explorer*, saved with the GUI's settings. |
+| `sort_descending` | bool | `false` | Reverse the order. |
+| `directories_first` | bool | `true` | List folders before suite files at every level, whatever the order; `false` mixes them. |
 | `notify` | `"off"` \| `"bell"` \| `"osc"` | `"off"` | What happens when a run finishes. `bell` rings the terminal bell (`BEL`). `osc` sends a desktop notification as OSC 9 (`ESC ] 9 ; robotrun: FAILED · ✓8 ✗2 BEL`), which iTerm2, WezTerm and kitty, among others, show; terminals without it ignore the sequence. tmux does not pass OSC 9 on to the outer terminal; use `bell` there. |
 
 ### `[tui.colors]`
@@ -250,6 +255,14 @@ version = 1
 environment = "/home/me/project/.venv/bin/python"
 results_reset = false
 collapsed = ["dir:/home/me/project/tests/api"]
+rerun_failed = 2
+
+[overrides]
+loglevel = "DEBUG:INFO"
+include = ["smoke"]
+
+[overrides.env]
+BASE_URL = "https://staging.example.test"
 
 [frontends.tui]
 layout = "stacked"
@@ -263,10 +276,13 @@ detail_tab = "history"
 | `environment` | The interpreter you picked; absent when nothing is remembered. |
 | `results_reset` | `true` after `X` (reset results) until the next run or until you view a run. |
 | `collapsed` | Collapsed explorer nodes (`dir:<path>` or `suite:<path>`); everything else is expanded. |
+| `rerun_failed` | How many times a run's failures are rerun automatically when it ends (`A` in the TUI, the rerun menu in the GUI); absent means never. The chain ends in a `rebot --merge` of its runs. At most 5. |
+| `[overrides]` | The persistent [execution overrides](#execution-overrides); absent when there are none. |
 | `[frontends.tui]` | The TUI's view: `layout` (only after you choose one), `split`, and `detail_tab` (`source`, `output` or `history`). Zoom is not remembered. |
 
 The file is saved when one of these changes and when you quit, by writing a temporary file
-and renaming it over the old one. If the file cannot be read, RobotRun starts with
+and renaming it over the old one. It is readable by you only (mode 0600), because
+overrides may hold secrets. If the file cannot be read, RobotRun starts with
 defaults, shows *Ignoring unreadable project state*, and replaces the file on the next
 save. Deleting it makes RobotRun forget the project; it deletes no runs.
 
@@ -324,3 +340,81 @@ than 64 KiB, or does not parse makes its run broken; values that still read on t
 such as `pinned` and `merged_from`, keep protecting runs from `keep`, and a pin never
 overwrites such a sidecar. Deleting runs from History removes only directories with a run
 name (see [`[history]`](#history)).
+
+## Execution overrides
+
+Overrides change what a run gets without touching the project, its files, the virtual
+environment, your shell or the system: they apply only to the Robot process RobotRun
+starts. They are set in the GUI's *Settings → Run environment* or the TUI's run
+environment editor (`E` from the explorer), in two layers (`Tab` switches between them
+in the TUI):
+
+- **Every run** (persistent): saved in the [project state](#per-project-state), until
+  you clear them.
+- **Next run**: kept in memory only and used by the next run you start (its automatic
+  reruns use them too); then they are gone. Quitting forgets them.
+
+What can be overridden: environment variables (set to a value, or removed from what the
+run inherits), Robot variables (`--variable`), the log level (`--loglevel`), the log
+and report titles, `--splitlog`, include and exclude tag patterns, Python paths
+(`--pythonpath`; relative paths are inside the project), listeners (`--listener`) and
+extra arguments (checked like [`robot.extra_args`](#robot)). `ROBOT_OPTIONS`,
+`REBOT_OPTIONS` and `VIRTUAL_ENV` cannot be overridden: RobotRun manages them (the first
+two are always removed, so the reviewed command is what runs).
+
+**Precedence**, lowest to highest; for a single value the highest layer that sets it
+wins, lists are concatenated in this order:
+
+1. the environment RobotRun inherited;
+2. the configuration (`[robot]`, `--robot`, `--python`, `--output-dir`, …);
+3. *every run* overrides;
+4. *next run* overrides;
+5. what RobotRun manages: `VIRTUAL_ENV` and the environment's `bin` first on `PATH`,
+   `ROBOT_OPTIONS` and `REBOT_OPTIONS` removed, and the selection and output options.
+
+Include and exclude patterns follow Robot's tag patterns (`AND` or `&`, `OR`, `NOT`, `*`,
+`?`; case, spaces and underscores ignored). RobotRun applies them when it plans the run,
+so the review shows exactly the tests that run; a pattern that leaves no test refuses the
+run. Values of variables whose names suggest a secret (`PASSWORD`, `SECRET`, `TOKEN`,
+`KEY`, `CREDENTIAL`, `AUTH`, `COOKIE`, `SESSION`, `PRIVATE`, …) are masked wherever
+RobotRun shows them, in the review's command line and in the run's manifest. The GUI
+never receives them back: it shows `••••••`, and leaving that unchanged keeps the value.
+The TUI draws them as `••••••` too, also while you type one; editing one starts from an
+empty field, and an empty field removes the layer's value.
+
+In the TUI editor, `Enter` edits the row under the cursor (a switch such as *Split log*
+cycles on, off, unset), `a` adds a Robot variable (or, among the environment variables,
+an environment variable) as `NAME=value`, `u` removes an inherited environment variable
+from the run, `x` resets the row in the layer being edited, `C` clears that layer and
+`X` clears both, restoring the original environment. Lists (tags, Python paths,
+listeners, extra arguments) are typed as shell words: `smoke 'NOT slow'` is two
+patterns. `/` filters the variables by name, `o` shows only the overridden rows. A value
+the run would refuse (an unknown log level, an unclosed quote) keeps the field open with
+the reason.
+
+## Runs that outlive RobotRun
+
+A run does not depend on the window or terminal that started it. Robot runs in a session
+of its own, so closing the terminal, quitting the GUI, a crash or a signal leaves it
+running, and the next RobotRun that opens the project reconnects to it: the console from
+the start, the live statuses, progress, elapsed time, and the controls (stop, the
+monitor). A run that ended while RobotRun was closed is recorded and appears in History
+with its artifacts. Stopping a run is always explicit: the TUI's quit prompt during a run
+offers *stop* (Enter), *quit, leave it running* (`l`) and *keep running* (Esc); the GUI's
+close dialog offers *Quit, keep it running* and *Stop and quit*. A reconnected run never
+starts automatic reruns. If several runs of a project are in progress, the newest is
+reconnected and History lists the others: **Attach** in the GUI; in the TUI, History
+(`3`) says how many are in progress and `a` opens the list, where `Enter` watches one
+instead.
+
+While a run is live, its run directory also holds:
+
+| File | Meaning |
+|---|---|
+| `console-stdout.txt`, `console-stderr.txt` | The console, as Robot wrote it. They stay with the run's other artifacts. |
+| `robotrun-live.toml` | The run's manifest (mode 0600): when it started, its label and environment, the plan with sensitive values masked, and the identity (pid and start time) of the process that runs it. |
+| `robotrun-live.lock` | Held by the RobotRun that records the run. |
+| `robotrun-exit` | Written when the run ends: its exit code and whether it was stopped. |
+
+They are removed once the run is recorded in its sidecar. A run directory whose manifest
+cannot be read is reported and left as it is; RobotRun never deletes it by itself.

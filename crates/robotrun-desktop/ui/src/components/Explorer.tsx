@@ -14,16 +14,20 @@ import {
   X,
 } from "lucide-react";
 import type { NodeView, Scope } from "../protocol";
-import { command, focusNode, groupRole, send, testRole, useStore } from "../store";
+import { rowHeight, usePrefs } from "../prefs";
+import { command, focusNode, groupRole, reviewRun, send, testRole, useStore } from "../store";
 import { PaneGrip } from "./Workspace";
 
-const ROW = 28;
 const SCOPES: { value: Scope; label: string }[] = [
   { value: "selectedMatching", label: "Selected matching tests" },
   { value: "selected", label: "Explicit selection" },
   { value: "matching", label: "All matching tests" },
   { value: "project", label: "Whole project" },
 ];
+
+/** How long the tree stays where the user scrolled it before it follows the
+ * running test again. */
+const FOLLOW_PAUSE_MS = 2000;
 
 export function Explorer() {
   const project = useStore((s) => s.project)!;
@@ -35,13 +39,16 @@ export function Explorer() {
   const expanded = useMemo(() => new Set(s.tree.expanded), [s.tree.expanded]);
   const selected = useMemo(() => new Set(s.selection.selected), [s.selection.selected]);
   const flashes = useFlashes();
+  const height = usePrefs(rowHeight);
+  const followRunning = usePrefs((p) => p.followRunning);
 
   const virtual = useVirtualizer({
     count: visible.length,
     getScrollElement: () => scroller.current,
-    estimateSize: () => ROW,
+    estimateSize: () => height,
     overscan: 12,
   });
+  useEffect(() => virtual.measure(), [height]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const focusedRow = useMemo(
     () => (focused ? visible.findIndex((n) => project.nodes[n].key === focused) : -1),
@@ -53,14 +60,21 @@ export function Explorer() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reveal]);
 
-  // During a run, follow the running test unless the user moved focus.
+  // During a run, follow the running test (Settings → Explorer & map), but
+  // not against a user who is scrolling: each update would pull the tree back
+  // and mount a screenful of rows that the next wheel tick throws away.
   const running = s.statuses.running;
+  const scrolledAt = useRef(-Infinity);
+  const userScrolled = () => {
+    scrolledAt.current = performance.now();
+  };
   useEffect(() => {
-    if (running === null || !s.run.active) return;
+    if (!followRunning || running === null || !s.run.active) return;
+    if (performance.now() - scrolledAt.current < FOLLOW_PAUSE_MS) return;
     const row = visible.findIndex((n) => project.nodes[n].kind === "test" && project.nodes[n].tests[0] === running);
     if (row >= 0) virtual.scrollToIndex(row, { align: "auto" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [running]);
+  }, [running, followRunning]);
 
   const checkState = (node: NodeView) => {
     let count = 0;
@@ -70,6 +84,7 @@ export function Explorer() {
 
   const onKey = (event: React.KeyboardEvent) => {
     if (visible.length === 0) return;
+    userScrolled();
     const row = Math.max(0, focusedRow);
     const node = project.nodes[visible[row]];
     const move = (to: number) => {
@@ -115,7 +130,7 @@ export function Explorer() {
         command({ kind: "toggleSelection", key: node.key });
         break;
       case "Enter":
-        command({ kind: "reviewNode", key: node.key });
+        reviewRun({ kind: "reviewNode", key: node.key });
         break;
       default:
         return;
@@ -181,7 +196,19 @@ export function Explorer() {
           <span>Adjust the search or tag expression.</span>
         </div>
       ) : (
-        <div className="tree" ref={scroller} tabIndex={0} onKeyDown={onKey} role="tree" aria-label="Tests">
+        <div
+          className="tree"
+          ref={scroller}
+          tabIndex={0}
+          onKeyDown={onKey}
+          onWheel={userScrolled}
+          onTouchMove={userScrolled}
+          // The scrollbar: held down, it is still scrolling.
+          onPointerMove={(event) => event.buttons !== 0 && userScrolled()}
+          onPointerDown={userScrolled}
+          role="tree"
+          aria-label="Tests"
+        >
           <div style={{ height: virtual.getTotalSize(), position: "relative" }}>
             {virtual.getVirtualItems().map((item) => {
               const index = visible[item.index];
@@ -203,7 +230,7 @@ export function Explorer() {
                   style={{ top: item.start, paddingLeft: 6 + node.depth * 14 }}
                   onClick={() => focusNode(node.key)}
                   onDoubleClick={() =>
-                    group ? command({ kind: "toggleExpanded", key: node.key }) : command({ kind: "reviewNode", key: node.key })
+                    group ? command({ kind: "toggleExpanded", key: node.key }) : reviewRun({ kind: "reviewNode", key: node.key })
                   }
                   title={group ? undefined : `${project.tests[node.tests[0]].suite} · ${project.tests[node.tests[0]].name}`}
                 >

@@ -37,8 +37,20 @@ pub enum State {
     ExplorerOnly,
     DetailOnly,
     Zoomed,
+    /// Monitor mode before any run.
+    MonitorIdle,
+    /// Monitor mode during a run with a failure, the third test running.
+    MonitorRunning,
+    /// Monitor mode after a run with a failure.
+    MonitorFinished,
+    /// The run environment editor with a next-run override.
+    Overrides,
+    /// Its text field, typing a secret.
+    OverrideInput,
+    /// The list of other runs in progress.
+    Attach,
 }
-pub const STATES: [State; 22] = [
+pub const STATES: [State; 28] = [
     State::Explorer,
     State::Source,
     State::Output,
@@ -61,6 +73,12 @@ pub const STATES: [State; 22] = [
     State::ExplorerOnly,
     State::DetailOnly,
     State::Zoomed,
+    State::MonitorIdle,
+    State::MonitorRunning,
+    State::MonitorFinished,
+    State::Overrides,
+    State::OverrideInput,
+    State::Attach,
 ];
 
 fn key(app: &mut App, code: KeyCode) {
@@ -149,6 +167,40 @@ pub fn state(state: State) -> (TempDir, App) {
             key(&mut app, KeyCode::Enter);
             key(&mut app, KeyCode::Char('z'));
         }
+        State::MonitorIdle => key(&mut app, KeyCode::Char('M')),
+        State::MonitorRunning => {
+            start(&mut app, "sub/");
+            console(&mut app, false, &SUITE_HEADER);
+            console(
+                &mut app,
+                false,
+                &[
+                    "Test 0                     | PASS |",
+                    "Test 1                     | FAIL |",
+                ],
+            );
+            key(&mut app, KeyCode::Char('M'));
+        }
+        State::MonitorFinished => {
+            key(&mut app, KeyCode::Char('M'));
+            finished(&mut app);
+        }
+        State::Overrides | State::OverrideInput => {
+            key(&mut app, KeyCode::Char('E'));
+            key(&mut app, KeyCode::Down);
+            key(&mut app, KeyCode::Enter);
+            typing(&mut app, "My log");
+            key(&mut app, KeyCode::Enter);
+            if state == State::OverrideInput {
+                key(&mut app, KeyCode::Char('a'));
+                typing(&mut app, "API_TOKEN=s3cret");
+            }
+        }
+        State::Attach => {
+            crate::testing::live_runs(&mut app, 2);
+            key(&mut app, KeyCode::Char('3'));
+            key(&mut app, KeyCode::Char('a'));
+        }
     }
     (directory, app)
 }
@@ -163,6 +215,7 @@ fn expected(state: State, width: u16, height: u16) -> Vec<&'static str> {
             State::Cancel | State::CancelQuit => &["Stop the"],
             State::Picker => &["Environ"],
             State::Delete => &["Delete"],
+            State::Attach => &["Runs in"],
             _ => &[],
         });
         return texts;
@@ -192,6 +245,12 @@ fn expected(state: State, width: u16, height: u16) -> Vec<&'static str> {
         State::ExplorerOnly => &["Explorer", "Test 0", "EXPLORER"],
         State::DetailOnly => &["Source", "SOURCE"],
         State::Zoomed => &["SOURCE", "Test 0"],
+        State::MonitorIdle => &["MONITOR", "Waiting for a run", "Esc"],
+        State::MonitorRunning => &["MONITOR", "Running · 1 failure", "Tests"],
+        State::MonitorFinished => &["MONITOR", "1 test failed", "Tests"],
+        State::Overrides => &["RUN ENV", "Run environment", "My log"],
+        State::OverrideInput => &["RUN ENV", "API_TOKEN=••••••"],
+        State::Attach => &["ATTACH", "Runs in progress", "attach"],
     });
     let (wide, whole) = (width >= 70, width >= 96 && height >= 21);
     if wide {
@@ -208,6 +267,8 @@ fn expected(state: State, width: u16, height: u16) -> Vec<&'static str> {
             State::Merge => &["rebot merges in this order", "merge"],
             State::Stacked | State::Source => &["Explorer"],
             State::Reset => &["results cleared · H history"],
+            State::Overrides => &["ROBOT SETTINGS", "Log title", "next run"],
+            State::Attach => &["Selected tests · run 1", "started"],
             _ => &[],
         });
     }
@@ -242,4 +303,22 @@ fn every_view_pane_overlay_and_dialog_renders_its_key_text_at_every_size() {
         }
     }
     assert!(missing.is_empty(), "{}", missing.join("\n\n"));
+}
+
+#[test]
+fn the_header_names_the_build_a_dev_build_even_when_narrow() {
+    use robotrun_core::build;
+    let (_directory, mut app) = crate::testing::small();
+    let wide = screen(&mut app, 120, 35);
+    let header = wide.lines().next().unwrap();
+    assert!(
+        header.contains(&format!("v{}", build::VERSION_LABEL)),
+        "{header}"
+    );
+    assert_eq!(header.contains(" DEV "), build::is_dev(), "{header}");
+    // The version goes before the project name; the dev badge stays.
+    let narrow = screen(&mut app, 38, 12);
+    let header = narrow.lines().next().unwrap();
+    assert!(!header.contains(build::VERSION_LABEL), "{header}");
+    assert_eq!(header.contains(" DEV "), build::is_dev(), "{header}");
 }

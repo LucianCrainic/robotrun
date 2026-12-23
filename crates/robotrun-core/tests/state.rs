@@ -33,6 +33,8 @@ fn sample_state() -> ProjectState {
         environment: Some(PathBuf::from("/p/.venv/bin/python")),
         results_reset: true,
         collapsed: vec!["dir:tests/api".into()],
+        rerun_failed: 1,
+        overrides: Default::default(),
         frontends: BTreeMap::from([("tui".into(), tui_table("stacked"))]),
     }
 }

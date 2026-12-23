@@ -158,18 +158,26 @@ fn id_of(dir: &Path) -> String {
 
 /// Stamp the start (`now` − elapsed), write the sidecar and re-read the entry.
 fn record(dir: &Path, mut meta: RunMeta, now: SystemTime, ticket: Ticket) -> Result<HistoryEntry> {
-    let elapsed = Duration::from_millis(meta.elapsed_ms.unwrap_or_default());
-    let start = now.checked_sub(elapsed).unwrap_or(now);
-    meta.start_unix_ms = start
-        .duration_since(UNIX_EPOCH)
-        .map(|since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or_default();
-    meta.start = history::utc_rfc3339(start);
+    // A known start (an adopted run's, from its manifest) is kept.
+    if meta.start_unix_ms == 0 {
+        let elapsed = Duration::from_millis(meta.elapsed_ms.unwrap_or_default());
+        let start = now.checked_sub(elapsed).unwrap_or(now);
+        meta.start_unix_ms = start
+            .duration_since(UNIX_EPOCH)
+            .map(|since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or_default();
+    }
+    meta.start = history::utc_rfc3339(UNIX_EPOCH + Duration::from_millis(meta.start_unix_ms));
     if meta.format == 0 {
         meta.format = SIDECAR_FORMAT;
     }
     ticket.write(
-        || history::write_meta(dir, &meta),
+        || {
+            history::write_meta(dir, &meta)?;
+            // Recorded: the run is no longer live (ADR 0003 D3).
+            crate::execution::live::remove_live_files(dir);
+            Ok(())
+        },
         || history::read_entry(dir).with_context(|| format!("Cannot read back {}", dir.display())),
     )
 }

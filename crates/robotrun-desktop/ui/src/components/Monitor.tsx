@@ -7,12 +7,14 @@
 // (a second browser window on a wall screen). Esc leaves, F goes full screen.
 // It keeps the screen awake while open, where the browser allows it.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Expand, Minimize, X } from "lucide-react";
+import { Expand, Minimize, Settings, X } from "lucide-react";
 import { Logo } from "./Logo";
 import type { ProjectView, Sections } from "../protocol";
 import { elapsedMs, estimate, familiesOf, finishes, phase, type Finish, useNow, useTiles } from "../derive";
-import { clock, coarse, plural, setView, useStore } from "../store";
-import { setPrefs, usePrefs } from "../prefs";
+import { clock, coarse, frontDialog, plural, setView, toast, useStore } from "../store";
+import { MONITOR_STRIP, setPrefs, usePrefs } from "../prefs";
+import { errorText, fullscreenState, onFullscreenChange, setFullscreen as setWindowFullscreen } from "../desktop";
+import { perMinuteLabel, Slowest, Stats, Suites, Trend } from "./MonitorInsights";
 import { type HeatGroup, HeatMap } from "./HeatMap";
 import { TestTip } from "./TestTip";
 
@@ -35,25 +37,56 @@ export function Monitor() {
     () => (mapView === "whole" ? [{ key: "all", label: "", tests: shown }] : familiesOf(project, shown)),
     [mapView, project, shown],
   );
+  const side = (["now", "failures", "pace", "latest"] as const).some((card) => cards[card]);
+  const strip = MONITOR_STRIP.some((card) => cards[card]);
+  const decided = run.passed + run.failed;
   const timeline = useMemo(() => finishes(s), [s.timeline, s.results, s.run.viewedId, s.run.active, s.run.viewingActive]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [fullscreen, setFullscreen] = useState(!!document.fullscreenElement);
+  const [fullscreen, setFullscreen] = useState(false);
   const idleCursor = useIdleCursor();
   useWakeLock(wakeLock);
 
+  const changeFullscreen = (next: boolean) => {
+    setWindowFullscreen(next)
+      .then(() => setFullscreen(next))
+      .catch((error: unknown) => toast(`Could not ${next ? "enter" : "leave"} full screen: ${errorText(error)}`, true));
+  };
+  const closeMonitor = () => {
+    if (fullscreen) changeFullscreen(false);
+    setView({ monitor: false });
+  };
+
+  // Follow full screen entered or left outside the monitor (the browser's
+  // Escape, the window manager).
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (event.key === "Escape" && !document.fullscreenElement) close();
-      else if (event.key.toLowerCase() === "f") toggleFullscreen();
+    let active = true;
+    const sync = () => {
+      fullscreenState()
+        .then((value) => active && setFullscreen(value))
+        .catch(() => {});
     };
-    const onFullscreen = () => setFullscreen(!!document.fullscreenElement);
-    window.addEventListener("keydown", onKey);
-    document.addEventListener("fullscreenchange", onFullscreen);
+    const stop = onFullscreenChange(sync);
+    sync();
     return () => {
-      window.removeEventListener("keydown", onKey);
-      document.removeEventListener("fullscreenchange", onFullscreen);
+      active = false;
+      stop();
     };
   }, []);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      // The settings pane and dialogs open above the monitor and take the keys.
+      if (event.defaultPrevented || useStore.getState().settings || frontDialog(useStore.getState())) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === "Escape") {
+        // The desktop app's window leaves full screen first, as a browser does.
+        event.preventDefault();
+        if (fullscreen) changeFullscreen(false);
+        else closeMonitor();
+      } else if (event.key.toLowerCase() === "f") changeFullscreen(!fullscreen);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [fullscreen]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const runningTest = run.active ? s.statuses.running : null;
   const title = (() => {
@@ -83,16 +116,28 @@ export function Monitor() {
           <strong>{project.name}</strong>
           {run.label && <span>{run.label}</span>}
         </div>
+        {run.rerunAttempt > 0 ? (
+          <div className="mon-chip running" title="Failures of the run are rerun automatically">
+            Rerun {run.rerunAttempt} of {run.rerunFailed}
+          </div>
+        ) : run.rerunFailed > 0 ? (
+          <div className="mon-chip" title="Failures are rerun automatically when a run ends">
+            Auto rerun ×{run.rerunFailed}
+          </div>
+        ) : null}
         <div className={`mon-state role-${role}`}>
           <span className={`dot role-${role} role-dot ${run.active ? "pulse" : ""}`} />
           {text}
         </div>
         <div className="spacer" />
         <div className="mon-clock">{clock(now, true)}</div>
-        <button className="icon-btn" title={fullscreen ? "Leave full screen (F)" : "Full screen (F)"} onClick={toggleFullscreen}>
+        <button className="icon-btn" title={fullscreen ? "Leave full screen (F)" : "Full screen (F)"} onClick={() => changeFullscreen(!fullscreen)}>
           {fullscreen ? <Minimize size={16} /> : <Expand size={16} />}
         </button>
-        <button className="icon-btn" title="Close monitor (Esc)" onClick={close}>
+        <button className="icon-btn" title="Monitor settings" aria-label="Monitor settings" onClick={() => setView({ settings: true, settingsSection: "monitor" })}>
+          <Settings size={16} />
+        </button>
+        <button className="icon-btn" title="Close monitor (Esc)" onClick={closeMonitor}>
           <X size={16} />
         </button>
       </header>
@@ -107,6 +152,7 @@ export function Monitor() {
             <h1>{title}</h1>
             <p>
               {total > 0 ? `${done} of ${plural(total, "test")}` : "No tests planned yet"}
+              {decided > 0 ? ` · ${Math.round((run.passed / decided) * 100)}% passed` : ""}
               {run.startedAtMs && run.active ? ` · started ${clock(run.startedAtMs)}` : ""}
             </p>
           </div>
@@ -121,7 +167,7 @@ export function Monitor() {
             role="running"
             label={eta ? `Ends ≈ ${clock(eta.at)}` : "Pace"}
             value={eta ? coarse(eta.left) : rate(timeline, elapsed)}
-            caption={eta ? `${eta.perMinute.toFixed(eta.perMinute < 10 ? 1 : 0)} tests/min` : undefined}
+            caption={eta ? `${perMinuteLabel(eta.perMinute)}` : undefined}
           />
         </div>
         <div className="mon-progress">
@@ -136,7 +182,8 @@ export function Monitor() {
         </div>
       </section>
 
-      <main className={`mon-body ${Object.values(cards).some(Boolean) ? "" : "solo"}`}>
+      <main className={`mon-body ${side ? "" : "solo"}`}>
+        <div className="mon-main">
         <div className="mon-map">
           <div className="mon-label">
             {mapView === "whole" ? "Whole suite" : `${plural(groups.length, "suite file")}`}
@@ -162,7 +209,16 @@ export function Monitor() {
             />
           )}
         </div>
-        {Object.values(cards).some(Boolean) && (
+        {strip && shown.length > 0 && (
+          <div className="mon-strip">
+            {cards.stats && <Stats s={s} shown={shown} elapsed={elapsed} />}
+            {cards.slowest && <Slowest project={project} s={s} shown={shown} />}
+            {cards.suites && <Suites project={project} s={s} shown={shown} />}
+            {cards.trend && <Trend s={s} />}
+          </div>
+        )}
+        </div>
+        {side && (
           <aside className="mon-side">
             {cards.now && <NowRunning project={project} s={s} test={runningTest} now={now} />}
             {cards.failures && <Failures project={project} s={s} timeline={timeline} now={now} />}
@@ -175,19 +231,9 @@ export function Monitor() {
   );
 }
 
-function close() {
-  if (document.fullscreenElement) void document.exitFullscreen();
-  setView({ monitor: false });
-}
-
-function toggleFullscreen() {
-  if (document.fullscreenElement) void document.exitFullscreen();
-  else void document.documentElement.requestFullscreen?.().catch(() => {});
-}
-
 function rate(timeline: Finish[], elapsed: number) {
   if (timeline.length < 2 || elapsed <= 0) return "—";
-  return `${((timeline.length / elapsed) * 60_000).toFixed(1)}/min`;
+  return perMinuteLabel((timeline.length / elapsed) * 60_000);
 }
 
 function Big(props: { role: string; label: string; value: number | string; caption?: string; loud?: boolean }) {

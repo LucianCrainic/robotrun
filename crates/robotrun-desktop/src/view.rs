@@ -163,7 +163,62 @@ pub fn sections(session: &Session, extra: &Extra, now: Instant) -> Vec<(&'static
         ("dialogs", dialogs(session)),
         ("history", history(session)),
         ("environments", environments(session)),
+        ("overrides", overrides(session)),
     ]
+}
+
+/// Execution overrides (ADR 0003 D2): both layers as the browser edits them,
+/// with sensitive values masked, and every Robot setting per layer.
+fn overrides(session: &Session) -> Value {
+    use robotrun_core::overrides::{OverrideScope, masked};
+    let persistent = session.overrides(OverrideScope::Persistent);
+    let run = session.overrides(OverrideScope::Run);
+    let active = session.active_run_overrides();
+    json!({
+        "persistent": masked(persistent),
+        "run": masked(run),
+        "counts": { "persistent": persistent.count(), "run": run.count() },
+        // What the active run took, so the panel can say the next run has none.
+        "active": (session.run().active() && !active.is_empty()).then(|| masked(active)),
+        "settings": session.override_settings(),
+    })
+}
+
+/// The next run's environment, by name, with sensitive values masked.
+pub fn run_environment(session: &Session) -> Vec<Value> {
+    use robotrun_core::overrides::{MASK, Origin};
+    let show = |value: &Option<String>, sensitive: bool| {
+        value.as_ref().map(|value| {
+            if sensitive {
+                MASK.to_owned()
+            } else {
+                value.clone()
+            }
+        })
+    };
+    let change = |change: &Option<Option<String>>, sensitive: bool| {
+        change
+            .as_ref()
+            .map(|value| json!({ "value": show(value, sensitive) }))
+    };
+    (session.run_environment_view().iter())
+        .map(|entry| {
+            json!({
+                "name": entry.name,
+                "value": show(&entry.value, entry.sensitive),
+                "inherited": show(&entry.inherited, entry.sensitive),
+                "origin": match entry.origin {
+                    Origin::Inherited => "inherited",
+                    Origin::Persistent => "persistent",
+                    Origin::Run => "run",
+                    Origin::Managed => "managed",
+                },
+                "persistent": change(&entry.persistent, entry.sensitive),
+                "run": change(&entry.run, entry.sensitive),
+                "sensitive": entry.sensitive,
+            })
+        })
+        .collect()
 }
 
 fn tree(session: &Session) -> Value {
@@ -273,7 +328,7 @@ pub fn result_entries(session: &Session) -> Vec<(usize, Value)> {
                 test,
                 json!({
                     "status": status_name(result.status),
-                    "message": result.message,
+                    "message": robotrun_core::execution::results::plain_message(&result.message),
                     "elapsedMs": result.elapsed.map(|e| e.as_millis() as u64),
                     "start": result.start,
                 }),
@@ -302,6 +357,7 @@ fn run(session: &Session, extra: &Extra, now: Instant) -> Value {
         RunPhase::Running => "running",
     };
     let viewed = session.viewed();
+    let ended = outcome(session, extra);
     json!({
         "phase": phase,
         "active": run.active(),
@@ -315,16 +371,61 @@ fn run(session: &Session, extra: &Extra, now: Instant) -> Value {
         "elapsedMs": session.elapsed(now).as_millis() as u64,
         "startedAtMs": run.active().then_some(extra.run_started_ms).flatten(),
         "runningSinceMs": run.active().then_some(extra.running_since_ms).flatten(),
-        "exitCode": run.exit_code,
-        "resultError": run.result_error,
-        "label": extra.run_label,
+        "exitCode": ended.exit_code,
+        "resultError": ended.error,
+        "label": ended.label,
+        // Automatic reruns of failures: the setting, and which rerun this is (0: none).
+        "rerunFailed": session.rerun_failed(),
+        "rerunAttempt": session.rerun_attempt(),
         "viewingActive": session.viewing_active(),
         "viewedId": viewed.map(|entry| entry.id.clone()),
         "resultsReset": session.results_reset(),
         "refreshing": session.refreshing(),
-        "command": run.last_plan.as_ref().map(command_line),
+        "command": ended.command,
         "artifacts": artifacts(session),
+        // A run this RobotRun reconnected to (ADR 0003 D5): whether it records
+        // it, and whether it had ended before.
+        "adopted": run.adoption.as_ref().map(|adoption| json!({
+            "owner": adoption.owner, "ended": adoption.ended,
+        })),
+        "adopting": session.adopting(),
     })
+}
+
+/// How the shown run ended. Everything comes from the same run as the counts
+/// beside it: the viewed history run, else the session's own.
+#[derive(Default)]
+struct Outcome {
+    exit_code: Option<i32>,
+    error: Option<String>,
+    label: String,
+    command: Option<String>,
+}
+
+fn outcome(session: &Session, extra: &Extra) -> Outcome {
+    if let Some(entry) = session.viewed() {
+        let meta = entry.meta.as_ref();
+        return Outcome {
+            exit_code: meta.and_then(|meta| meta.exit_code),
+            error: match &entry.results {
+                Loaded::Failed(error) if !error.is_empty() => Some(error.clone()),
+                _ => None,
+            },
+            label: meta.map(|meta| meta.scope.clone()).unwrap_or_default(),
+            command: meta.map(|meta| meta.command.clone()),
+        };
+    }
+    // Nothing is shown: no run yet, or a reset.
+    if session.viewed_verdict() == Verdict::Idle {
+        return Outcome::default();
+    }
+    let run = session.run();
+    Outcome {
+        exit_code: run.exit_code,
+        error: run.result_error.clone(),
+        label: extra.run_label.clone(),
+        command: run.last_plan.as_ref().map(command_line),
+    }
 }
 
 /// The run whose `log.html`/`report.html` the dashboard links: the viewed
@@ -355,11 +456,36 @@ fn command_line(plan: &robotrun_core::execution::ExecutionPlan) -> String {
             arg.to_string()
         }
     };
-    std::iter::once(plan.program.as_str())
-        .chain(plan.args.iter().map(String::as_str))
-        .map(quote)
-        .collect::<Vec<_>>()
-        .join(" ")
+    // Values of variables with sensitive names are masked, as in
+    // `ExecutionPlan::command_display`.
+    let mut previous = "";
+    let mut shown = vec![quote(&plan.program)];
+    for arg in &plan.args {
+        shown.push(if previous == "--variable" {
+            quote(&robotrun_core::overrides::masked_variable(arg))
+        } else {
+            quote(arg)
+        });
+        previous = arg;
+    }
+    shown.join(" ")
+}
+
+/// The plan's environment changes for the review, values masked when sensitive.
+fn env_changes(plan: &robotrun_core::execution::ExecutionPlan) -> Vec<Value> {
+    use robotrun_core::overrides::{MASK, is_sensitive};
+    (plan.env.iter())
+        .map(|(name, value)| {
+            let value = value.as_ref().map(|value| {
+                if is_sensitive(name) {
+                    MASK
+                } else {
+                    value.as_str()
+                }
+            });
+            json!({ "name": name, "value": value })
+        })
+        .collect()
 }
 
 fn dialogs(session: &Session) -> Value {
@@ -385,6 +511,7 @@ fn dialogs(session: &Session) -> Value {
                     "cwd": plan.cwd.display().to_string(),
                     "outputDir": plan.output_dir.display().to_string(),
                     "virtualEnv": plan.virtual_env.as_ref().map(|p| p.display().to_string()),
+                    "env": env_changes(plan),
                 })
             }
             Err(blocked) => {
@@ -444,8 +571,20 @@ fn history_entry(entry: &HistoryEntry) -> Value {
 }
 
 fn history(session: &Session) -> Value {
+    // Other runs of the project in progress, which `attachRun` watches.
+    let live: Vec<Value> = (session.live_runs().iter())
+        .map(|run| {
+            let manifest = run.manifest.as_deref();
+            json!({
+                "id": run.id,
+                "label": manifest.map(|manifest| manifest.label.clone()),
+                "startedMs": manifest.map(|manifest| manifest.started_unix_ms),
+            })
+        })
+        .collect();
     json!({
         "entries": session.history().iter().map(history_entry).collect::<Vec<_>>(),
+        "live": live,
     })
 }
 
@@ -593,5 +732,69 @@ fn token_name(kind: TokenKind) -> &'static str {
         TokenKind::Control => "control",
         TokenKind::Tag => "tag",
         TokenKind::Separator => "separator",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use robotrun_core::{
+        config::Config,
+        history::RunMeta,
+        protocol::{Command, CoreEvent},
+        session::Restore,
+    };
+
+    #[test]
+    fn an_old_run_is_shown_with_its_own_end_not_the_latest_runs() {
+        let now = Instant::now();
+        let mut session = Session::new(Project::default(), Config::default(), true);
+        session.restore(Restore::default(), now);
+        session.handle(
+            CoreEvent::Finished {
+                code: Some(0),
+                cancelled: false,
+                elapsed: Default::default(),
+                results: Err("the latest run's error".into()),
+            },
+            now,
+        );
+        let old = HistoryEntry {
+            id: "run-old".into(),
+            dir: "/results/run-old".into(),
+            meta: Some(RunMeta {
+                exit_code: Some(1),
+                verdict: "failed".into(),
+                scope: "Whole project".into(),
+                ..RunMeta::default()
+            }),
+            started: None,
+            counts: None,
+            results: Loaded::Ready(Default::default()),
+            broken: None,
+            missing_sources: vec![],
+        };
+        let extra = Extra {
+            run_label: "the latest run".into(),
+            ..Extra::default()
+        };
+        let latest = run(&session, &extra, now);
+        assert_eq!(latest["exitCode"], 0);
+        assert_eq!(latest["resultError"], "the latest run's error");
+        assert_eq!(latest["label"], "the latest run");
+
+        session.handle(CoreEvent::HistoryScanned(Ok(vec![old])), now);
+        let id = "run-old".to_string();
+        session.apply(Command::ViewRun { id }, now);
+        let viewed = run(&session, &extra, now);
+        assert_eq!(viewed["verdict"], "failed");
+        assert_eq!(viewed["exitCode"], 1);
+        assert_eq!(viewed["resultError"], Value::Null);
+        assert_eq!(viewed["label"], "Whole project");
+
+        session.apply(Command::ResetResults, now);
+        let reset = run(&session, &extra, now);
+        assert_eq!(reset["verdict"], "idle");
+        assert_eq!(reset["exitCode"], Value::Null);
     }
 }

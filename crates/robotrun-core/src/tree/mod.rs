@@ -3,7 +3,11 @@ use crate::model::Project;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::Path,
+    time::SystemTime,
 };
+
+mod sort;
+pub use sort::{SortBy, TreeSort, natural_cmp};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NodeKind {
@@ -41,12 +45,17 @@ pub struct TestTree {
     visible: Vec<usize>,
     rails: Vec<u128>,
     generation: u64,
+    sort: TreeSort,
 }
 
 impl TestTree {
-    /// A tree with every group expanded.
+    /// A tree with every group expanded, in the default order.
     pub fn new(project: &Project, matching: &[usize]) -> Self {
-        let nodes = build_nodes(project);
+        Self::sorted(project, matching, TreeSort::default())
+    }
+    /// A tree with every group expanded, in `sort`'s order.
+    pub fn sorted(project: &Project, matching: &[usize], sort: TreeSort) -> Self {
+        let nodes = build_nodes(project, sort);
         let mut tree = Self {
             expanded: HashSet::new(),
             nodes,
@@ -54,6 +63,7 @@ impl TestTree {
             visible: vec![],
             rails: vec![],
             generation: 0,
+            sort,
         };
         tree.expanded = tree.group_keys();
         tree.rebuild(project.tests.len(), matching);
@@ -107,6 +117,9 @@ impl TestTree {
     pub fn generation(&self) -> u64 {
         self.generation
     }
+    pub fn sort(&self) -> TreeSort {
+        self.sort
+    }
 
     /// Any node by key, visible or not.
     pub(crate) fn find(&self, key: &str) -> Option<&Node> {
@@ -123,8 +136,19 @@ impl TestTree {
     }
     /// New nodes for a rediscovered project; `expanded` is kept as-is.
     pub(crate) fn replace_project(&mut self, project: &Project, matching: &[usize]) {
-        self.nodes = build_nodes(project);
+        self.nodes = build_nodes(project, self.sort);
         self.rebuild(project.tests.len(), matching);
+    }
+    /// Reorder the nodes; expansion (by key) and the filter's rows are kept.
+    /// Returns whether anything changed: the same sort rebuilds nothing.
+    pub(crate) fn set_sort(&mut self, project: &Project, sort: TreeSort) -> bool {
+        if sort == self.sort {
+            return false;
+        }
+        self.sort = sort;
+        self.nodes = build_nodes(project, sort);
+        self.rebuild_rows();
+        true
     }
     /// Unknown keys are ignored.
     pub(crate) fn set_expanded(&mut self, key: &str, expanded: bool) {
@@ -203,79 +227,130 @@ impl TestTree {
 struct Branch {
     directories: BTreeMap<String, Branch>,
     suites: Vec<usize>,
+    /// The newest modification time of a suite file at or below this branch.
+    modified: Option<SystemTime>,
 }
-fn build_nodes(project: &Project) -> Vec<Node> {
+fn build_nodes(project: &Project, sort: TreeSort) -> Vec<Node> {
     let root_dir = if project.root.is_file() {
         project.root.parent().unwrap_or(Path::new("."))
     } else {
         &project.root
     };
+    // Modification times come from the discovery snapshot: sorting reads no file.
+    let modified: HashMap<&Path, SystemTime> = (project.source_stamps.iter())
+        .filter_map(|(path, modified, _)| Some((path.as_path(), (*modified)?)))
+        .collect();
     let mut branch = Branch::default();
     for (i, suite) in project.suites.iter().enumerate() {
         let relative = suite.path.strip_prefix(root_dir).unwrap_or(&suite.path);
+        let time = modified.get(suite.path.as_path()).copied();
         let mut at = &mut branch;
+        at.modified = at.modified.max(time);
         if let Some(parent) = relative.parent() {
             for component in parent.components() {
                 at = at
                     .directories
                     .entry(component.as_os_str().to_string_lossy().to_string())
                     .or_default();
+                at.modified = at.modified.max(time);
             }
         }
         at.suites.push(i);
+    }
+    /// A directory (by name) or a suite (by index), in sibling order.
+    enum Child<'a> {
+        Directory(&'a str, &'a Branch),
+        Suite(usize),
     }
     fn flatten(
         branch: &Branch,
         path: &Path,
         depth: usize,
         project: &Project,
+        context: (&HashMap<&Path, SystemTime>, TreeSort),
         out: &mut Vec<Node>,
     ) -> Vec<usize> {
-        let mut descendants = vec![];
+        let (modified, sort) = context;
+        let file_name = |i: usize| {
+            let path = &project.suites[i].path;
+            (path.file_name()).map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy())
+        };
+        let mut children: Vec<(sort::Entry<'_>, Child<'_>)> = vec![];
+        let names: Vec<_> = branch.suites.iter().map(|&i| file_name(i)).collect();
         for (name, child) in &branch.directories {
-            let child_path = path.join(name);
-            let index = out.len();
-            out.push(Node {
-                key: format!("dir:{}", child_path.display()),
-                label: format!("{name}/"),
-                depth,
-                kind: NodeKind::Directory,
-                ..Node::default()
-            });
-            let tests = flatten(child, &child_path, depth + 1, project, out);
-            descendants.extend(&tests);
-            out[index].tests = tests;
+            let entry = sort::Entry {
+                name,
+                directory: true,
+                modified: child.modified,
+            };
+            children.push((entry, Child::Directory(name, child)));
         }
-        let mut suites = branch.suites.clone();
-        suites.sort_by_key(|&i| &project.suites[i].path);
-        for i in suites {
-            let suite = &project.suites[i];
-            // Robot's own suite name (`T01 Authentication`), not the file name.
-            out.push(Node {
-                key: format!("suite:{}", suite.path.display()),
-                label: suite.name.clone(),
-                depth,
-                kind: NodeKind::Suite,
-                tests: suite.tests.clone(),
-                ..Node::default()
-            });
-            descendants.extend(&suite.tests);
-            for &test_index in &suite.tests {
-                let test = &project.tests[test_index];
-                out.push(Node {
-                    key: test.id.clone(),
-                    label: test.name.clone(),
-                    depth: depth + 1,
-                    kind: NodeKind::Test,
-                    tests: vec![test_index],
-                    ..Node::default()
-                });
+        for (&i, name) in branch.suites.iter().zip(&names) {
+            let entry = sort::Entry {
+                name,
+                directory: false,
+                modified: modified.get(project.suites[i].path.as_path()).copied(),
+            };
+            children.push((entry, Child::Suite(i)));
+        }
+        // Same names (two suites from one file cannot happen; links can) keep
+        // the path order of earlier versions.
+        children.sort_by(|(a, a_child), (b, b_child)| {
+            sort.compare(a, b).then_with(|| match (a_child, b_child) {
+                (Child::Suite(x), Child::Suite(y)) => {
+                    project.suites[*x].path.cmp(&project.suites[*y].path)
+                }
+                _ => std::cmp::Ordering::Equal,
+            })
+        });
+        let mut descendants = vec![];
+        for (_, child) in children {
+            match child {
+                Child::Directory(name, child) => {
+                    let child_path = path.join(name);
+                    let index = out.len();
+                    out.push(Node {
+                        key: format!("dir:{}", child_path.display()),
+                        label: format!("{name}/"),
+                        depth,
+                        kind: NodeKind::Directory,
+                        ..Node::default()
+                    });
+                    let tests = flatten(child, &child_path, depth + 1, project, context, out);
+                    descendants.extend(&tests);
+                    out[index].tests = tests;
+                }
+                Child::Suite(i) => {
+                    let suite = &project.suites[i];
+                    // Robot's own suite name (`T01 Authentication`), not the file name.
+                    out.push(Node {
+                        key: format!("suite:{}", suite.path.display()),
+                        label: suite.name.clone(),
+                        depth,
+                        kind: NodeKind::Suite,
+                        tests: suite.tests.clone(),
+                        ..Node::default()
+                    });
+                    descendants.extend(&suite.tests);
+                    // Tests keep their source order: Robot's execution order.
+                    for &test_index in &suite.tests {
+                        let test = &project.tests[test_index];
+                        out.push(Node {
+                            key: test.id.clone(),
+                            label: test.name.clone(),
+                            depth: depth + 1,
+                            kind: NodeKind::Test,
+                            tests: vec![test_index],
+                            ..Node::default()
+                        });
+                    }
+                }
             }
         }
         descendants
     }
     let mut nodes = vec![];
-    flatten(&branch, root_dir, 0, project, &mut nodes);
+    flatten(&branch, root_dir, 0, project, (&modified, sort), &mut nodes);
     annotate_codes(&mut nodes);
     nodes
 }
@@ -552,6 +627,138 @@ mod tests {
         assert_eq!(tree.visible().len(), 5);
         tree.expand_all();
         assert!(!tree.expanded().contains("id0"));
+    }
+
+    /// Suites `T1`, `T10`, `T2` at the root, `b/T20`, `a/T123` and a lone
+    /// `Zeta` file, with modification times in the order `T2`, `T10`, `T1`,
+    /// `b/T20`, `Zeta`, `a/T123` (oldest first).
+    fn sortable() -> Project {
+        use std::time::{Duration, UNIX_EPOCH};
+        let mut project = Project {
+            root: PathBuf::from("/p"),
+            ..Project::default()
+        };
+        let files = [
+            ("/p/T1.robot", "T1", 30),
+            ("/p/T10.robot", "T10", 20),
+            ("/p/T2.robot", "T2", 10),
+            ("/p/b/T20.robot", "T20", 40),
+            ("/p/a/T123.robot", "T123", 60),
+            ("/p/zeta.robot", "Zeta", 50),
+        ];
+        for (path, name, secs) in files {
+            let path = PathBuf::from(path);
+            let index = project.tests.len();
+            project.tests.push(Test {
+                id: format!("{name}/case"),
+                name: "case".into(),
+                suite_name: format!("P.{name}"),
+                path: path.clone(),
+                ..Test::default()
+            });
+            project.suites.push(Suite {
+                name: name.into(),
+                long_name: format!("P.{name}"),
+                path: path.clone(),
+                tests: vec![index],
+            });
+            let time = UNIX_EPOCH + Duration::from_secs(secs);
+            project.source_stamps.push((path, Some(time), 1));
+        }
+        project
+    }
+    fn groups(tree: &TestTree) -> Vec<&str> {
+        (tree.nodes().iter())
+            .filter(|node| node.kind != NodeKind::Test)
+            .map(|node| node.label.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn the_default_order_is_the_order_of_earlier_versions() {
+        let project = sortable();
+        let tree = tree(&project);
+        assert_eq!(tree.sort(), TreeSort::default());
+        assert_eq!(
+            groups(&tree),
+            ["a/", "T123", "b/", "T20", "T1", "T10", "T2", "Zeta"],
+            "directories first, then files by path, all by character code"
+        );
+    }
+
+    #[test]
+    fn every_strategy_orders_every_level() {
+        let project = sortable();
+        let all: Vec<usize> = (0..project.tests.len()).collect();
+        let with = |by, descending, directories_first| {
+            let sort = TreeSort {
+                by,
+                descending,
+                directories_first,
+            };
+            let tree = TestTree::sorted(&project, &all, sort);
+            groups(&tree)
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            with(SortBy::Natural, false, true),
+            ["a/", "T123", "b/", "T20", "T1", "T2", "T10", "Zeta"]
+        );
+        assert_eq!(
+            with(SortBy::Natural, true, true),
+            ["b/", "T20", "a/", "T123", "Zeta", "T10", "T2", "T1"]
+        );
+        assert_eq!(
+            with(SortBy::Natural, false, false),
+            ["a/", "T123", "b/", "T20", "T1", "T2", "T10", "Zeta"],
+            "file names compare with directory names: a, b, T1… (case-insensitive)"
+        );
+        assert_eq!(
+            with(SortBy::Modified, true, false),
+            ["a/", "T123", "Zeta", "b/", "T20", "T1", "T10", "T2"],
+            "newest first; a directory is as new as its newest suite"
+        );
+        assert_eq!(
+            with(SortBy::Modified, false, true),
+            ["b/", "T20", "a/", "T123", "T2", "T10", "T1", "Zeta"]
+        );
+        assert_eq!(
+            with(SortBy::Lexical, true, true),
+            ["b/", "T20", "a/", "T123", "Zeta", "T2", "T10", "T1"],
+            "by file name: zeta.robot > T2.robot > T10.robot > T1.robot"
+        );
+    }
+
+    #[test]
+    fn a_new_sort_keeps_expansion_and_the_same_sort_rebuilds_nothing() {
+        let project = sortable();
+        let mut tree = tree(&project);
+        tree.set_expanded("dir:/p/a", false);
+        tree.set_expanded("suite:/p/T2.robot", false);
+        let expanded = tree.expanded().clone();
+        let generation = tree.generation();
+        assert!(!tree.set_sort(&project, TreeSort::default()));
+        assert_eq!(tree.generation(), generation, "nothing was rebuilt");
+        let natural = TreeSort {
+            by: SortBy::Natural,
+            ..TreeSort::default()
+        };
+        assert!(tree.set_sort(&project, natural));
+        assert_ne!(tree.generation(), generation);
+        assert_eq!(tree.expanded(), &expanded);
+        assert_eq!(
+            labels(&tree),
+            [
+                "a/", "b/", "T20", "case", "T1", "case", "T2", "T10", "case", "Zeta", "case"
+            ],
+            "collapsed groups stay collapsed in their new places"
+        );
+        // A refresh keeps the sort.
+        tree.replace_project(&project, &(0..project.tests.len()).collect::<Vec<_>>());
+        assert_eq!(tree.sort(), natural);
+        assert_eq!(groups(&tree)[4..7], ["T1", "T2", "T10"]);
     }
 
     #[test]

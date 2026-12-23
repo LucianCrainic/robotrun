@@ -4,13 +4,17 @@
 //! every key a footer shows has a case.
 use super::keymap::{self, BINDINGS, Binding, Key};
 use crate::{
-    app::{App, HistoryFocus, Pane, PickerView, View},
+    app::{
+        App, HistoryFocus, Pane, PickerView, View,
+        overrides::{OverrideInput, Target},
+    },
     config::Layout,
     testing::{NAMES, app_for, console, finish, result, results, root, small_project, start},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use robotrun_core::{
     execution::results::Status,
+    overrides::{OverrideScope, Overrides},
     protocol::{Command, FilterField, Operator},
     state::FrontendState,
 };
@@ -43,12 +47,30 @@ enum At {
     Target,
     /// The stop dialog of an active run.
     Cancel,
+    /// The stop dialog quitting opened.
+    QuitPrompt,
     /// The environment picker.
     Picker,
     /// The confirmation of a delete from History.
     Delete,
+    /// Monitor mode, no run.
+    Monitor,
+    /// Monitor mode during a run.
+    MonitorRunning,
+    /// Monitor mode after a run with a failure.
+    MonitorFailures,
+    /// The run environment editor: five overridden rows, the cursor on the second.
+    Overrides,
+    /// The editor with its cursor on an environment variable.
+    OverrideEnv,
+    /// The editor's text field, editing the log title.
+    OverrideInput,
+    /// History with other runs in progress.
+    HistoryLive,
+    /// The list of runs in progress.
+    Attach,
 }
-const ALL: [At; 16] = [
+const ALL: [At; 25] = [
     At::Tree,
     At::Group,
     At::Source,
@@ -63,8 +85,17 @@ const ALL: [At; 16] = [
     At::Review,
     At::Target,
     At::Cancel,
+    At::QuitPrompt,
     At::Picker,
     At::Delete,
+    At::Monitor,
+    At::MonitorRunning,
+    At::MonitorFailures,
+    At::Overrides,
+    At::OverrideEnv,
+    At::OverrideInput,
+    At::HistoryLive,
+    At::Attach,
 ];
 
 /// The view state a key may change.
@@ -90,8 +121,40 @@ struct Viewed {
     split: u16,
     dialog_scroll: usize,
     tag_cursor: usize,
+    overrides: Option<Seen>,
+    attach: Option<usize>,
+}
+/// What the keys change of the run environment editor.
+#[derive(Clone, Debug, PartialEq)]
+struct Seen {
+    scope: OverrideScope,
+    cursor: usize,
+    query: String,
+    only_overridden: bool,
+    input: Option<OverrideInput>,
+}
+impl Seen {
+    fn opened() -> Self {
+        Self {
+            scope: OverrideScope::Run,
+            cursor: 0,
+            query: String::new(),
+            only_overridden: false,
+            input: None,
+        }
+    }
 }
 impl Viewed {
+    fn ov(&mut self) -> &mut Seen {
+        self.overrides.as_mut().expect("the editor is open")
+    }
+    fn editing(&mut self, target: Target, text: &str) {
+        self.ov().input = Some(OverrideInput {
+            target,
+            text: text.into(),
+            error: None,
+        });
+    }
     fn of(app: &App) -> Self {
         Self {
             view: app.view,
@@ -114,6 +177,14 @@ impl Viewed {
             split: app.layout.split,
             dialog_scroll: app.dialog_scroll,
             tag_cursor: app.tag_cursor,
+            overrides: app.overrides.as_ref().map(|view| Seen {
+                scope: view.scope,
+                cursor: view.cursor,
+                query: view.query.clone(),
+                only_overridden: view.only_overridden,
+                input: view.input.clone(),
+            }),
+            attach: app.attach,
         }
     }
 }
@@ -133,11 +204,11 @@ fn context(at: At) -> (TempDir, App) {
     let lines: Vec<_> = (0..30).map(|i| format!("line {i}")).collect();
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
     match at {
-        At::Running | At::Cancel => {
+        At::Running | At::Cancel | At::QuitPrompt | At::MonitorRunning => {
             start(&mut app, "sub/");
             console(&mut app, false, &lines);
         }
-        At::History | At::HistoryDetail | At::Delete => {
+        At::History | At::HistoryDetail | At::Delete | At::MonitorFailures => {
             for _ in 0..3 {
                 start(&mut app, "sub/");
                 let statuses = [Status::Pass, Status::Fail, Status::Pass];
@@ -197,9 +268,49 @@ fn context(at: At) -> (TempDir, App) {
             app.dialog_scroll = 4;
         }
         At::Cancel => press(&mut app, KeyCode::Char('c')),
+        At::Overrides | At::OverrideEnv | At::OverrideInput => {
+            let layer = run_layer();
+            app.apply(
+                vec![Command::SetOverrides {
+                    scope: OverrideScope::Run,
+                    overrides: Box::new(layer),
+                }],
+                Instant::now(),
+            );
+            press(&mut app, KeyCode::Char('E'));
+            press(&mut app, KeyCode::Char('o'));
+            let moves = if at == At::OverrideEnv { 3 } else { 1 };
+            for _ in 0..moves {
+                press(&mut app, KeyCode::Down);
+            }
+            if at == At::OverrideInput {
+                press(&mut app, KeyCode::Enter);
+                assert!(app.overrides.as_ref().unwrap().input.is_some());
+            }
+        }
+        At::HistoryLive | At::Attach => {
+            crate::testing::live_runs(&mut app, 2);
+            app.show_pane(Pane::History);
+            if at == At::Attach {
+                press(&mut app, KeyCode::Char('a'));
+                assert_eq!(app.attach, Some(0));
+            }
+        }
+        At::QuitPrompt => {
+            press(&mut app, KeyCode::Char('q'));
+            assert!(
+                app.session
+                    .cancel_prompt()
+                    .is_some_and(|prompt| prompt.quit)
+            );
+        }
         At::Picker => {
             press(&mut app, KeyCode::Char('e'));
             assert!(app.picker.is_some());
+        }
+        At::Monitor | At::MonitorRunning | At::MonitorFailures => {
+            press(&mut app, KeyCode::Char('M'));
+            assert_eq!(app.view, View::Monitor);
         }
     }
     (directory, app)
@@ -227,6 +338,28 @@ fn c(c: char) -> KeyEvent {
 }
 fn ctrl(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::CONTROL)
+}
+/// The next-run layer of the editor's contexts: five rows when only
+/// overridden rows show (three settings, two environment variables).
+fn run_layer() -> Overrides {
+    let mut layer = Overrides {
+        loglevel: Some("DEBUG".into()),
+        log_title: Some("Run log".into()),
+        report_title: Some("Run report".into()),
+        ..Overrides::default()
+    };
+    layer.env.insert("ROBOTRUN_KEYMAP_A".into(), "1".into());
+    layer.env.insert("ROBOTRUN_KEYMAP_B".into(), "2".into());
+    layer
+}
+/// `SetOverrides` of the next-run layer, changed by `change`.
+fn run_set(app: &App, change: fn(&mut Overrides)) -> Vec<Command> {
+    let mut layer = app.session.overrides(OverrideScope::Run).clone();
+    change(&mut layer);
+    vec![Command::SetOverrides {
+        scope: OverrideScope::Run,
+        overrides: Box::new(layer),
+    }]
 }
 fn nothing(_: &App) -> Vec<Command> {
     vec![]
@@ -319,6 +452,10 @@ fn cases() -> Vec<Case> {
         case(At::Running, c('R'), |_| vec![Command::Refresh], same),
         case(At::Running, c('c'), |_| vec![Command::RequestCancel], same),
         case(At::Tree, c('c'), |_| vec![Command::RequestCancel], same),
+        case(At::Tree, c('M'), nothing, |v| v.view = View::Monitor),
+        case(At::Running, c('M'), nothing, |v| v.view = View::Monitor),
+        case(At::Tree, c('A'), |_| vec![Command::SetRerunFailed { attempts: 1 }], same),
+        case(At::History, c('A'), |_| vec![Command::SetRerunFailed { attempts: 1 }], same),
         // The clipboard is an escape sequence and a toast, not view state.
         case(At::Tree, c('y'), nothing, same),
         case(At::Output, c('y'), nothing, same),
@@ -408,6 +545,25 @@ fn cases() -> Vec<Case> {
         case(At::HistoryDetail, k(Up), nothing, |v| v.result_scroll = 3),
         case(At::HistoryDetail, k(PageDown), nothing, |v| v.result_scroll = 16),
         case(At::HistoryDetail, k(PageUp), nothing, |v| v.result_scroll = 0),
+        // ---- monitor ----
+        case(At::Monitor, k(Esc), nothing, |v| v.view = View::Explorer),
+        case(At::MonitorRunning, k(Esc), nothing, |v| v.view = View::Explorer),
+        case(At::MonitorFailures, k(Esc), nothing, |v| v.view = View::Explorer),
+        case(At::Monitor, c('M'), nothing, |v| v.view = View::Explorer),
+        // `q` closes the monitor; it does not quit.
+        case(At::Monitor, c('q'), nothing, |v| v.view = View::Explorer),
+        case(At::MonitorRunning, c('c'), |_| vec![Command::RequestCancel], same),
+        case(At::MonitorFailures, c('F'), |_| vec![Command::ReviewFailed], |v| v.dialog_scroll = 0),
+        case(At::Monitor, c('A'), |_| vec![Command::SetRerunFailed { attempts: 1 }], same),
+        case(At::MonitorRunning, c('A'), |_| vec![Command::SetRerunFailed { attempts: 1 }], same),
+        case(At::MonitorFailures, c('A'), |_| vec![Command::SetRerunFailed { attempts: 1 }], same),
+        case(At::Monitor, c('?'), nothing, |v| (v.view, v.help_scroll) = (View::Help, 0)),
+        case(At::MonitorRunning, c('?'), nothing, |v| (v.view, v.help_scroll) = (View::Help, 0)),
+        case(At::MonitorFailures, c('?'), nothing, |v| (v.view, v.help_scroll) = (View::Help, 0)),
+        case(At::MonitorRunning, ctrl(Char('c')), |_| vec![Command::Quit], same),
+        // Workspace keys do nothing there.
+        case(At::Monitor, c('j'), nothing, same),
+        case(At::Monitor, c('t'), nothing, same),
         // ---- environment picker ----
         case(At::Picker, k(Enter), |_| vec![Command::SelectRobotCommand], |v| v.picker = None),
         case(At::Picker, k(Down), nothing, same),
@@ -454,6 +610,7 @@ fn cases() -> Vec<Case> {
         case(At::Review, k(PageDown), nothing, |v| v.dialog_scroll = 19),
         case(At::Review, k(PageUp), nothing, |v| v.dialog_scroll = 0),
         case(At::Review, ctrl(Char('c')), nothing, same),
+        case(At::Review, c('A'), |_| vec![Command::SetRerunFailed { attempts: 1 }], same),
         // ---- stop dialog ----
         case(At::Cancel, k(Enter), |_| vec![Command::ConfirmCancel], same),
         case(At::Cancel, c('y'), |_| vec![Command::ConfirmCancel], same),
@@ -461,6 +618,76 @@ fn cases() -> Vec<Case> {
         case(At::Cancel, c('n'), |_| vec![Command::DismissCancel], same),
         case(At::Cancel, c('q'), nothing, same),
         case(At::Cancel, c('c'), nothing, same),
+        // ---- run environment ----
+        case(At::Tree, c('E'), nothing, |v| v.overrides = Some(Seen::opened())),
+        case(At::Source, c('E'), nothing, |v| v.overrides = Some(Seen::opened())),
+        case(At::Overrides, k(Enter), nothing, |v| v.editing(Target::Setting("logTitle"), "Run log")),
+        case(At::OverrideEnv, k(Enter), nothing, |v| v.editing(Target::Env("ROBOTRUN_KEYMAP_A".into()), "1")),
+        case(At::Overrides, k(Tab), nothing, |v| v.ov().scope = OverrideScope::Persistent),
+        case(At::Overrides, c('a'), nothing, |v| v.editing(Target::NewVariable, "")),
+        case(At::OverrideEnv, c('a'), nothing, |v| v.editing(Target::NewEnv, "")),
+        case(At::Overrides, c('u'), nothing, same),
+        case(At::OverrideEnv, c('u'), |app| run_set(app, |l| {
+            l.env.remove("ROBOTRUN_KEYMAP_A");
+            l.unset_env.insert("ROBOTRUN_KEYMAP_A".into());
+        }), same),
+        case(At::Overrides, c('x'), |app| run_set(app, |l| l.log_title = None), same),
+        case(At::OverrideEnv, c('x'), |app| run_set(app, |l| {
+            l.env.remove("ROBOTRUN_KEYMAP_A");
+        }), same),
+        case(At::Overrides, c('/'), nothing, |v| v.editing(Target::Search, "")),
+        case(At::Overrides, c('o'), nothing, |v| (v.ov().only_overridden, v.ov().cursor) = (false, 0)),
+        case(At::Overrides, c('C'), |_| vec![Command::ResetOverrides { scope: Some(OverrideScope::Run) }], same),
+        case(At::Overrides, c('X'), |_| vec![Command::ResetOverrides { scope: None }], same),
+        case(At::Overrides, c('j'), nothing, |v| v.ov().cursor = 2),
+        case(At::Overrides, k(Down), nothing, |v| v.ov().cursor = 2),
+        case(At::Overrides, c('k'), nothing, |v| v.ov().cursor = 0),
+        case(At::Overrides, k(Up), nothing, |v| v.ov().cursor = 0),
+        case(At::Overrides, k(PageDown), nothing, |v| v.ov().cursor = 4),
+        case(At::Overrides, k(PageUp), nothing, |v| v.ov().cursor = 0),
+        case(At::Overrides, c('g'), nothing, |v| v.ov().cursor = 0),
+        case(At::Overrides, k(Home), nothing, |v| v.ov().cursor = 0),
+        case(At::Overrides, c('G'), nothing, |v| v.ov().cursor = 4),
+        case(At::Overrides, k(End), nothing, |v| v.ov().cursor = 4),
+        case(At::Overrides, c('?'), nothing, |v| (v.view, v.help_scroll) = (View::Help, 0)),
+        case(At::Overrides, k(Esc), nothing, |v| v.overrides = None),
+        case(At::Overrides, c('E'), nothing, |v| v.overrides = None),
+        case(At::Overrides, c('q'), nothing, |v| v.overrides = None),
+        case(At::Overrides, ctrl(Char('c')), |_| vec![Command::Quit], same),
+        case(At::OverrideEnv, k(Tab), nothing, |v| v.ov().scope = OverrideScope::Persistent),
+        case(At::OverrideEnv, k(Esc), nothing, |v| v.overrides = None),
+        case(At::OverrideEnv, c('/'), nothing, |v| v.editing(Target::Search, "")),
+        case(At::OverrideEnv, c('o'), nothing, |v| (v.ov().only_overridden, v.ov().cursor) = (false, 0)),
+        case(At::OverrideEnv, c('j'), nothing, |v| v.ov().cursor = 4),
+        case(At::OverrideEnv, c('C'), |_| vec![Command::ResetOverrides { scope: Some(OverrideScope::Run) }], same),
+        case(At::OverrideEnv, c('?'), nothing, |v| (v.view, v.help_scroll) = (View::Help, 0)),
+        // Keys of other contexts do nothing here.
+        case(At::Overrides, c('r'), nothing, same),
+        case(At::Overrides, c(' '), nothing, same),
+        // ---- run environment text ----
+        case(At::OverrideInput, c('!'), nothing, |v| v.editing(Target::Setting("logTitle"), "Run log!")),
+        case(At::OverrideInput, c('q'), nothing, |v| v.editing(Target::Setting("logTitle"), "Run logq")),
+        case(At::OverrideInput, k(Backspace), nothing, |v| v.editing(Target::Setting("logTitle"), "Run lo")),
+        case(At::OverrideInput, k(Esc), nothing, |v| v.ov().input = None),
+        // Unchanged: nothing to send.
+        case(At::OverrideInput, k(Enter), nothing, |v| v.ov().input = None),
+        // ---- runs in progress ----
+        case(At::HistoryLive, c('a'), nothing, |v| v.attach = Some(0)),
+        case(At::History, c('a'), nothing, same),
+        case(At::Attach, k(Enter), |app| vec![Command::AttachRun { id: app.session.live_runs()[0].id.clone() }], |v| v.attach = None),
+        case(At::Attach, c('j'), nothing, |v| v.attach = Some(0)),
+        case(At::Attach, k(Down), nothing, |v| v.attach = Some(0)),
+        case(At::Attach, ctrl(Char('n')), nothing, |v| v.attach = Some(0)),
+        case(At::Attach, c('k'), nothing, |v| v.attach = Some(0)),
+        case(At::Attach, k(Up), nothing, |v| v.attach = Some(0)),
+        case(At::Attach, ctrl(Char('p')), nothing, |v| v.attach = Some(0)),
+        case(At::Attach, k(Esc), nothing, |v| v.attach = None),
+        case(At::Attach, c('q'), nothing, |v| v.attach = None),
+        // Only a quit leaves the run going.
+        case(At::Cancel, c('l'), nothing, same),
+        case(At::QuitPrompt, c('l'), |_| vec![Command::QuitLeavingRun], same),
+        case(At::QuitPrompt, k(Enter), |_| vec![Command::ConfirmCancel], same),
+        case(At::QuitPrompt, k(Esc), |_| vec![Command::DismissCancel], same),
         // ---- filters ----
         case(At::Filters, c('f'), |_| vec![Command::CancelFilterEdit], |v| v.view = View::Explorer),
         case(At::Filters, c('/'), nothing, |v| v.input = Some(FilterField::Search)),
@@ -599,11 +826,11 @@ fn every_key_in_the_help_screen_has_a_case() {
 fn every_key_in_each_shortcut_bar_has_a_case_in_that_context() {
     let (_, reached) = coverage();
     let mut missing = vec![];
-    // `Group` shows the same bar as `Tree`.
+    // `Group` shows the same bar as `Tree`, `HistoryLive` History's and `a`.
     for (at, place) in ALL
         .into_iter()
         .enumerate()
-        .filter(|(_, at)| *at != At::Group)
+        .filter(|(_, at)| !matches!(at, At::Group | At::HistoryLive))
     {
         let (_directory, app) = context(place);
         for binding in keymap::footer(&app) {

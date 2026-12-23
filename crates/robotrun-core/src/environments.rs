@@ -529,17 +529,11 @@ async fn bounded(input: impl AsyncRead + Unpin) -> Option<Vec<u8>> {
     (output.len() <= PROBE_MAX_BYTES).then_some(output)
 }
 
-/// Kills the probe's process group once: on exit, on timeout, on drop.
+/// Kills the probe's process group (`runner::kill_group`): on exit, on timeout, on drop.
 struct GroupGuard(Option<u32>);
 impl GroupGuard {
     fn kill(&mut self) {
-        let Some(pid) = self.0.take() else {
-            return;
-        };
-        // SAFETY: a plain syscall; the negative pid addresses the probe's own group.
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
-        }
+        crate::execution::runner::kill_group(self.0.take());
     }
 }
 impl Drop for GroupGuard {

@@ -11,6 +11,28 @@ import { send, toast } from "./store";
 export type ThemePref = "system" | "light" | "dark";
 export type PaneSize = "split" | "tall" | "full";
 export type MapView = "family" | "whole";
+/** Largest cell of the dashboard's test map; `auto` follows the test count. */
+export type MapCell = "auto" | "small" | "medium" | "large";
+/** `system` follows the OS's "reduce motion". */
+export type Motion = "system" | "full" | "reduced";
+export type TimeFormat = "24h" | "12h";
+export type Density = "compact" | "normal" | "relaxed";
+/** Where the window goes when a run starts. */
+export type RunStartView = "stay" | "console" | "monitor";
+export type RunSound = "off" | "failures" | "always";
+/** Which messages pop up; the notification center keeps them all. */
+export type ToastLevel = "all" | "errors" | "none";
+
+/** The explorer's order of directories and suite files (tests keep their
+ * source order). The server applies it: it builds the tree (ADR 0003 D1). */
+export type SortBy = "natural" | "lexical" | "modified";
+export interface TreeSort {
+  by: SortBy;
+  descending: boolean;
+  directoriesFirst: boolean;
+}
+/** The order of every earlier version. */
+export const DEFAULT_TREE_SORT: TreeSort = { by: "lexical", descending: false, directoriesFirst: true };
 
 /** Panes that can move; the tabs (details, console, results…) stay central. */
 export type PaneId = "explorer" | "dashboard" | "failures";
@@ -32,13 +54,19 @@ export interface Layout {
   hidden: PaneId[];
 }
 
-export type MonitorCard = "now" | "failures" | "pace" | "latest";
+export type MonitorCard = "now" | "failures" | "pace" | "latest" | "stats" | "slowest" | "suites" | "trend";
 export const MONITOR_CARDS: [MonitorCard, string][] = [
   ["now", "Now running"],
   ["failures", "Failures"],
   ["pace", "Pace"],
   ["latest", "Latest"],
+  ["stats", "Statistics"],
+  ["slowest", "Slowest tests"],
+  ["suites", "Suites"],
+  ["trend", "Recent runs"],
 ];
+/** The cards of the strip under the heat map; the others form the side column. */
+export const MONITOR_STRIP: MonitorCard[] = ["stats", "slowest", "suites", "trend"];
 
 export interface Prefs {
   mode: ThemePref;
@@ -52,15 +80,50 @@ export interface Prefs {
   pane: PaneSize;
   mapView: MapView;
   mapFailedFirst: boolean;
-  reduceMotion: boolean;
+  mapCell: MapCell;
+  motion: Motion;
+  /** The whole interface's zoom, in percent. */
+  uiScale: number;
+  /** Interface text size, in px: the `--text-*` tokens grow around it. */
+  textSize: number;
   /** Console and source text size, in px. */
   codeSize: number;
+  /** Font families; empty for the platform's (theme.css, fonts.css). */
+  uiFont: string;
+  codeFont: string;
+  timeFormat: TimeFormat;
   consoleWrap: boolean;
-  /** Show the console when a run starts, the results when it ends. */
-  autoConsole: boolean;
+  /** Show a run's command and tests before it starts. */
+  reviewRuns: boolean;
+  runStartView: RunStartView;
+  /** Show the results when a run ends. */
   autoResults: boolean;
+  runSound: RunSound;
+  toasts: ToastLevel;
+  /** How long a message stays up (errors stay until closed). */
+  toastSeconds: number;
   monitorCards: Record<MonitorCard, boolean>;
   monitorWakeLock: boolean;
+  treeSort: TreeSort;
+  /** The explorer's row height. */
+  density: Density;
+  /** The explorer scrolls to the test running now. */
+  followRunning: boolean;
+}
+
+/** Smallest and largest value of each number a user can type. */
+export const LIMITS = {
+  uiScale: [70, 200],
+  textSize: [11, 18],
+  codeSize: [8, 32],
+  toastSeconds: [1, 60],
+} as const satisfies Partial<Record<keyof Prefs, readonly [number, number]>>;
+
+/** The next multiple of 10 up (`step` 1) or down (-1), within the limits. */
+export function nextScale(scale: number, step: 1 | -1) {
+  const [min, max] = LIMITS.uiScale;
+  const next = step > 0 ? Math.floor(scale / 10) * 10 + 10 : Math.ceil(scale / 10) * 10 - 10;
+  return Math.min(max, Math.max(min, next));
 }
 
 export const DEFAULT_LAYOUT: Layout = {
@@ -79,14 +142,32 @@ export const DEFAULTS: Prefs = {
   pane: "split",
   mapView: "family",
   mapFailedFirst: false,
-  reduceMotion: false,
+  mapCell: "auto",
+  motion: "system",
+  uiScale: 100,
+  textSize: 13,
   codeSize: 12,
+  uiFont: "",
+  codeFont: "",
+  timeFormat: "24h",
   consoleWrap: false,
-  autoConsole: true,
+  reviewRuns: true,
+  runStartView: "console",
   autoResults: true,
-  monitorCards: { now: true, failures: true, pace: true, latest: true },
+  runSound: "off",
+  toasts: "all",
+  toastSeconds: 4,
+  monitorCards: { now: true, failures: true, pace: true, latest: true, stats: true, slowest: true, suites: true, trend: true },
   monitorWakeLock: true,
+  treeSort: DEFAULT_TREE_SORT,
+  density: "normal",
+  followRunning: true,
 };
+
+/** A font family's name without what would end the CSS string around it. */
+export function cleanFont(name: string) {
+  return name.replace(/["\\\n\r;{}]/g, "").slice(0, 80);
+}
 
 /** Whatever was stored, made whole and valid: unknown keys dropped, wrong
  * types replaced by defaults, so an old or hand-edited file cannot break
@@ -106,12 +187,27 @@ export function sanitizePrefs(input: unknown): Prefs {
   take("pane", oneOf("split", "tall", "full"));
   take("mapView", oneOf("family", "whole"));
   take("mapFailedFirst", bool);
-  take("reduceMotion", bool);
+  take("mapCell", oneOf("auto", "small", "medium", "large"));
   take("consoleWrap", bool);
-  take("autoConsole", bool);
+  // Two on/off settings of earlier versions became choices.
+  if (raw.reduceMotion === true) out.motion = "reduced";
+  take("motion", oneOf("system", "full", "reduced"));
+  if (raw.autoConsole === false) out.runStartView = "stay";
+  take("runStartView", oneOf("stay", "console", "monitor"));
+  take("reviewRuns", bool);
+  take("runSound", oneOf("off", "failures", "always"));
+  take("toasts", oneOf("all", "errors", "none"));
+  take("timeFormat", oneOf("24h", "12h"));
+  take("density", oneOf("compact", "normal", "relaxed"));
+  take("followRunning", bool);
+  if (typeof raw.uiFont === "string") out.uiFont = cleanFont(raw.uiFont);
+  if (typeof raw.codeFont === "string") out.codeFont = cleanFont(raw.codeFont);
   take("autoResults", bool);
   take("monitorWakeLock", bool);
-  if (typeof raw.codeSize === "number" && raw.codeSize >= 10 && raw.codeSize <= 18) out.codeSize = raw.codeSize;
+  for (const [key, [min, max]] of Object.entries(LIMITS) as [keyof typeof LIMITS, readonly [number, number]][]) {
+    const value = raw[key];
+    if (typeof value === "number" && Number.isInteger(value) && value >= min && value <= max) out[key] = value;
+  }
   if (Array.isArray(raw.customThemes)) {
     const seen = new Set(BUILTIN_THEMES.map((t) => t.id));
     out.customThemes = raw.customThemes
@@ -128,6 +224,12 @@ export function sanitizePrefs(input: unknown): Prefs {
     for (const key of Object.keys(out.monitorCards) as MonitorCard[]) {
       if (typeof cards[key] === "boolean") out.monitorCards[key] = cards[key] as boolean;
     }
+  }
+  const sort = raw.treeSort as Partial<TreeSort> | undefined;
+  if (sort && typeof sort === "object") {
+    if (["natural", "lexical", "modified"].includes(sort.by as string)) out.treeSort.by = sort.by as SortBy;
+    if (typeof sort.descending === "boolean") out.treeSort.descending = sort.descending;
+    if (typeof sort.directoriesFirst === "boolean") out.treeSort.directoriesFirst = sort.directoriesFirst;
   }
   const layout = raw.layout as Partial<Layout> | undefined;
   if (layout && typeof layout === "object") {
@@ -205,6 +307,11 @@ export function setPrefs(partial: Partial<Prefs> | ((prefs: Prefs) => Partial<Pr
   saveSoon();
 }
 
+/** The panes and their sizes as shipped. */
+export function resetLayout() {
+  resetPrefs(["layout", "sizes", "pane"]);
+}
+
 export function resetPrefs(keys?: (keyof Prefs)[]) {
   const fresh = structuredClone(DEFAULTS);
   setPrefs(keys ? Object.fromEntries(keys.map((k) => [k, fresh[k]])) : fresh);
@@ -251,6 +358,38 @@ export function findTheme(id: string, kind: ThemeKind, prefs: Pick<Prefs, "custo
   );
 }
 
+/** Whether animations are off: the user's choice, else the OS's. */
+export function motionReduced(motion: Motion = usePrefs.getState().motion) {
+  return motion === "reduced" || (motion === "system" && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+}
+
+/** The explorer's row height, in px: its density, and room for larger text. */
+export function rowHeight({ density, textSize }: Pick<Prefs, "density" | "textSize">) {
+  return { compact: 24, normal: 28, relaxed: 34 }[density] + Math.max(0, textSize - DEFAULTS.textSize);
+}
+
+export type DisplayPrefs = Pick<Prefs, "textSize" | "codeSize" | "uiFont" | "codeFont" | "motion" | "density">;
+
+/** Set the text sizes, fonts, row height and motion on `<html>`. */
+export function applyDisplay(prefs: DisplayPrefs) {
+  const root = document.documentElement;
+  // Each token's distance from the base size, as theme.css sets them.
+  const tokens = { "2xs": -2, xs: -1, sm: 0, base: 1, lg: 5, xl: 7, "2xl": 11 };
+  for (const [name, offset] of Object.entries(tokens)) {
+    root.style.setProperty(`--text-${name}`, `${prefs.textSize + offset}px`);
+  }
+  root.style.setProperty("--code-size", `${prefs.codeSize}px`);
+  root.style.setProperty("--row-height", `${rowHeight(prefs)}px`);
+  for (const [token, font] of [["--font-ui", prefs.uiFont], ["--font-mono", prefs.codeFont]]) {
+    const name = cleanFont(font).trim();
+    if (name) root.style.setProperty(token, `"${name}", var(${token}-default)`);
+    else root.style.removeProperty(token);
+  }
+  root.toggleAttribute("data-reduce-motion", motionReduced(prefs.motion));
+  // The canvas reads its font and text size along with the theme's colors.
+  root.dataset.themeRev = String(++themeRev);
+}
+
 /** Set every token on `<html>`; `data-theme` keeps the kind for CSS that
  * cares, and `data-theme-rev` changes with every theme or edit, so the
  * canvas knows to re-read its colors. */
@@ -280,6 +419,5 @@ export function applyInitialTheme() {
   const prefs = usePrefs.getState();
   const dark = prefs.mode === "dark" || (prefs.mode === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
   applyTheme(findTheme(dark ? prefs.darkTheme : prefs.lightTheme, dark ? "dark" : "light"));
-  document.documentElement.style.setProperty("--code-size", `${prefs.codeSize}px`);
-  document.documentElement.toggleAttribute("data-reduce-motion", prefs.reduceMotion);
+  applyDisplay(prefs);
 }

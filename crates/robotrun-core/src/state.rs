@@ -20,6 +20,14 @@ pub struct ProjectState {
     pub results_reset: bool,
     /// Collapsed tree keys (the default is "all expanded").
     pub collapsed: Vec<String>,
+    /// How many times a run's failures are rerun automatically when it
+    /// finishes (0: never). Shared by every front-end.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub rerun_failed: u32,
+    /// Persistent execution overrides (ADR 0003 D2): applied to every run of
+    /// the project, by every front-end, until changed or reset.
+    #[serde(skip_serializing_if = "crate::overrides::Overrides::is_empty")]
+    pub overrides: crate::overrides::Overrides,
     /// One raw table per front-end (`tui`, `gui`).
     pub frontends: BTreeMap<String, toml::Table>,
 }
@@ -41,6 +49,10 @@ impl ProjectState {
     pub fn robot_command_picked(&self) -> bool {
         self.environment.as_deref() == Some(Path::new(ROBOT_COMMAND))
     }
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// A front-end's own state table, carried by `Command::SetFrontendState`.
@@ -111,7 +123,7 @@ const STATE_VERSION: u32 = 1;
 /// A temporary file next to `path` (`create_new`, so never another writer's),
 /// written, synced, then renamed over `path`; removed again when a step fails.
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
@@ -121,9 +133,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut attempt = 0u32;
     let (temp, mut file) = loop {
         let temp = parent.join(format!(".{name}.{}-{attempt}.tmp", std::process::id()));
+        // Owner-only: overrides can hold secrets (an API token for the tests).
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
+            .mode(0o600)
             .open(&temp)
         {
             Ok(file) => break (temp, file),
@@ -257,9 +271,21 @@ mod tests {
             environment: Some(PathBuf::from("/p/.venv/bin/python")),
             results_reset: true,
             collapsed: vec!["dir:tests/api".into()],
+            rerun_failed: 2,
+            overrides: crate::overrides::Overrides {
+                env: BTreeMap::from([("API_TOKEN".into(), "s3cret".into())]),
+                unset_env: ["HTTP_PROXY".to_string()].into(),
+                variables: BTreeMap::from([("ENV".into(), "staging".into())]),
+                loglevel: Some("DEBUG".into()),
+                split_log: Some(false),
+                include: vec!["smoke".into()],
+                listeners: vec!["Listener.py:arg".into()],
+                ..Default::default()
+            },
             frontends: BTreeMap::from([("tui".into(), tui)]),
         };
         let text = toml::to_string(&state).unwrap();
+        assert!(text.contains("[overrides.env]"), "{text}");
         assert_eq!(toml::from_str::<ProjectState>(&text).unwrap(), state);
     }
 }

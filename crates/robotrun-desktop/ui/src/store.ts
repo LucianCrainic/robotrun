@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type {
   ClientMessage,
   Command,
+  EnvEntryView,
   ProfileView,
   ProjectView,
   ResultsPatch,
@@ -9,9 +10,11 @@ import type {
   ServerMessage,
   SourceView,
   SuiteEnvironment,
+  SuiteProfile,
 } from "./protocol";
 
 import { onDisconnect, receiveSettings, usePrefs } from "./prefs";
+import { playRunSound } from "./sound";
 
 export type Tab = "details" | "console" | "results" | "history" | "log";
 
@@ -21,6 +24,17 @@ export interface Toast {
   error: boolean;
   at: number;
 }
+
+/** A message kept in the notification center (the title bar's bell). */
+export interface Notification {
+  id: number;
+  text: string;
+  error: boolean;
+  at: number;
+}
+
+/** Most notifications kept; older ones drop off. */
+const MAX_NOTIFICATIONS = 200;
 
 /** Most console lines a browser keeps (as many as the session). */
 const MAX_LOG = 5000;
@@ -38,30 +52,41 @@ interface Store {
   everConnected: boolean;
   projectVersion: number;
   project: ProjectView | null;
+  /** A test suite is open (else the welcome page shows). */
+  configured: boolean;
+  /** Browse buttons can open the system's chooser (the desktop app). */
+  canPick: boolean;
   s: Sections | null;
   seq: number;
   log: LogState;
   toasts: Toast[];
-  /** The newest notice, shown in the status bar. */
-  notice: { text: string; error: boolean } | null;
+  /** Every message this window showed, oldest first. */
+  notifications: Notification[];
+  /** Ids up to this one have been seen in the notification center. */
+  notificationsSeen: number;
   sources: Record<number, SourceView | null>;
   profiles: { last: string | null; list: ProfileView[] } | null;
   profilesError: string | null;
   suiteEnvironments: { path: string; list: SuiteEnvironment[] } | null;
   opening: string | null;
+  /** The next run's environment, when the overrides panel asked for it. */
+  runEnvironment: EnvEntryView[] | null;
 
   // View state: the browser's own, never sent to the session.
   focused: string | null;
   tab: Tab;
   runMarks: string[];
   envPicker: boolean;
-  /** Monitor mode (the wall dashboard) and the settings page; mirrored in
-   * the URL as `#monitor` and `#settings`. */
+  /** Monitor mode (the wall dashboard) and the settings pane, which floats
+   * above it or the workspace; mirrored in the URL as `#monitor` and
+   * `#settings`. */
   monitor: boolean;
   settings: boolean;
   /** Settings section shown (`#settings/layout`). */
   settingsSection: string;
   suitesSheet: boolean;
+  /** The suites sheet opens on a new suite's form. */
+  suitesSheetNew: boolean;
   /** Bumped to ask the explorer to scroll the focused row into view. */
   reveal: number;
 }
@@ -71,22 +96,27 @@ export const useStore = create<Store>(() => ({
   everConnected: false,
   projectVersion: 0,
   project: null,
+  configured: false,
+  canPick: false,
   s: null,
   seq: -1,
   log: { epoch: -1, base: 0, lines: [], pending: null },
   toasts: [],
-  notice: null,
+  notifications: [],
+  notificationsSeen: 0,
   sources: {},
   profiles: null,
   profilesError: null,
   suiteEnvironments: null,
   opening: null,
+  runEnvironment: null,
   focused: null,
   tab: "details",
   runMarks: [],
   envPicker: false,
   ...fromHash(),
   suitesSheet: false,
+  suitesSheetNew: false,
   reveal: 0,
 }));
 
@@ -96,12 +126,20 @@ const get = useStore.getState;
 let toastId = 0;
 export function toast(text: string, error = false) {
   const id = ++toastId;
+  const at = Date.now();
   set((state) => ({
     // The same text again replaces the older toast instead of stacking.
-    toasts: [...state.toasts.filter((t) => t.text !== text).slice(-3), { id, text, error, at: Date.now() }],
-    notice: { text, error },
+    toasts: [...state.toasts.filter((t) => t.text !== text).slice(-3), { id, text, error, at }],
+    notifications: [...state.notifications, { id, text, error, at }].slice(-MAX_NOTIFICATIONS),
   }));
-  if (!error) setTimeout(() => dismissToast(id), 4000);
+  if (!error) setTimeout(() => dismissToast(id), usePrefs.getState().toastSeconds * 1000);
+}
+/** Marks every notification so far as seen (the center was opened). */
+export function markNotificationsSeen() {
+  set((state) => ({ notificationsSeen: state.notifications.at(-1)?.id ?? state.notificationsSeen }));
+}
+export function clearNotifications() {
+  set((state) => ({ notifications: [], notificationsSeen: state.notifications.at(-1)?.id ?? state.notificationsSeen }));
 }
 export function dismissToast(id: number) {
   set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) }));
@@ -129,7 +167,10 @@ export function connect() {
     socket = null;
     pendingProject = null;
     onDisconnect();
-    set({ connected: false, seq: -1 });
+    for (const answer of saves.values()) answer(LOST);
+    saves.clear();
+    // Still opening, the server says so again on reconnect.
+    set({ connected: false, seq: -1, opening: null });
     // Back off up to 3 s; the server may be restarting.
     setTimeout(connect, Math.min(3000, 250 * 2 ** retry++));
   };
@@ -140,6 +181,51 @@ export function send(message: ClientMessage) {
 }
 export function command(command: Command) {
   send({ type: "command", command });
+}
+/** Ask for a run: its review opens first, or the run starts at once when the
+ * user turned the review off. The core keeps the review open when the run
+ * cannot start, so a problem still shows. */
+export function reviewRun(review: Extract<Command, { kind: `review${string}` }>) {
+  command(review);
+  if (!usePrefs.getState().reviewRuns) command({ kind: "confirmRun" });
+}
+
+const picks = new Map<string, (path: string | null) => void>();
+let pickId = 0;
+/** The system's chooser (desktop app only): a folder or a file, `null` when
+ * cancelled. A second request before the first is answered replaces it. */
+export function pickPath(directory: boolean, title: string, start?: string | null): Promise<string | null> {
+  const purpose = `pick-${++pickId}`;
+  for (const resolve of picks.values()) resolve(null);
+  picks.clear();
+  return new Promise((resolve) => {
+    picks.set(purpose, resolve);
+    send({ type: "pickPath", purpose, directory, title, start: start ?? null });
+  });
+}
+
+const LOST = "The connection to RobotRun was lost. Try again.";
+const saves = new Map<string, (error: string | null) => void>();
+/** Save a test suite; resolves to why it was not saved, or `null`. Every
+ * window gets the answer, so the request's id is unique across them. */
+export function saveSuite(editing: string | null, profile: SuiteProfile): Promise<string | null> {
+  if (socket?.readyState !== WebSocket.OPEN) return Promise.resolve(LOST);
+  const request = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  return new Promise((resolve) => {
+    saves.set(request, resolve);
+    send({ type: "saveProfile", request, editing, profile });
+  });
+}
+
+/** The dialog in front, if any. The session's prompts come first: they block
+ * the session. */
+export function frontDialog(state: Store): "cancel" | "delete" | "review" | "environment" | "suites" | null {
+  const dialogs = state.s?.dialogs;
+  if (dialogs?.cancelPrompt) return "cancel";
+  if (dialogs?.pendingDelete) return "delete";
+  if (dialogs?.review) return "review";
+  if (state.envPicker) return "environment";
+  return state.suitesSheet ? "suites" : null;
 }
 
 function receive(message: ServerMessage) {
@@ -161,6 +247,8 @@ function receive(message: ServerMessage) {
         set({
           project: next.project,
           projectVersion: next.version,
+          configured: next.configured,
+          canPick: next.canPick,
           sources: {},
           s: message.sections as Sections,
           seq: message.seq,
@@ -194,9 +282,21 @@ function receive(message: ServerMessage) {
     case "profiles":
       set({ profiles: message.profiles, profilesError: message.error ?? null });
       break;
+    case "picked": {
+      const resolve = picks.get(message.purpose);
+      picks.delete(message.purpose);
+      resolve?.(message.path);
+      break;
+    }
     case "suiteEnvironments":
       set({ suiteEnvironments: { path: message.path, list: message.list } });
       break;
+    case "profileSaved": {
+      const answer = saves.get(message.request);
+      saves.delete(message.request);
+      answer?.(message.error);
+      break;
+    }
     case "opening":
       set({ opening: message.name });
       break;
@@ -204,12 +304,14 @@ function receive(message: ServerMessage) {
       receiveSettings(message.settings, message.from ?? undefined, message.error);
       break;
     case "runStarted":
-      set((state) => ({ tab: usePrefs.getState().autoConsole ? "console" : state.tab, runMarks: [] }));
+      set((state) => ({ tab: usePrefs.getState().runStartView === "stay" ? state.tab : "console", runMarks: [] }));
+      if (usePrefs.getState().runStartView === "monitor") setView({ monitor: true });
       break;
     case "runEnded":
       set((state) => ({
         tab: state.tab === "console" && usePrefs.getState().autoResults ? "results" : state.tab,
       }));
+      announceRunEnd();
       break;
     case "showOutput":
       set({ tab: "console" });
@@ -217,10 +319,26 @@ function receive(message: ServerMessage) {
     case "promptEnvironment":
       set({ envPicker: true });
       break;
+    case "runEnvironment":
+      set({ runEnvironment: message.entries });
+      break;
     case "resync":
       socket?.close();
       break;
   }
+}
+
+/** The end-of-run sound, once the verdict has arrived: the state follows
+ * `runEnded`, and an automatic rerun may start right away (then the last one
+ * announces the end). */
+function announceRunEnd() {
+  setTimeout(() => {
+    const run = get().s?.run;
+    const { runSound } = usePrefs.getState();
+    if (!run || run.active || run.verdict === "cancelled") return;
+    const passed = run.verdict === "passed";
+    if (runSound === "always" || (runSound === "failures" && !passed)) playRunSound(passed);
+  }, 400);
 }
 
 function receiveLog(
@@ -252,25 +370,26 @@ function receiveLog(
 
 // ---- helpers ----
 
-/** The full-page views the URL names: `#monitor`, `#settings[/section]`. */
+/** The views the URL names: `#monitor`, `#settings[/section]`. */
 function fromHash() {
   const [page, section] = location.hash.slice(1).split("/");
   return { monitor: page === "monitor", settings: page === "settings", settingsSection: section || "appearance" };
 }
 
 export function setView(partial: Partial<Store>) {
-  // Monitor and settings are pages of their own: one at a time.
-  if (partial.monitor) partial = { ...partial, settings: false };
-  if (partial.settings) partial = { ...partial, monitor: false };
   set(partial);
   if (partial.monitor !== undefined || partial.settings !== undefined || partial.settingsSection !== undefined) {
     const { monitor, settings, settingsSection } = get();
-    const hash = monitor ? "#monitor" : settings ? `#settings/${settingsSection}` : "";
+    const hash = settings ? `#settings/${settingsSection}` : monitor ? "#monitor" : "";
     if (location.hash !== hash) history.replaceState(null, "", `${location.pathname}${location.search}${hash}`);
   }
 }
 
-window.addEventListener("hashchange", () => set(fromHash()));
+window.addEventListener("hashchange", () => {
+  const { monitor, ...rest } = fromHash();
+  // Settings open above the monitor: it stays.
+  set(rest.settings ? rest : { monitor, ...rest });
+});
 
 export function focusNode(key: string | null, reveal = false) {
   set((state) => ({ focused: key, reveal: reveal ? state.reveal + 1 : state.reveal }));
@@ -379,7 +498,7 @@ export function timestamp(ms: number | null | undefined): string {
   if (!ms) return "—";
   const d = new Date(ms);
   const p = (n: number) => n.toString().padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${timeOfDay(d, true)}`;
 }
 
 export function ago(ms: number | null | undefined, now = Date.now()): string {
@@ -402,11 +521,18 @@ export function coarse(ms: number): string {
   return `${Math.floor(minutes / 60)}h ${(minutes % 60).toString().padStart(2, "0")}m`;
 }
 
+/** The time of day, as the user reads it: `14:05`, or `2:05 pm`. */
+function timeOfDay(d: Date, seconds: boolean) {
+  const p = (n: number) => n.toString().padStart(2, "0");
+  const rest = `${p(d.getMinutes())}${seconds ? `:${p(d.getSeconds())}` : ""}`;
+  if (usePrefs.getState().timeFormat === "24h") return `${p(d.getHours())}:${rest}`;
+  return `${d.getHours() % 12 || 12}:${rest} ${d.getHours() < 12 ? "am" : "pm"}`;
+}
+
 /** `HH:MM` local time, with the day when it is not today. */
 export function clock(ms: number, seconds = false): string {
   const d = new Date(ms);
-  const p = (n: number) => n.toString().padStart(2, "0");
-  const time = `${p(d.getHours())}:${p(d.getMinutes())}${seconds ? `:${p(d.getSeconds())}` : ""}`;
+  const time = timeOfDay(d, seconds);
   const today = new Date();
   if (d.toDateString() === today.toDateString()) return time;
   return `${d.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;

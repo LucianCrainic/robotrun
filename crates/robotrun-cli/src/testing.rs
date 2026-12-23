@@ -304,3 +304,29 @@ pub fn statuses(app: &mut App, tests: &[(&str, Status)]) {
     app.flashes.clear();
     app.finished_at = None;
 }
+
+/// `count` runs of the project in progress, as discovery finds them at
+/// startup: the newest is being adopted, the others are listed.
+pub fn live_runs(app: &mut App, count: usize) {
+    use robotrun_core::execution::live::{LiveRun, LiveState, Manifest};
+    let runs = (0..count)
+        .map(|n| {
+            let id = format!("run-20261221-10000{n}-0001");
+            LiveRun {
+                dir: app.session.project().root.join(".robotrun").join(&id),
+                manifest: Some(Box::new(Manifest {
+                    id: id.clone(),
+                    label: format!("Selected tests · run {n}"),
+                    started_unix_ms: 1_797_000_000_000 - n as u64 * 60_000,
+                    ..Manifest::default()
+                })),
+                id,
+                state: LiveState::Running,
+            }
+        })
+        .collect();
+    app.handle(
+        robotrun_core::protocol::CoreEvent::LiveRuns(Ok(runs)),
+        Instant::now(),
+    );
+}

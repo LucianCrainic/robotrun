@@ -392,6 +392,7 @@ fn header_parts(
         format!(" {} robotrun", icons.logo),
         theme::special(),
     )];
+    left.extend(build_badge(level));
     if level < 9 {
         let name = (project.root.file_name())
             .map(|name| name.to_string_lossy().into_owned())
@@ -425,6 +426,25 @@ fn header_parts(
         vec![]
     };
     (left, chip, run_state(app, level))
+}
+
+/// Which build is running, after the logo: ` DEV ` on a development build
+/// (kept until the very last level, so a dev build is never mistaken for a
+/// release), then the version, which goes early when room is short.
+fn build_badge(level: u8) -> Vec<Span<'static>> {
+    use robotrun_core::build;
+    let mut spans = vec![];
+    if build::is_dev() && level + 1 < HEADER_LEVELS {
+        spans.push(Span::raw(" "));
+        spans.push(theme::pill("DEV", theme::YELLOW));
+    }
+    if level < 3 {
+        spans.push(Span::styled(
+            format!(" v{}", build::VERSION_LABEL),
+            theme::muted(),
+        ));
+    }
+    spans
 }
 
 /// `⬢ .venv · RF 7.1.1 · project`: what a run uses now.
@@ -507,7 +527,16 @@ fn run_state(app: &App, level: u8) -> Vec<Span<'static>> {
     if session.run().active() {
         let elapsed = session.elapsed(now);
         let done = pass + fail + skip;
-        let mut spans = vec![Span::styled(theme::spinner(elapsed), theme::accent())];
+        let mut spans = vec![];
+        // An automatic rerun of failures says which one it is.
+        let attempt = session.rerun_attempt();
+        if attempt > 0 && level < 8 {
+            spans.push(Span::styled(
+                format!("rerun {attempt}/{}  ", session.rerun_failed().max(attempt)),
+                theme::bold(theme::SKIP),
+            ));
+        }
+        spans.push(Span::styled(theme::spinner(elapsed), theme::accent()));
         let gauge = match level {
             0..3 => 16,
             3..5 => 8,
@@ -587,7 +616,7 @@ fn run_state(app: &App, level: u8) -> Vec<Span<'static>> {
 }
 
 /// `━━━━━━╸──────`: done tests split by status hue, then what is left.
-fn gauge_spans(
+pub fn gauge_spans(
     (pass, fail, skip): (usize, usize, usize),
     planned: usize,
     width: usize,
@@ -726,6 +755,7 @@ pub fn mode_color(mode: &str) -> ratatui::style::Color {
         "SOURCE" | "HELP" => theme::CYAN,
         "OUTPUT" => theme::PASS,
         "HISTORY" => theme::MAGENTA,
+        "MONITOR" => theme::INFO,
         "REVIEW" | "FILTERS" | "SEARCH" | "ENVIRONMENT" => theme::KEY,
         _ => theme::accent_color(),
     }

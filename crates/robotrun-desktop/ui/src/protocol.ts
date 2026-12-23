@@ -83,19 +83,30 @@ export interface Sections {
     exitCode: number | null;
     resultError: string | null;
     label: string;
+    /** Automatic reruns of failures (0: off), and which rerun this run is (0: none). */
+    rerunFailed: number;
+    rerunAttempt: number;
     viewingActive: boolean;
     viewedId: string | null;
     resultsReset: boolean;
     refreshing: boolean;
     command: string | null;
     artifacts: { id: string; dir: string; log: boolean; report: boolean } | null;
+    /** A run reconnected to after RobotRun was closed: whether this window records it, and whether it had ended. */
+    adopted: { owner: boolean; ended: boolean } | null;
+    /** A run found at startup is being reconnected to. */
+    adopting: boolean;
   };
   dialogs: {
     review: Review | null;
     cancelPrompt: { quit: boolean } | null;
     pendingDelete: string[] | null;
   };
-  history: { entries: HistoryEntry[] };
+  history: {
+    entries: HistoryEntry[];
+    /** Other runs of the project still in progress, which `attachRun` watches. */
+    live: LiveRunView[];
+  };
   environments: {
     list: EnvironmentView[];
     current:
@@ -105,6 +116,69 @@ export interface Sections {
     warning: string | null;
     scanning: boolean;
   };
+  overrides: OverridesSection;
+}
+
+export interface LiveRunView {
+  id: string;
+  label: string | null;
+  startedMs: number | null;
+}
+
+export type OverrideScope = "persistent" | "run";
+
+/** One layer of execution overrides (core `overrides::Overrides`); every
+ * field may be missing. Sensitive values arrive as `MASK` and may be sent
+ * back as `MASK` to keep them. */
+export interface Overrides {
+  env?: Record<string, string>;
+  unsetEnv?: string[];
+  variables?: Record<string, string>;
+  loglevel?: string | null;
+  logTitle?: string | null;
+  reportTitle?: string | null;
+  splitLog?: boolean | null;
+  include?: string[];
+  exclude?: string[];
+  pythonpath?: string[];
+  listeners?: string[];
+  extraArgs?: string[];
+}
+
+/** How the host shows a hidden value. */
+export const MASK = "••••••";
+
+export interface SettingRow {
+  key: string;
+  label: string;
+  base: string[];
+  persistent: string[];
+  run: string[];
+  effective: string[];
+  /** Lists extend the layers below; single values: the highest layer wins. */
+  list: boolean;
+}
+
+export interface OverridesSection {
+  persistent: Overrides;
+  run: Overrides;
+  counts: { persistent: number; run: number };
+  /** The run layer the active run took, while it runs. */
+  active: Overrides | null;
+  settings: SettingRow[];
+}
+
+/** One variable of the next run's environment (`runEnvironment`). */
+export interface EnvEntryView {
+  name: string;
+  /** What the run gets; `null`: removed. */
+  value: string | null;
+  inherited: string | null;
+  origin: "inherited" | "persistent" | "run" | "managed";
+  /** This layer's change; `value: null` unsets. */
+  persistent: { value: string | null } | null;
+  run: { value: string | null } | null;
+  sensitive: boolean;
 }
 
 export interface TestResultView {
@@ -137,6 +211,8 @@ export type Review =
       cwd: string;
       outputDir: string;
       virtualEnv: string | null;
+      /** Environment overrides of this run (`value: null` unsets). */
+      env: { name: string; value: string | null }[];
     }
   | { ok: false; target: string | null; error: string };
 
@@ -195,6 +271,13 @@ export interface ProfileView {
   open: boolean;
 }
 
+/** A test suite as it is saved; without `python`, its environment is detected. */
+export interface SuiteProfile {
+  name: string;
+  root: string;
+  python?: string;
+}
+
 export interface SuiteEnvironment {
   name: string;
   source: string;
@@ -202,19 +285,32 @@ export interface SuiteEnvironment {
 }
 
 export type ServerMessage =
-  | { type: "project"; version: number; project: ProjectView }
+  | {
+      type: "project";
+      version: number;
+      project: ProjectView;
+      /** A test suite is open; else the project is an empty placeholder. */
+      configured: boolean;
+      /** The server can show a native file and folder chooser. */
+      canPick: boolean;
+    }
+  | { type: "picked"; purpose: string; path: string | null }
   | { type: "state"; seq: number; full?: boolean; sections: Partial<Sections> & { resultsPatch?: ResultsPatch } }
   | { type: "log"; epoch: number; from: number; lines: [boolean, string][]; pending: [boolean, string] | null }
   | { type: "toast"; text: string; error: boolean }
   | { type: "source"; source: SourceView | null }
   | { type: "profiles"; profiles: { last: string | null; list: ProfileView[] } | null; error?: string }
   | { type: "suiteEnvironments"; path: string; list: SuiteEnvironment[] }
-  | { type: "opening"; name: string }
+  /** `null`: it could not be opened, and nothing is opening any more. */
+  | { type: "opening"; name: string | null }
+  /** Answers `saveProfile`; `error` is why the suite was not saved. */
+  | { type: "profileSaved"; request: string; error: string | null }
   | { type: "settings"; settings: unknown; from?: string | null; error?: string }
   | { type: "runStarted" }
   | { type: "runEnded" }
   | { type: "showOutput" }
   | { type: "promptEnvironment" }
+  | { type: "runEnvironment"; entries: EnvEntryView[] }
   | { type: "resync" };
 
 /** A core `Command` (camelCase `kind`, see wire.rs). */
@@ -239,9 +335,14 @@ export type Command =
   | { kind: "reviewNode"; key: string }
   | { kind: "reviewResult"; index: number }
   | { kind: "reviewFailed" }
+  | { kind: "reviewProject" }
   | { kind: "reviewLastRun" }
   | { kind: "closeReview" }
   | { kind: "confirmRun" }
+  | { kind: "setRerunFailed"; attempts: number }
+  | { kind: "setOverrides"; scope: OverrideScope; overrides: Overrides }
+  | { kind: "resetOverrides"; scope: OverrideScope | null }
+  | { kind: "attachRun"; id: string }
   | { kind: "requestCancel" }
   | { kind: "confirmCancel" }
   | { kind: "dismissCancel" }
@@ -265,8 +366,10 @@ export type ClientMessage =
   | { type: "openProject"; path: string; python?: string | null }
   | { type: "setScope"; scope: Scope }
   | { type: "profiles" }
-  | { type: "saveProfile"; editing: string | null; profile: { name: string; root: string; python?: string } }
+  | { type: "saveProfile"; request: string; editing: string | null; profile: SuiteProfile }
   | { type: "removeProfile"; name: string }
   | { type: "discoverEnvironments"; path: string }
+  | { type: "pickPath"; purpose: string; directory: boolean; title: string; start?: string | null }
   | { type: "settings" }
+  | { type: "runEnvironment" }
   | { type: "saveSettings"; settings: unknown; from: string };

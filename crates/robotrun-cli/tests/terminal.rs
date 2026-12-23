@@ -199,7 +199,7 @@ fn quitting_with_ctrl_c_during_a_run_reaps_the_engine() {
 }
 
 #[test]
-fn a_terminating_signal_during_a_run_reaps_the_engine_and_restores_the_terminal() {
+fn a_terminating_signal_during_a_run_leaves_it_running_for_the_next_robotrun() {
     for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
         let engine = FakeEngine::new();
         let mut pty = Pty::open();
@@ -218,12 +218,26 @@ fn a_terminating_signal_during_a_run_reaps_the_engine_and_restores_the_terminal(
         // The conventional status of a signal handled, not a death by it.
         assert_eq!(status.signal(), None, "{signal}: {status:?}");
         assert_eq!(status.code(), Some(128 + signal), "{status:?}");
-        // The run's process group is gone (Robot runs in a group of its own,
-        // so nothing else would ever stop it).
-        pty.wait_until(Duration::from_secs(3), "the engine to be reaped", || {
-            (!alive(pid) && unsafe { libc::kill(-pid, 0) } != 0).then_some(())
-        });
         assert_restored(&before, &pty.termios());
+        // The run goes on in a session of its own (ADR 0003 D6) ...
+        assert!(alive(pid), "{signal}: the run was stopped");
+
+        // ... and the next RobotRun reconnects to it, and can stop it.
+        let mut pty = Pty::open();
+        let mut child = engine.launch(&pty);
+        pty.wait_screen(Duration::from_secs(15), "the reconnection", |screen| {
+            screen.text().contains("Reconnected")
+        });
+        pty.send(b"q");
+        pty.wait_screen(Duration::from_secs(5), "the stop dialog", |screen| {
+            screen.text().contains("leave it running")
+        });
+        pty.send(b"\r");
+        let status = pty.wait_exit(&mut child, Duration::from_secs(15));
+        assert_eq!(status.code(), Some(0), "{status:?}");
+        pty.wait_until(Duration::from_secs(3), "the engine to be reaped", || {
+            (!alive(pid)).then_some(())
+        });
     }
 }
 

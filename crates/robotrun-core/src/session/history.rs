@@ -259,10 +259,15 @@ impl Session {
         };
         let id = id.to_string_lossy().into_owned();
         let counts = results.as_deref().map(counts_of);
+        let adoption = self.run.adoption.clone();
         let meta = RunMeta {
             format: SIDECAR_FORMAT,
             start: String::new(),
-            start_unix_ms: 0,
+            // An adopted run's start is known; a run of this session's is
+            // stamped by the engine.
+            start_unix_ms: adoption
+                .as_ref()
+                .map_or(0, |adoption| adoption.started_unix_ms),
             elapsed_ms: Some(u64::try_from(self.run.elapsed.as_millis()).unwrap_or(u64::MAX)),
             exit_code: self.run.exit_code,
             verdict: verdict_name(self.run.verdict()).to_owned(),
@@ -276,8 +281,13 @@ impl Session {
             pinned: false,
             counts,
             // Selecting is locked during a run: this is the run's environment.
-            environment: self.run_env_record(),
+            environment: match &adoption {
+                Some(adoption) => adoption.environment.clone(),
+                None => self.run_env_record(),
+            },
         };
+        // Only the run's owner records it (ADR 0003 D4).
+        let records = adoption.as_ref().is_none_or(|adoption| adoption.owner);
         let dir = plan.output_dir.clone();
         let entry = HistoryEntry {
             id: id.clone(),
@@ -295,7 +305,9 @@ impl Session {
         self.history.retain(|entry| entry.id != id);
         self.history.insert(0, entry);
         fill_missing_sources(&mut self.history);
-        self.unrecorded.insert(id.clone());
+        if records {
+            self.unrecorded.insert(id.clone());
+        }
         self.viewed = Some(ViewedRun::new(
             id,
             results.unwrap_or_default(),
@@ -303,7 +315,7 @@ impl Session {
         ));
         self.view_live = false;
         let mut effects = vec![];
-        if self.history_enabled {
+        if self.history_enabled && records {
             effects.push(Effect::RecordRun {
                 dir,
                 meta: Box::new(meta),
@@ -409,9 +421,38 @@ impl Session {
     }
 
     fn merge_runs(&mut self, ids: &[String]) -> Vec<Effect> {
-        if self.run.active() {
+        if self.busy() {
             return vec![Effect::Notify(Notice::RunAlreadyActive), Effect::ShowOutput];
         }
+        let Some((count, plan)) = self.plan_merge(ids) else {
+            return notify(Notice::MergeNeedsTwoRuns);
+        };
+        let target = Some(RunTarget {
+            label: format!("merge of {count} runs"),
+            ids: HashSet::new(),
+            record: None,
+        });
+        let (plan, notice) = match plan {
+            Ok(plan) => (Ok(plan), Notice::Review { tests: 0 }),
+            Err(error) => {
+                let error = format!("{error:#}");
+                (
+                    Err(ReviewBlocked::Plan(error.clone())),
+                    Notice::PlanFailed { error },
+                )
+            }
+        };
+        self.review = Some(Review { target, plan });
+        notify(notice)
+    }
+
+    /// A `rebot --merge` plan of the readable runs among `ids` and how many
+    /// they are; `None` with fewer than two. Shared by `MergeRuns` and the
+    /// merge that ends a chain of automatic reruns.
+    pub(super) fn plan_merge(
+        &self,
+        ids: &[String],
+    ) -> Option<(usize, anyhow::Result<ExecutionPlan>)> {
         let mut seen = HashSet::new();
         let sources: Vec<&HistoryEntry> = (ids.iter())
             .filter(|id| seen.insert(id.as_str()))
@@ -419,13 +460,8 @@ impl Session {
             .filter(|entry| unavailable(entry).is_none())
             .collect();
         if sources.len() < 2 {
-            return notify(Notice::MergeNeedsTwoRuns);
+            return None;
         }
-        let target = Some(RunTarget {
-            label: format!("merge of {} runs", sources.len()),
-            ids: HashSet::new(),
-            record: None,
-        });
         // The program a run would use now: an environment's python, else
         // `--python`, else the robot command (`rebot` beside it).
         let (program, python, virtual_env) = self.run_program();
@@ -441,18 +477,7 @@ impl Session {
             plan.virtual_env = virtual_env;
             Ok(plan)
         });
-        let (plan, notice) = match plan {
-            Ok(plan) => (Ok(plan), Notice::Review { tests: 0 }),
-            Err(error) => {
-                let error = format!("{error:#}");
-                (
-                    Err(ReviewBlocked::Plan(error.clone())),
-                    Notice::PlanFailed { error },
-                )
-            }
-        };
-        self.review = Some(Review { target, plan });
-        notify(notice)
+        Some((sources.len(), plan))
     }
 
     fn toggle_pin(&mut self, id: &str) -> Vec<Effect> {

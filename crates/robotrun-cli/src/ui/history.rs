@@ -170,6 +170,21 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     if area.is_empty() {
         return;
     }
+    // Runs in progress elsewhere, or a reconnected run: one line on top.
+    let area = match super::overrides::history_banner(app) {
+        Some(banner) if area.height > 4 => {
+            frame.render_widget(
+                Paragraph::new(chrome_truncated(banner, usize::from(area.width))),
+                Rect { height: 1, ..area },
+            );
+            Rect {
+                y: area.y + 1,
+                height: area.height - 1,
+                ..area
+            }
+        }
+        _ => area,
+    };
     let entries = app.session.history().len();
     if entries == 0 {
         chrome::empty(frame, area, "No runs yet", Some(("r", "reviews a run")));
@@ -636,7 +651,8 @@ fn result_items<'a>(app: &App, entry: &'a HistoryEntry, width: usize) -> Vec<Ite
                 items.push(Item::Suite(suite));
                 for test in tests {
                     items.push(Item::Test(test));
-                    for text in message_lines(&test.message, width.saturating_sub(4)) {
+                    let plain = robotrun_core::execution::results::plain_message(&test.message);
+                    for text in message_lines(&plain, width.saturating_sub(4)) {
                         items.push(Item::Message(text, test.status));
                     }
                 }
@@ -1043,6 +1059,21 @@ pub fn delete_confirm(frame: &mut Frame<'_>, app: &mut App, ids: &[String], scre
     chrome::scrollbar(frame, list, scroll, body_rows, total, true);
     foot.drain(..foot.len() - foot_rows);
     frame.render_widget(Paragraph::new(foot), rows(room - foot_rows, foot_rows));
+}
+
+/// `line` cut to `room` columns.
+fn chrome_truncated(line: Line<'static>, room: usize) -> Line<'static> {
+    let mut left = room;
+    let mut spans = vec![];
+    for span in line.spans {
+        if left == 0 {
+            break;
+        }
+        let text = super::chrome::truncate(&span.content, left);
+        left = left.saturating_sub(Span::raw(text.as_str()).width());
+        spans.push(Span::styled(text, span.style));
+    }
+    Line::from(spans)
 }
 
 #[cfg(test)]

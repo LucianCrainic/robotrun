@@ -1,18 +1,28 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { CircleCheck, FolderOpen, Package, Pencil, Plus, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
+import { CircleCheck, FolderOpen, Package, Plus, RefreshCw, RotateCcw, TriangleAlert } from "lucide-react";
+import { attemptsLabel } from "./Toolbar";
 import type { ProfileView } from "../protocol";
-import { command, plural, send, setView, timestamp, useStore } from "../store";
+import { SuiteForm, SuiteList } from "./Suites";
+import { command, frontDialog, plural, send, setView, timestamp, useStore } from "../store";
+import { keyLabel } from "../keys";
 
-function Sheet(props: { children: ReactNode; width?: number; onClose: () => void }) {
+function Sheet(props: {
+  children: ReactNode;
+  width?: number;
+  onClose: () => void;
+  /** It holds typed text: a click beside it does not throw that away. */
+  keep?: boolean;
+}) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") props.onClose();
+      // The settings pane, when open, is above the sheet and closes first.
+      if (event.key === "Escape" && !event.defaultPrevented && !useStore.getState().settings) props.onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [props]);
   return (
-    <div className="scrim" onMouseDown={(event) => event.target === event.currentTarget && props.onClose()}>
+    <div className="scrim" onMouseDown={(event) => event.target === event.currentTarget && !props.keep && props.onClose()}>
       <div className="sheet" role="dialog" aria-modal style={props.width ? { width: `min(${props.width}px, calc(100vw - 40px))` } : undefined}>
         {props.children}
       </div>
@@ -21,16 +31,21 @@ function Sheet(props: { children: ReactNode; width?: number; onClose: () => void
 }
 
 export function Sheets() {
-  const s = useStore((s) => s.s)!;
-  const envPicker = useStore((s) => s.envPicker);
-  const suites = useStore((s) => s.suitesSheet);
-  // The session's prompts come first: they block the session.
-  if (s.dialogs.cancelPrompt) return <CancelSheet />;
-  if (s.dialogs.pendingDelete) return <DeleteSheet ids={s.dialogs.pendingDelete} />;
-  if (s.dialogs.review) return <ReviewSheet />;
-  if (envPicker) return <EnvironmentSheet />;
-  if (suites) return <SuitesSheet />;
-  return null;
+  const pendingDelete = useStore((s) => s.s!.dialogs.pendingDelete);
+  switch (useStore(frontDialog)) {
+    case "cancel":
+      return <CancelSheet />;
+    case "delete":
+      return <DeleteSheet ids={pendingDelete!} />;
+    case "review":
+      return <ReviewSheet />;
+    case "environment":
+      return <EnvironmentSheet />;
+    case "suites":
+      return <SuitesSheet />;
+    default:
+      return null;
+  }
 }
 
 function ReviewSheet() {
@@ -66,6 +81,20 @@ function ReviewSheet() {
                   </span>
                   {!review.target && <span className="chip">Scope: {review.scopeLabel}</span>}
                   {review.filterExpression && <span className="chip">Tags: {review.filterExpression}</span>}
+                  <label className="chip rerun-chip" title="Rerun the failed tests automatically when the run ends">
+                    <RotateCcw size={11} />
+                    Rerun failures
+                    <select
+                      value={s.run.rerunFailed}
+                      onChange={(event) => command({ kind: "setRerunFailed", attempts: Number(event.target.value) })}
+                    >
+                      {[0, 1, 2, 3].map((n) => (
+                        <option key={n} value={n}>
+                          {attemptsLabel(n).toLowerCase()}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </>
               )}
               <span className="chip">
@@ -85,6 +114,16 @@ function ReviewSheet() {
                 })}
               </ol>
             )}
+            {review.env.length > 0 && (
+              <>
+                <div className="section-label">ENVIRONMENT OVERRIDES</div>
+                <div className="cmd">
+                  {review.env.map(({ name, value }) => (
+                    <div key={name}>{value === null ? `unset ${name}` : `${name}=${value}`}</div>
+                  ))}
+                </div>
+              </>
+            )}
             <div className="section-label">COMMAND</div>
             <div className="cmd">{review.command}</div>
             <div style={{ fontSize: "var(--text-xs)", color: "var(--muted)" }}>
@@ -103,7 +142,7 @@ function ReviewSheet() {
           Close
         </button>
         <button className="btn primary" disabled={!review.ok} autoFocus onClick={() => command({ kind: "confirmRun" })}>
-          {merge ? "Merge" : "Run"} <span className="kbd" style={{ color: "inherit", borderColor: "currentColor" }}>⌘↩</span>
+          {merge ? "Merge" : "Run"} <span className="kbd" style={{ color: "inherit", borderColor: "currentColor" }}>{keyLabel("mod+enter")}</span>
         </button>
       </footer>
     </Sheet>
@@ -250,56 +289,47 @@ function EnvironmentSheet() {
 }
 
 function SuitesSheet() {
-  const profiles = useStore((s) => s.profiles);
-  const error = useStore((s) => s.profilesError);
   const project = useStore((s) => s.project)!;
-  const active = useStore((s) => s.s!.run.active);
-  const [editing, setEditing] = useState<ProfileView | "new" | null>(null);
+  const configured = useStore((s) => s.configured);
+  const profiles = useStore((s) => s.profiles);
+  const initial = useStore((s) => s.suitesSheetNew);
+  const [editing, setEditing] = useState<ProfileView | "new" | null>(initial ? "new" : null);
   const [path, setPath] = useState("");
-  const close = () => setView({ suitesSheet: false });
-  if (editing) return <ProfileEditor editing={editing} onDone={() => setEditing(null)} />;
+  const active = useStore((s) => s.s!.run.active);
+  const close = () => setView({ suitesSheet: false, suitesSheetNew: false });
   const list = profiles?.list ?? [];
   const saved = list.some((p) => p.open);
+  if (editing) {
+    const existing = editing === "new" ? null : editing;
+    return (
+      <Sheet width={680} onClose={close} keep>
+        <header>
+          <h3>{existing ? `Edit ${existing.name}` : "New test suite"}</h3>
+          <p>A suite folder and the Python environment that runs it.</p>
+        </header>
+        <div className="body">
+          <SuiteForm
+            editing={existing}
+            initial={editing === "new" && !saved && configured && !initial ? { name: project.name, root: project.root } : undefined}
+            autoFocus
+            onDone={() => (initial ? close() : setEditing(null))}
+            onOpened={close}
+          />
+        </div>
+      </Sheet>
+    );
+  }
   return (
-    <Sheet width={680} onClose={close}>
+    <Sheet width={720} onClose={close}>
       <header>
         <h3>Test suites</h3>
-        <p>Saved suite folders and the Python that runs each. Shared with the desktop app.</p>
+        <p>Your suite folders and the Python environment that runs each.</p>
       </header>
       <div className="body">
-        {error && <span className="chip error">{error}</span>}
         {list.length === 0 && <div style={{ color: "var(--muted)" }}>No saved test suites yet.</div>}
-        {list.map((p) => (
-          <div key={p.name} className={`option ${p.open ? "on" : ""}`} style={{ cursor: "default" }}>
-            <span className={`dot ${p.problem ? "role-fail" : p.open ? "role-running" : "role-idle"} role-dot`} />
-            <div className="main">
-              <div style={{ fontWeight: 600, display: "flex", gap: 8, alignItems: "center" }}>
-                {p.name} {p.open && <span className="badge role-running" style={{ minWidth: 0 }}>OPEN</span>}
-              </div>
-              <div className="sub mono">{p.root}</div>
-              <div className="sub">Python: {p.pythonLabel ?? "Auto-detect ([environments])"}</div>
-              {p.problem && <div className="sub" style={{ color: "var(--fail)" }}>{p.problem}</div>}
-            </div>
-            <button
-              className="btn sm"
-              disabled={!!p.problem || active}
-              onClick={() => {
-                send({ type: "openProject", path: p.root, python: p.python });
-                close();
-              }}
-            >
-              {p.open ? "Reopen" : "Open"}
-            </button>
-            <button className="icon-btn" title="Edit" onClick={() => setEditing(p)}>
-              <Pencil size={14} />
-            </button>
-            <button className="icon-btn" title="Forget this test suite" onClick={() => send({ type: "removeProfile", name: p.name })}>
-              <Trash2 size={14} />
-            </button>
-          </div>
-        ))}
+        <SuiteList onEdit={setEditing} onOpen={close} />
         <div className="form-row" style={{ marginTop: 6 }}>
-          <label>Open a folder</label>
+          <label>Open a folder without saving it</label>
           <div style={{ display: "flex", gap: 6 }}>
             <div className="field" style={{ flex: 1 }}>
               <FolderOpen size={14} />
@@ -308,7 +338,7 @@ function SuitesSheet() {
                 value={path}
                 onChange={(event) => setPath(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter" && path.trim()) {
+                  if (event.key === "Enter" && path.trim() && !active) {
                     send({ type: "openProject", path: path.trim() });
                     close();
                   }
@@ -329,13 +359,8 @@ function SuitesSheet() {
         </div>
       </div>
       <footer>
-        {!saved && (
-          <button
-            className="btn ghost left"
-            onClick={() =>
-              setEditing({ name: project.name, root: project.root, python: null, pythonLabel: null, problem: null, open: true })
-            }
-          >
+        {!saved && configured && (
+          <button className="btn ghost left" onClick={() => setEditing("new")}>
             Save the open project
           </button>
         )}
@@ -344,99 +369,6 @@ function SuitesSheet() {
         </button>
         <button className="btn primary" onClick={() => setEditing("new")}>
           <Plus size={14} /> New test suite
-        </button>
-      </footer>
-    </Sheet>
-  );
-}
-
-function ProfileEditor({ editing, onDone }: { editing: ProfileView | "new"; onDone: () => void }) {
-  const existing = editing === "new" ? null : editing;
-  const isSaved = useStore((s) => s.profiles?.list.some((p) => p.name === existing?.name) ?? false);
-  const [name, setName] = useState(existing?.name ?? "");
-  const [root, setRoot] = useState(existing?.root ?? "");
-  const [python, setPython] = useState<string>(existing?.python ?? "");
-  const found = useStore((s) => s.suiteEnvironments);
-  useEffect(() => {
-    if (!root.trim()) return;
-    const id = setTimeout(() => send({ type: "discoverEnvironments", path: root.trim() }), 300);
-    return () => clearTimeout(id);
-  }, [root]);
-  const save = (open: boolean) => {
-    send({
-      type: "saveProfile",
-      editing: isSaved ? existing!.name : null,
-      profile: { name: name.trim(), root: root.trim(), ...(python ? { python } : {}) },
-    });
-    if (open) {
-      send({ type: "openProject", path: root.trim(), python: python || null });
-      setView({ suitesSheet: false });
-    } else {
-      send({ type: "profiles" });
-      onDone();
-    }
-  };
-  const envs = found && found.path === root.trim() ? found.list : [];
-  return (
-    <Sheet width={640} onClose={onDone}>
-      <header>
-        <h3>{isSaved ? `Edit ${existing!.name}` : "New test suite"}</h3>
-      </header>
-      <div className="body">
-        <div className="form-row">
-          <label>Name</label>
-          <div className="field">
-            <input value={name} autoFocus placeholder="e.g. API tests" onChange={(e) => setName(e.target.value)} />
-          </div>
-        </div>
-        <div className="form-row">
-          <label>Suite folder</label>
-          <div className="field">
-            <FolderOpen size={14} />
-            <input value={root} placeholder="/path/to/tests" onChange={(e) => setRoot(e.target.value)} />
-          </div>
-        </div>
-        <div className="form-row">
-          <label>Python environment</label>
-          <button className={`option ${python === "" ? "on" : ""}`} onClick={() => setPython("")}>
-            <div className="main">
-              <div>Auto-detect</div>
-              <div className="sub">The [environments] discovery picks one</div>
-            </div>
-          </button>
-          {envs.map((env) => (
-            <button
-              key={env.interpreter}
-              className={`option ${python === env.interpreter ? "on" : ""}`}
-              onClick={() => setPython(env.interpreter)}
-            >
-              <div className="main">
-                <div>
-                  {env.name} <span style={{ color: "var(--subtle)" }}>· {env.source}</span>
-                </div>
-                <div className="sub mono">{env.interpreter}</div>
-              </div>
-            </button>
-          ))}
-          <div className="field">
-            <Package size={14} />
-            <input
-              placeholder="Other venv folder or Python interpreter path"
-              value={envs.some((e) => e.interpreter === python) ? "" : python}
-              onChange={(e) => setPython(e.target.value)}
-            />
-          </div>
-        </div>
-      </div>
-      <footer>
-        <button className="btn left" onClick={onDone}>
-          Back
-        </button>
-        <button className="btn" disabled={!name.trim() || !root.trim()} onClick={() => save(false)}>
-          Save
-        </button>
-        <button className="btn primary" disabled={!name.trim() || !root.trim()} onClick={() => save(true)}>
-          Save and open
         </button>
       </footer>
     </Sheet>

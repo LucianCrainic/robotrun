@@ -178,7 +178,7 @@ pub(crate) fn fill_missing_sources(entries: &mut [HistoryEntry]) {
 /// Whether `name` is a run directory name robotrun creates:
 /// `run-YYYYMMDD-HHMMSS-NNNN` (`run_dir_name`; the counter may grow past four
 /// digits), or `run-<nanoseconds>-<counter>` of the runner before ADR 0002.
-pub(crate) fn is_run_dir_name(name: &str) -> bool {
+pub fn is_run_dir_name(name: &str) -> bool {
     let Some(rest) = name.strip_prefix("run-") else {
         return false;
     };
@@ -509,6 +509,8 @@ pub fn merge_plan(
             sources: sources.iter().map(|source| source.id.clone()).collect(),
         },
         virtual_env,
+        env: vec![],
+        info: Default::default(),
     })
 }
 

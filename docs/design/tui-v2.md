@@ -173,6 +173,12 @@ or skip message under it. A directory row shows its counts and the failed tests.
 
 - Delete confirm lists the directories that will be removed and names merged entries
   whose sources disappear; `y` deletes (never `Enter`, and not in the first 150 ms after the dialog opens), `n`/`Esc` keep; the list scrolls and the summary counts every run and pinned run.
+- Other runs of the project in progress (another TUI's, or one left running) put a line
+  on top of the pane: `2 other runs in progress  a attach`; while a reconnected run is
+  live it says so first (`● Reconnected run: recorded here when it ends · …`, or
+  *Watching a run another RobotRun records* when another RobotRun owns it). `a` opens *Runs in progress*,
+  a modal listing each run's label and start time; `Enter` watches the chosen one here
+  (`Command::AttachRun`), `Esc`/`q` close.
 
 ## 6. Environment picker
 
@@ -195,6 +201,38 @@ or skip message under it. A directory row shows its counts and the failed tests.
 - Empty state: "No virtual environments found in the project, $VIRTUAL_ENV, ~/.virtualenvs,
   pyenv, Poetry, Pipenv, conda or Hatch. Add directories to environments.search_paths."
 
+## 6b. Run environment (`E`)
+
+`E` from the explorer replaces the body with the run environment editor
+(`ui/overrides.rs`): the two override layers of ADR 0003 D2, the one being edited in the
+title (`Tab` switches *next run* / *every run*). Below 80 columns the title shows only
+the layer; below 16 rows the two intro lines go.
+
+```
+╭─ Run environment ─────────────────────── changing  next run   every run  Tab ─╮
+│ Next run: used by the next run you start (and its automatic reruns), then     │
+│ cleared; never saved.                                                         │
+│ ROBOT SETTINGS                                                                │
+│    Log level               default                                            │
+│ ▌● Log title               Nightly                                 next run   │
+│    Include tags            smoke                                   every run  │
+│ ROBOT VARIABLES                                                               │
+│  ● PASSWORD                ••••••                                  next run   │
+│ ENVIRONMENT VARIABLES                                                         │
+│    HOME                    /Users/me                               inherited  │
+│ next run: Nightly                                                             │
+╰───────────────────────────────────────────────────────────────────────────────╯
+ RUN ENV  Enter edit  Tab next run / every run  a add variable  Esc close  ? help
+```
+
+- Row: cursor `▌` · `●` when the layer being edited changes it · name · the value the
+  run gets (sensitive names masked) · where it comes from (inherited, config, every run,
+  next run, managed). The bottom line lists both layers' values for the cursor row.
+- `Enter` opens a text field at the bottom (prefilled, lists as shell words, a secret
+  empty and masked while typing); a refused value keeps it open with the reason in red.
+- `/` filters the variables by name, `o` only overridden rows, `x` resets the row in the
+  layer, `u` unsets an environment variable, `C` clears the layer, `X` both.
+
 ## 7. Layout modes
 
 - `split` (default ≥ 100 columns): explorer left `split`% wide.
@@ -206,7 +244,7 @@ or skip message under it. A directory row shows its counts and the failed tests.
 
 ## 8. Footer and toasts
 
-`MODE` pill (EXPLORER, SOURCE, OUTPUT, HISTORY, FILTERS, HELP, ENVIRONMENT, REVIEW…), then
+`MODE` pill (EXPLORER, SOURCE, OUTPUT, HISTORY, FILTERS, HELP, ENVIRONMENT, RUN ENV, ATTACH, REVIEW…), then
 keys by priority until the width runs out, then the toast right-aligned. Info toasts
 fade after 4 s; error toasts (start failures, plan errors, refresh/history/state failures)
 stay until the next key and are red.
@@ -226,3 +264,42 @@ test's name when it starts and `| PASS |` only when it ends, so the running test
 shows at the bottom with a spinner. Scrolling stops at the oldest line, as a terminal's
 scrollback does; scrolled back, the view stays put while new lines arrive (`G` follows
 again). Robot's closing `Output:/Log:/Report:` paths are drawn as links.
+
+## 11. Monitor (`M`) and automatic reruns (`A`)
+
+`M` opens monitor mode: the viewed run as a full-screen dashboard (`ui/monitor.rs`), as
+the desktop app's monitor. The header and footer stay; the footer's `MONITOR` pill offers
+`Esc`/`M`/`q` close, `c` cancel, `F` rerun failed, `A` auto-rerun and `?` help (the help
+returns to the monitor). Below the header:
+
+```
+ ▀▀█ ▀▀█ ▀ ▄   Running · 1 failure
+  ▀█  ▀█ ▄▀    6 of 11 tests · rerun 1 of 2 of the failures
+ ▀▀▀ ▀▀▀ ▀ ▄   failures rerun automatically up to 2× · A changes
+ Passed 4   Failed 1   Skipped 1   Remaining 5   Elapsed 3.2s   ETA 2.7s   Pace 112.5/min
+ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸─────────────────────────────────────
+╭─ Tests 11 ──────────────────────────╮╭─ Now running ──────────────╮
+│ T01 Authentication ■ ■ ■ ▣           ││ ⠹ T02-TC01 Required  1.2s  │
+│ T02 Data           □ □ □ □           │╰────────────────────────────╯
+╰─ ■ pass ■ fail ■ skip □ queued ▣ running ╯ Failures · Slowest · Latest results
+╭─ Pace ─╮ ╭─ Suites ─╮
+```
+
+- A big percentage (a one-line summary below 60 × 20), the verdict, the run's scope or
+  which automatic rerun it is, the reruns setting; the counts, elapsed time, an estimate
+  from the pace so far and tests per minute; a gauge across the screen.
+- The heat map has one cell per planned test (every test before a run), grouped by suite
+  file when that fits, one grid otherwise, and counts what does not fit (`+N more`). The
+  running test's cell blinks with the spinner clock.
+- From 100 columns the cards sit in two columns (map, pace, suites | now running,
+  failures, slowest, latest results); narrower, the map is on top and the cards below
+  it, as many as fit. The pace stacks the tests finished per time slice by status; the
+  times are when the TUI saw each status arrive (`app/monitor.rs`), so the monitor shows
+  them for the session's own run only.
+
+`A` (anywhere, in the review and in the monitor) cycles the automatic reruns of failures:
+off, 1, 2, 3 times (`Command::SetRerunFailed`, saved in the project state and shared with
+the desktop app). The review dialog states the setting when it is on; while a rerun runs
+the header shows `rerun 1/2` before the progress. A rerun starts in the batch that ends the
+run before it, so only the end of the chain (after the merge of the reruns) rings or
+notifies (`tui.notify`).

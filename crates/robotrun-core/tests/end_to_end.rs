@@ -4,6 +4,7 @@ use robotrun_core::{
     config::Config,
     discovery,
     engine::Engine,
+    execution::results::Status,
     protocol::{Command, CoreEvent, Effect, Notice, RunOutcome},
     session::Session,
     tree::NodeKind,
@@ -208,6 +209,78 @@ async fn a_project_opened_above_its_suites_runs_from_them_and_keeps_every_identi
             "{} not associated",
             test.id
         );
+    }
+    assert_eq!(engine.shutdown().await, Default::default());
+}
+
+/// Names Robot resolves or that repeat: the whole project runs, and every
+/// result finds its test although Robot reports `Price ${1+1}` as `Price 2`.
+#[tokio::test(flavor = "multi_thread")]
+async fn resolved_and_repeated_names_run_and_find_their_results() {
+    let Ok(python) = std::env::var("ROBOTRUN_TEST_PYTHON") else {
+        eprintln!("skipped: set ROBOTRUN_TEST_PYTHON to a Robot Framework 7 Python");
+        return;
+    };
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let tests = [
+        ("Ordinary", Status::Pass),
+        ("Price ${1+1}", Status::Pass),
+        (r"C:\\temp", Status::Fail),
+        ("Twin", Status::Pass),
+        ("Twin", Status::Fail),
+        ("${EMPTY}Ordinary", Status::Fail),
+    ];
+    let mut suite = String::from("*** Test Cases ***\n");
+    for (name, status) in tests {
+        let step = match status {
+            Status::Pass => "No Operation",
+            _ => "Fail",
+        };
+        suite.push_str(&format!("{name}\n    {step}\n"));
+    }
+    std::fs::write(root.join("names.robot"), suite).unwrap();
+    let config = Config {
+        python: Some(python),
+        output_dir: scratch.path().join("results"),
+        ..Config::default()
+    };
+    let project = discovery::discover(&root, true).unwrap();
+    let mut session = Session::new(project, config, true);
+    let (engine, mut events) = Engine::spawn();
+    let finished = |effect: &Effect| matches!(effect, Effect::Notify(Notice::RunFinished(_)));
+
+    session.apply(Command::ReviewProject, Instant::now());
+    let effects = session.apply(Command::ConfirmRun, Instant::now());
+    let seen = drive(&mut session, &engine, &mut events, effects, finished).await;
+    assert_eq!(session.run().result_error, None);
+    let expected: Vec<_> = tests.iter().map(|(_, status)| Some(*status)).collect();
+    let statuses: Vec<_> = (0..tests.len())
+        .map(|test| session.status_of(test))
+        .collect();
+    assert_eq!(statuses, expected);
+    // The console alone had marked all of them: nothing was left to correct.
+    let before_the_end = (seen.iter())
+        .take_while(|effect| !matches!(effect, Effect::RunEnded))
+        .filter(|effect| matches!(effect, Effect::StatusChanged { .. }))
+        .count();
+    assert_eq!(before_the_end, tests.len());
+
+    // On its own, such a test is selected by the name in the file.
+    for (test, (name, status)) in tests.iter().enumerate().take(3) {
+        let key = (session.tree().nodes().iter())
+            .find(|node| node.kind == NodeKind::Test && node.tests == [test])
+            .unwrap()
+            .key
+            .clone();
+        session.apply(Command::ReviewNode { key }, Instant::now());
+        let effects = session.apply(Command::ConfirmRun, Instant::now());
+        assert!(session.run().active(), "{name} is not refused");
+        drive(&mut session, &engine, &mut events, effects, finished).await;
+        assert_eq!(session.run().result_error, None, "{name}");
+        assert_eq!(session.run().results.len(), 1, "{name}");
+        assert_eq!(session.status_of(test), Some(*status), "{name}");
     }
     assert_eq!(engine.shutdown().await, Default::default());
 }

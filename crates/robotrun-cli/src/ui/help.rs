@@ -58,6 +58,16 @@ pub static SECTIONS: &[Section] = &[
             ),
             row("F", "rerun what failed", &[(C::Global, A::RerunFailed)]),
             row("c", "cancel the running tests", &[(C::Global, A::Cancel)]),
+            row(
+                "A",
+                "rerun failures automatically",
+                &[(C::Global, A::CycleRerun)],
+            ),
+            row(
+                "M",
+                "monitor the run full screen",
+                &[(C::Global, A::OpenMonitor)],
+            ),
             row("s", "choose what r runs", &[(C::Explorer, A::CycleScope)]),
             row(
                 "e",

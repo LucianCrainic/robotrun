@@ -16,7 +16,8 @@ import {
 import type { ProjectView } from "../protocol";
 import { artifactUrl, countRoles, elapsedMs, estimate, familiesOf, phase, useNow, useTiles, viewingOlder } from "../derive";
 import { ago, clock, coarse, command, duration, plural, revealTest, setView, timestamp, useStore } from "../store";
-import { setPrefs, usePrefs } from "../prefs";
+import { type MapCell, setPrefs, usePrefs } from "../prefs";
+import { openArtifact } from "../desktop";
 import { PaneGrip } from "./Workspace";
 import { HeatMap } from "./HeatMap";
 import { TestTip } from "./TestTip";
@@ -115,7 +116,13 @@ export function Dashboard() {
                 </button>
               )}
               {artifacts.report && (
-                <a className="btn" href={artifactUrl(artifacts.id, "report.html")} target="_blank" rel="noreferrer">
+                <a
+                  className="btn"
+                  href={artifactUrl(artifacts.id, "report.html")}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={(event) => openArtifact(event, artifacts.id, "report.html")}
+                >
                   Report <ExternalLink size={12} />
                 </a>
               )}
@@ -184,12 +191,16 @@ function Kpi(props: { role: string; label: string; value: number | string; capti
   );
 }
 
+/** Cell sizes of the test map in px; `auto` follows the number of tests. */
+const CELLS: Record<MapCell, number | undefined> = { auto: undefined, small: 9, medium: 14, large: 22 };
+
 function TestMap({ now }: { now: number }) {
   const project = useStore((s) => s.project)!;
   const s = useStore((s) => s.s)!;
   const mapView = usePrefs((p) => p.mapView);
   const focused = useStore((s) => s.focused);
   const failedFirst = usePrefs((p) => p.mapFailedFirst);
+  const cell = usePrefs((p) => p.mapCell);
   const shown = useTiles(project, s);
   const codes = s.statuses.codes;
   const running = s.run.active ? s.statuses.running : null;
@@ -270,6 +281,7 @@ function TestMap({ now }: { now: number }) {
         <HeatMap
           groups={groups}
           layout={mapView === "whole" ? "grid" : "rows"}
+          maxCell={CELLS[cell]}
           codes={codes}
           running={running}
           focused={focusedTest}

@@ -33,7 +33,7 @@ async fn execute(
             .unwrap()
             .unwrap()
         {
-            RunEvent::Output { .. } | RunEvent::Partial { .. } => {}
+            RunEvent::Output { .. } | RunEvent::Partial { .. } | RunEvent::Ownership { .. } => {}
             RunEvent::Finished {
                 code,
                 cancelled,

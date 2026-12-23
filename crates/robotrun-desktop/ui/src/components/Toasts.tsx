@@ -1,8 +1,10 @@
 import { CircleAlert, Info, X } from "lucide-react";
+import { usePrefs } from "../prefs";
 import { dismissToast, useStore } from "../store";
 
 export function Toasts() {
-  const toasts = useStore((s) => s.toasts);
+  const level = usePrefs((p) => p.toasts);
+  const toasts = useStore((s) => s.toasts).filter((t) => level === "all" || (level === "errors" && t.error));
   return (
     <div className="toasts" aria-live="polite">
       {toasts.map((toast) => (

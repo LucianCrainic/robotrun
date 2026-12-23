@@ -13,19 +13,21 @@ use crate::{
     },
     filter::{CompiledFilter, Filter},
     history::HistoryEntry,
-    model::Project,
+    model::{Project, resolved_by_robot},
     state::ProjectState,
     tree::{Node, TestTree},
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 mod environments;
 mod history;
+mod live;
+mod overrides;
 mod state;
 
 /// A run of something other than the selection: one test, one node, or the
@@ -114,11 +116,17 @@ pub struct RunState {
     pub planned: HashSet<String>,
     /// Results shown before this run for tests it does not run, by test id:
     /// rerunning a few tests keeps the rest of the explorer as it was, until
-    /// `ResetResults` clears the results.
+    /// `ResetResults` clears the results. When the run ends without readable
+    /// results, also what the console reported of the tests it did run.
     pub carried: HashMap<String, TestResult>,
+    /// The run merges a chain of automatic reruns, whose results are the
+    /// carried ones: they stay when the merge fails.
+    merges_reruns: bool,
     tracker: ProgressTracker,
     /// Per result: the project test `result_by_id` maps to it.
     result_tests: Vec<Option<usize>>,
+    /// Set for a run this session adopted rather than started (ADR 0003 D5).
+    pub adoption: Option<live::Adoption>,
 }
 impl RunState {
     /// The run's verdict, most important first.
@@ -156,8 +164,10 @@ impl RunState {
             live: HashMap::new(),
             planned: HashSet::new(),
             carried: HashMap::new(),
+            merges_reruns: false,
             tracker: ProgressTracker::default(),
             result_tests: vec![],
+            adoption: None,
         }
     }
     pub fn active(&self) -> bool {
@@ -185,6 +195,9 @@ pub struct Restore {
     /// instead. It becomes `environment_warning` only while runs use
     /// `robot.command` (resolution fell back to `PATH`).
     pub command_warning: Option<String>,
+    /// Look for runs a previous RobotRun left running or unrecorded, and
+    /// adopt one (ADR 0003 D5). The front-ends set it; embedders opt in.
+    pub live_runs: bool,
 }
 
 /// The applied filter state restored when a filter edit is cancelled.
@@ -226,6 +239,24 @@ pub struct Session {
     history_enabled: bool,
     /// The scope or target label of the run started last (its sidecar `scope`).
     run_label: String,
+    /// Which automatic rerun of failures the run started last is: 0 for a
+    /// run the user started, 1 for its first rerun, and so on.
+    rerun_attempt: u32,
+    /// Run ids of the current chain: the user's run, then each automatic
+    /// rerun; merged into one run when the chain ends.
+    rerun_chain: Vec<String>,
+    /// Run overrides for the next run the user starts (`overrides.rs`).
+    run_overrides: crate::overrides::Overrides,
+    /// The run overrides the current chain took, for its automatic reruns.
+    chain_overrides: crate::overrides::Overrides,
+    // Live runs (`live.rs`)
+    /// Running runs of the project this session does not watch.
+    live_runs: Vec<crate::execution::live::LiveRun>,
+    /// The run `AdoptRun` was sent for, until `RunAdopted` or `AdoptFailed`.
+    adopting: Option<PathBuf>,
+    /// `FinalizeRun`s not answered yet, and how many recorded a run.
+    finalizing: usize,
+    recovered: usize,
     /// Entries inserted at `Finished` whose `RunRecorded` has not arrived.
     unrecorded: HashSet<String>,
     /// Run ids awaiting `ConfirmDelete`.
@@ -245,6 +276,8 @@ pub struct Session {
 
 impl Session {
     pub const MAX_LOG_LINES: usize = 5_000;
+    /// The most automatic reruns of failures a run gets.
+    pub const MAX_RERUN_FAILED: u32 = 5;
     pub const MAX_LINE_CHARS: usize = 4_096;
 
     pub fn new(project: Project, config: Config, respect_gitignore: bool) -> Self {
@@ -285,6 +318,14 @@ impl Session {
             view_live: true,
             history_enabled: false,
             run_label: String::new(),
+            rerun_attempt: 0,
+            rerun_chain: vec![],
+            run_overrides: Default::default(),
+            chain_overrides: Default::default(),
+            live_runs: vec![],
+            adopting: None,
+            finalizing: 0,
+            recovered: 0,
             unrecorded: HashSet::new(),
             pending_delete: None,
             meta_updates: HashMap::new(),
@@ -307,10 +348,14 @@ impl Session {
             discovery,
             notices,
             command_warning,
+            live_runs,
         } = restore;
         let mut effects = self.restore_state(state_path, state, state_warning, notices, now);
         effects.extend(self.restore_environments(discovery, command_warning, now));
         effects.extend(self.restore_history(now));
+        if live_runs {
+            effects.push(self.discover_live_runs());
+        }
         effects
     }
 
@@ -335,6 +380,9 @@ impl Session {
                 let mut effects = notify(Notice::CollapsedAll);
                 effects.extend(self.expansion_changed());
                 return effects;
+            }
+            Command::SetTreeSort(sort) => {
+                self.tree.set_sort(&self.project, sort);
             }
             Command::ToggleSelection { key } => return self.toggle_selection(&key),
             Command::SelectAllMatching => {
@@ -407,9 +455,24 @@ impl Session {
             Command::ReviewNode { key } => return self.review_node(&key),
             Command::ReviewResult { index } => return self.review_result(index),
             Command::ReviewFailed => return self.review_failed(),
+            Command::ReviewProject => return self.review_project(),
             Command::ReviewLastRun => return self.review_last_run(),
             Command::CloseReview => self.review = None,
             Command::ConfirmRun => return self.confirm_run(now),
+            Command::SetRerunFailed { attempts } => {
+                let attempts = attempts.min(Self::MAX_RERUN_FAILED);
+                if self.state.rerun_failed == attempts {
+                    return vec![];
+                }
+                self.state.rerun_failed = attempts;
+                let mut effects = notify(Notice::RerunFailedSet { attempts });
+                effects.extend(self.save_state());
+                return effects;
+            }
+            Command::SetOverrides { scope, overrides } => {
+                return self.set_overrides(scope, *overrides);
+            }
+            Command::ResetOverrides { scope } => return self.reset_overrides(scope),
             Command::RequestCancel => {
                 if self.run.active() {
                     self.cancel_prompt = Some(CancelPrompt { quit: false });
@@ -422,6 +485,8 @@ impl Session {
                 }
             }
             Command::DismissCancel => self.cancel_prompt = None,
+            Command::QuitLeavingRun => return self.quit_leaving_run(),
+            Command::AttachRun { id } => return self.attach_run(&id),
             Command::Quit => {
                 if !self.run.active() {
                     let mut effects = self.save_state();
@@ -500,7 +565,7 @@ impl Session {
                 cancelled,
                 elapsed,
                 results,
-            } => self.finish(code, cancelled, elapsed, results),
+            } => self.finish(code, cancelled, elapsed, results, now),
             CoreEvent::RunLost => {
                 self.run.phase = RunPhase::Idle;
                 self.cancel_prompt = None;
@@ -530,6 +595,11 @@ impl Session {
             | CoreEvent::EnvironmentProbed { .. }
             | CoreEvent::EnvironmentChecked { .. }) => self.handle_environments(event, now),
             event @ CoreEvent::StateSaved { .. } => self.handle_state(event, now),
+            event @ (CoreEvent::LiveRuns(_)
+            | CoreEvent::RunAdopted(_)
+            | CoreEvent::AdoptFailed { .. }
+            | CoreEvent::RunOwnership { .. }
+            | CoreEvent::RunFinalized { .. }) => self.handle_live(event, now),
         }
     }
 
@@ -576,6 +646,18 @@ impl Session {
     }
     pub fn run(&self) -> &RunState {
         &self.run
+    }
+    /// How many times a run's failures are rerun automatically (0: never).
+    pub fn rerun_failed(&self) -> u32 {
+        self.state.rerun_failed.min(Self::MAX_RERUN_FAILED)
+    }
+    /// Which automatic rerun the active or last run is (0: the user's own run).
+    pub fn rerun_attempt(&self) -> u32 {
+        self.rerun_attempt
+    }
+    /// The scope or target label of the active or last run, as History records it.
+    pub fn run_label(&self) -> &str {
+        &self.run_label
     }
     pub fn refreshing(&self) -> bool {
         self.refreshing
@@ -647,7 +729,10 @@ impl Session {
     }
     /// Progress of the viewed run: (passed, failed, skipped, planned).
     pub fn progress(&self) -> (usize, usize, usize, usize) {
-        if !self.view_live {
+        // Without readable results, the session's run still has what the
+        // console reported of it.
+        let unread = self.run.result_error.is_some() && self.shows_own_run();
+        if !self.view_live && !unread {
             let Some(viewed) = &self.viewed else {
                 return (0, 0, 0, 0);
             };
@@ -677,6 +762,10 @@ impl Session {
         let active = self.run.active();
         if active {
             self.run.live.values().copied().for_each(&mut count);
+        } else if unread {
+            (self.run.carried.iter())
+                .filter(|(id, _)| self.run.planned.contains(*id))
+                .for_each(|(_, result)| count(result.status));
         } else {
             self.run
                 .results
@@ -825,7 +914,7 @@ impl Session {
         notify(notice)
     }
     fn open_confirmation(&mut self, target: Option<RunTarget>) -> Vec<Effect> {
-        if self.run.active() {
+        if self.busy() {
             return vec![Effect::Notify(Notice::RunAlreadyActive), Effect::ShowOutput];
         }
         self.update_preview(target)
@@ -915,15 +1004,62 @@ impl Session {
         }
         effects
     }
+    /// Review a run of every test with the project scope (no selectors), as a
+    /// target: the review's scope is fixed and the session's scope stays.
+    fn review_project(&mut self) -> Vec<Effect> {
+        if self.busy() {
+            return vec![Effect::Notify(Notice::RunAlreadyActive), Effect::ShowOutput];
+        }
+        let ids: HashSet<String> = (self.project.tests.iter()).map(|t| t.id.clone()).collect();
+        if ids.is_empty() {
+            return notify(Notice::NothingToRun {
+                label: "the project".into(),
+            });
+        }
+        let (plan, notice) = match self.plan_for(&HashSet::new(), Scope::Project) {
+            Ok(plan) => {
+                let tests = plan.test_ids.len();
+                (Ok(plan), Notice::Review { tests })
+            }
+            Err(error) => {
+                let error = error.to_string();
+                (
+                    Err(ReviewBlocked::Plan(error.clone())),
+                    Notice::PlanFailed { error },
+                )
+            }
+        };
+        self.review = Some(Review {
+            target: Some(RunTarget {
+                label: "the whole project".into(),
+                ids,
+                record: Some(Scope::Project.to_string()),
+            }),
+            plan,
+        });
+        notify(notice)
+    }
     /// Review a fresh copy of the last plan; it keeps the current notice.
     fn review_last_run(&mut self) -> Vec<Effect> {
-        if self.run.active() {
+        if self.busy() {
             return notify(Notice::RunAlreadyActive);
         }
         let Some(previous) = &self.run.last_plan else {
             return notify(Notice::NoPreviousRun);
         };
-        match previous.fresh_run() {
+        // An adopted run's plan has its secrets masked: plan its tests anew.
+        let next = if previous.info.restored {
+            match previous.kind {
+                PlanKind::Run => {
+                    let ids: HashSet<String> = previous.test_ids.iter().cloned().collect();
+                    self.plan_for(&ids, Scope::Selected)
+                }
+                PlanKind::Merge { .. } => return notify(Notice::NoPreviousRun),
+            }
+        } else {
+            previous.fresh_run()
+        };
+        match next {
             Ok(next) => {
                 self.scope = next.scope;
                 self.review = Some(Review {
@@ -937,7 +1073,14 @@ impl Session {
             }),
         }
     }
+    /// A run is active, or one found at startup is being adopted.
+    pub(super) fn busy(&self) -> bool {
+        self.run.active() || self.adopting.is_some()
+    }
     fn confirm_run(&mut self, now: Instant) -> Vec<Effect> {
+        if self.adopting.is_some() {
+            return notify(Notice::RunAlreadyActive);
+        }
         match self.review.take() {
             Some(Review {
                 plan: Ok(plan),
@@ -950,8 +1093,16 @@ impl Session {
                     }
                     (None, PlanKind::Run) => plan.scope.to_string(),
                 };
+                self.rerun_attempt = 0;
+                self.rerun_chain.clear();
+                let taken = match plan.kind {
+                    PlanKind::Run => self.take_run_overrides(),
+                    PlanKind::Merge { .. } => vec![],
+                };
+                let plan = self.stamped(plan);
                 self.start_state(plan.clone(), now);
                 let mut effects = vec![Effect::RunStarted, Effect::Notify(Notice::Launching)];
+                effects.extend(taken);
                 effects.extend(self.history_run_started(&plan));
                 effects.push(Effect::Start(Box::new(plan)));
                 effects
@@ -961,6 +1112,13 @@ impl Session {
                 vec![]
             }
         }
+    }
+    /// `plan` with what its run directory's manifest records: the label the
+    /// run is started under and the environment it runs in.
+    fn stamped(&self, mut plan: ExecutionPlan) -> ExecutionPlan {
+        plan.info.label = self.run_label.clone();
+        plan.info.environment = self.run_env_record();
+        plan
     }
     fn start_state(&mut self, plan: ExecutionPlan, now: Instant) {
         let planned: HashSet<String> = plan.test_ids.iter().cloned().collect();
@@ -978,6 +1136,7 @@ impl Session {
         let run = &mut self.run;
         run.planned = planned;
         run.carried = carried;
+        run.merges_reruns = false;
         run.live.clear();
         run.tracker = ProgressTracker::default();
         run.phase = RunPhase::Launching;
@@ -992,6 +1151,7 @@ impl Session {
         run.result_tests.clear();
         run.logs.clear();
         run.pending = None;
+        run.adoption = None;
         run.last_plan = Some(plan);
         self.review = None;
         self.cancel_prompt = None;
@@ -1027,13 +1187,14 @@ impl Session {
     /// source order, so of the tests a cut name could be, the one that just
     /// ended is the first without a status yet (output.xml settles any slip).
     fn record_console(&mut self, event: ConsoleTest) -> Option<(String, Status)> {
-        let id = (self.project.tests.iter())
-            .find(|test| {
-                self.run.planned.contains(&test.id)
-                    && event.suite.matches(&test.suite_name)
-                    && event.test.matches(&test.name)
-                    && !self.run.live.contains_key(&test.id)
-            })?
+        let mut waiting = self.project.tests.iter().filter(|test| {
+            event.suite.matches(&test.suite_name)
+                && self.run.planned.contains(&test.id)
+                && !self.run.live.contains_key(&test.id)
+        });
+        // A name Robot resolves is printed as something else than discovered.
+        let id = (waiting.clone().find(|test| event.test.matches(&test.name)))
+            .or_else(|| waiting.find(|test| resolved_by_robot(&test.name)))?
             .id
             .clone();
         self.run.live.insert(id.clone(), event.status);
@@ -1045,7 +1206,10 @@ impl Session {
         cancelled: bool,
         elapsed: Duration,
         results: Result<RunResults, String>,
+        now: Instant,
     ) -> Vec<Effect> {
+        // A pending "stop the run?" or quit question rules out a rerun.
+        let prompted = self.cancel_prompt.is_some() || self.run.quit_after_cancel;
         // A line the run never finished (a cancelled test) is still its output.
         if let Some(pending) = self.run.pending.take() {
             self.run.logs.push_back(pending);
@@ -1065,6 +1229,7 @@ impl Session {
             Err(error) => {
                 self.run.results.clear();
                 self.run.result_error = Some(error);
+                self.keep_console_results();
                 None
             }
         };
@@ -1091,9 +1256,135 @@ impl Session {
             RunOutcome::Passed
         };
         effects.push(Effect::RunEnded);
-        effects.push(Effect::Notify(Notice::RunFinished(outcome)));
-        effects.extend(self.history_run_finished(results));
+        let plan = self.run.last_plan.as_ref();
+        let is_run = plan.is_some_and(|plan| matches!(plan.kind, PlanKind::Run));
+        let id = (plan.and_then(|plan| plan.output_dir.file_name()))
+            .map(|name| name.to_string_lossy().into_owned());
+        // An adopted run never starts reruns: nobody asked this RobotRun to.
+        let adopted = self.run.adoption.is_some();
+        let rerun = (outcome == RunOutcome::Failures && !prompted && !adopted)
+            .then(|| self.failures_to_rerun())
+            .flatten();
+        let failed = self.run.results.iter().filter(|r| r.status == Status::Fail);
+        let failed = failed.count();
+        // The run's history entry, which a merge of the chain reads.
+        let recorded = self.history_run_finished(results);
+        if is_run && let Some(id) = id {
+            self.rerun_chain.push(id);
+        }
+        // The last rerun of a chain: merge the chain into one run.
+        let merge = (rerun.is_none() && is_run && self.rerun_attempt > 0)
+            .then_some(())
+            .filter(|()| !cancelled && !prompted)
+            .and_then(|()| self.plan_merge(&self.rerun_chain))
+            .and_then(|(runs, plan)| Some((runs, plan.ok()?)));
+        effects.push(Effect::Notify(match (&rerun, &merge) {
+            (Some(_), _) => Notice::AutoRerun {
+                failed,
+                attempt: self.rerun_attempt + 1,
+                attempts: self.rerun_failed(),
+            },
+            (None, Some((runs, _))) => Notice::MergingReruns { runs: *runs },
+            (None, None) => Notice::RunFinished(outcome),
+        }));
+        effects.extend(recorded);
+        if let Some(ids) = rerun {
+            effects.extend(self.start_rerun(ids, now));
+        } else if let Some((runs, plan)) = merge {
+            effects.extend(self.start_merge_of_reruns(runs, plan, now));
+        }
         self.exit_after_cancel(effects)
+    }
+    /// The run left no readable results (Robot crashed or was killed): keep
+    /// what the console reported, so a failure already seen does not vanish.
+    fn keep_console_results(&mut self) {
+        // A failed merge has nothing to show, least of all another run's results.
+        let merge = (self.run.last_plan.as_ref())
+            .is_some_and(|plan| matches!(plan.kind, PlanKind::Merge { .. }));
+        if merge && !self.run.merges_reruns {
+            self.run.carried.clear();
+        }
+        let live = std::mem::take(&mut self.run.live);
+        for test in &self.project.tests {
+            let Some(&status) = live.get(&test.id) else {
+                continue;
+            };
+            self.run.carried.insert(
+                test.id.clone(),
+                TestResult {
+                    name: test.name.clone(),
+                    long_name: format!("{}.{}", test.suite_name, test.name),
+                    source: Some(test.path.clone()),
+                    line: Some(test.start_line),
+                    status,
+                    // The console's messages are not read: they are in its lines.
+                    message: String::new(),
+                    start: None,
+                    elapsed: None,
+                },
+            );
+        }
+    }
+    /// Merge the chain's runs (`rebot --merge`: later results replace
+    /// earlier ones) into one run with every test's final result, log and
+    /// report. Its `Finished` gives the chain's verdict.
+    fn start_merge_of_reruns(
+        &mut self,
+        runs: usize,
+        plan: ExecutionPlan,
+        now: Instant,
+    ) -> Vec<Effect> {
+        self.rerun_attempt = 0;
+        self.rerun_chain.clear();
+        self.run_label = format!("run with its reruns merged · {runs} runs");
+        let plan = self.stamped(plan);
+        self.start_state(plan.clone(), now);
+        self.run.merges_reruns = true;
+        let mut effects = vec![Effect::RunStarted];
+        effects.extend(self.history_run_started(&plan));
+        effects.push(Effect::Start(Box::new(plan)));
+        effects
+    }
+    /// The finished run's failures to rerun automatically, when reruns are
+    /// on and this run has attempts left; `None` otherwise. Only the run's
+    /// own failures count, not those it carried from earlier runs.
+    fn failures_to_rerun(&self) -> Option<HashSet<String>> {
+        let plan = self.run.last_plan.as_ref()?;
+        if !matches!(plan.kind, PlanKind::Run) || self.rerun_attempt >= self.rerun_failed() {
+            return None;
+        }
+        let ids: HashSet<String> = (self.run.result_by_id.iter())
+            .filter(|(_, index)| self.run.results[**index].status == Status::Fail)
+            .map(|(id, _)| id.clone())
+            .collect();
+        (!ids.is_empty()).then_some(ids)
+    }
+    /// Start the next automatic rerun of `ids` without a review: the user
+    /// asked for it when turning reruns on. A plan that cannot be made ends
+    /// the chain with its error.
+    fn start_rerun(&mut self, ids: HashSet<String>, now: Instant) -> Vec<Effect> {
+        let plan = match self.plan_with(&ids, Scope::Selected, &self.chain_overrides) {
+            Ok(plan) => plan,
+            Err(error) => {
+                return notify(Notice::PlanFailed {
+                    error: error.to_string(),
+                });
+            }
+        };
+        self.rerun_attempt += 1;
+        let tests = ids.len();
+        let s = if tests == 1 { "" } else { "s" };
+        self.run_label = format!(
+            "rerun {} of {} · {tests} failed test{s}",
+            self.rerun_attempt,
+            self.rerun_failed()
+        );
+        let plan = self.stamped(plan);
+        self.start_state(plan.clone(), now);
+        let mut effects = vec![Effect::RunStarted];
+        effects.extend(self.history_run_started(&plan));
+        effects.push(Effect::Start(Box::new(plan)));
+        effects
     }
     fn exit_after_cancel(&mut self, mut effects: Vec<Effect>) -> Vec<Effect> {
         if self.run.quit_after_cancel {
@@ -1152,11 +1443,16 @@ pub(super) struct Association {
 }
 
 /// Associate results with tests only on a unique `(long_name, source?, line?)`
-/// identity; a later result for the same test wins. Used for the session's
-/// run and for viewed history entries alike.
+/// identity; a later result for the same test wins. A test whose name Robot
+/// resolves has another name in its result, so its source and line decide.
+/// Used for the session's run and for viewed history entries alike.
 pub(super) fn associate(project: &Project, results: &[TestResult]) -> Association {
     let mut identities: HashMap<String, Vec<usize>> = HashMap::with_capacity(project.tests.len());
+    let mut resolved: HashMap<(&Path, usize), usize> = HashMap::new();
     for (index, test) in project.tests.iter().enumerate() {
+        if resolved_by_robot(&test.name) {
+            resolved.insert((&test.path, test.start_line), index);
+        }
         identities
             .entry(format!("{}.{}", test.suite_name, test.name))
             .or_default()
@@ -1165,17 +1461,19 @@ pub(super) fn associate(project: &Project, results: &[TestResult]) -> Associatio
     // Test index to result index; a later result for the same test wins.
     let mut by_test: HashMap<usize, usize> = HashMap::new();
     for (result_index, result) in results.iter().enumerate() {
-        let Some(indices) = identities.get(&result.long_name) else {
-            continue;
-        };
-        let mut candidates = indices.iter().copied().filter(|&index| {
+        let indices = identities.get(&result.long_name);
+        let mut candidates = indices.into_iter().flatten().copied().filter(|&index| {
             let test = &project.tests[index];
             result.source.as_ref().is_none_or(|path| path == &test.path)
                 && result.line.is_none_or(|line| line == test.start_line)
         });
-        if let Some(test) = candidates.next()
-            && candidates.next().is_none()
-        {
+        let test = match (candidates.next(), candidates.next()) {
+            (Some(test), None) => Some(test),
+            (Some(_), Some(_)) => None,
+            (None, _) => (result.source.as_deref().zip(result.line))
+                .and_then(|place| resolved.get(&place).copied()),
+        };
+        if let Some(test) = test {
             by_test.insert(test, result_index);
         }
     }

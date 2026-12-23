@@ -1,11 +1,13 @@
 //! Resolve the browsing model into an explicit, shell-free native Robot selection.
 use crate::{
     config::Config,
+    execution::tags::TagSelection,
     filter::CompiledFilter,
-    model::{Project, normalize},
+    model::{Project, Test, normalize},
 };
 use anyhow::{Context, Result, bail};
 use std::{
+    cell::LazyCell,
     collections::{HashMap, HashSet},
     fmt,
     path::{Path, PathBuf},
@@ -60,6 +62,12 @@ pub struct ExecutionPlan {
     /// The selected environment's root: the child gets `VIRTUAL_ENV` and its
     /// scripts directory first on `PATH`.
     pub virtual_env: Option<PathBuf>,
+    /// Environment changes for the child only (execution overrides), by name:
+    /// `None` removes the variable. Applied before what RobotRun manages.
+    pub env: Vec<(String, Option<String>)>,
+    /// What the session says about the run (its label, its environment), for
+    /// the run directory's manifest; `restored` for a plan read back from one.
+    pub info: super::live::RunInfo,
 }
 
 impl ExecutionPlan {
@@ -94,13 +102,20 @@ impl ExecutionPlan {
         }
         Ok(next)
     }
-    /// A readable preview only. Execution always passes the original arguments separately.
+    /// A readable preview only. Execution always passes the original arguments
+    /// separately. Values of variables with sensitive names are masked.
     pub fn command_display(&self) -> String {
-        std::iter::once(self.program.as_str())
-            .chain(self.args.iter().map(String::as_str))
-            .map(display_arg)
-            .collect::<Vec<_>>()
-            .join(" ")
+        let mut previous = "";
+        let mut shown = vec![display_arg(&self.program)];
+        for arg in &self.args {
+            shown.push(if previous == "--variable" {
+                display_arg(&crate::overrides::masked_variable(arg))
+            } else {
+                display_arg(arg)
+            });
+            previous = arg;
+        }
+        shown.join(" ")
     }
 }
 
@@ -169,50 +184,32 @@ pub fn plan(
     if tests.is_empty() {
         bail!("Execution scope contains zero tests. No process was started");
     }
+    // Include and exclude tags are resolved here, as Robot would, so the plan
+    // names exactly the tests that run and results reconcile against it.
+    let tags = TagSelection::new(&config.include_tags, &config.exclude_tags)?;
+    let tests = if tags.is_empty() {
+        tests
+    } else {
+        if let Some(test) = tests.iter().find(|test| test.dynamic_metadata) {
+            bail!(
+                "Cannot apply include/exclude tags safely for '{}' ({}:{}): metadata contains variables or unsupported static syntax",
+                test.name,
+                test.path.display(),
+                test.start_line
+            );
+        }
+        let kept: Vec<_> = tests
+            .into_iter()
+            .filter(|test| tags.allows(&test.tags))
+            .collect();
+        if kept.is_empty() {
+            bail!(
+                "The include/exclude tag overrides leave zero tests in the execution scope. No process was started"
+            );
+        }
+        kept
+    };
 
-    // Robot's --test matches both a short and a fully qualified name, ignoring case,
-    // spaces and underscores. Check both indexes, including unselected tests.
-    let mut identities: HashMap<String, HashSet<&str>> = HashMap::new();
-    for test in &project.tests {
-        if [test.name.as_str(), test.suite_name.as_str()]
-            .iter()
-            .any(|name| has_dynamic_name(name))
-        {
-            bail!(
-                "Cannot safely select from a project containing dynamically resolved or escaped test/suite names: {}.{}",
-                test.suite_name,
-                test.name
-            );
-        }
-        identities
-            .entry(normalize(&test.name))
-            .or_default()
-            .insert(&test.id);
-        identities
-            .entry(normalize(&format!("{}.{}", test.suite_name, test.name)))
-            .or_default()
-            .insert(&test.id);
-    }
-    let mut selectors = Vec::with_capacity(tests.len());
-    for test in &tests {
-        let full = format!("{}.{}", test.suite_name, test.name);
-        if [test.name.as_str(), test.suite_name.as_str()]
-            .iter()
-            .any(|v| has_dynamic_name(v))
-        {
-            bail!("Cannot safely select dynamically resolved or escaped test/suite name: {full}");
-        }
-        let matches = identities
-            .get(&normalize(&full))
-            .expect("identity indexed above");
-        if matches.len() != 1 {
-            bail!(
-                "Ambiguous Robot selector '{full}': {} tests share its normalized identity. Rename the conflicting test or suite",
-                matches.len()
-            );
-        }
-        selectors.push(escape_selector(&full));
-    }
     let base = if project.root.is_dir() {
         &project.root
     } else {
@@ -232,6 +229,7 @@ pub fn plan(
     let output_dir = unique_output_dir(&output_root)?;
     let included_paths: HashSet<PathBuf> = tests.iter().map(|test| test.path.clone()).collect();
     audit_parseinclude_paths(&project.root, &included_paths)?;
+    let patterns = test_patterns(project, &tests, &included_paths)?;
     let mut args = Vec::new();
     let program = if let Some(python) = &config.python {
         args.extend(["-m".into(), "robot".into()]);
@@ -277,9 +275,15 @@ pub fn plan(
         }
         args.extend(["--variable".into(), variable.clone()]);
     }
+    for listener in &config.listeners {
+        if listener.trim().is_empty() || listener.chars().any(char::is_control) {
+            bail!("Invalid listener {listener:?}");
+        }
+        args.extend(["--listener".into(), listener.clone()]);
+    }
     args.extend(config.extra_args.iter().cloned());
-    for selector in selectors {
-        args.extend(["--test".into(), selector]);
+    for pattern in patterns {
+        args.extend(["--test".into(), pattern]);
     }
     // Robot walks every directory under its input before the first test
     // starts, so start it where the suites are. Named with the long name it
@@ -327,14 +331,102 @@ pub fn plan(
         selection_file,
         kind: PlanKind::Run,
         virtual_env: None,
+        env: config.env.clone(),
+        info: Default::default(),
     })
 }
 
-fn has_dynamic_name(name: &str) -> bool {
-    name.contains(['\\', '\r', '\n'])
-        || ["${", "@{", "&{", "%{"]
-            .iter()
-            .any(|marker| name.contains(marker))
+/// The `--test` patterns that pick exactly `tests` out of the included files.
+///
+/// Robot tries every pattern on every test it parsed, so one per test makes a
+/// large run wait minutes before it starts. None are needed when the included
+/// files hold nothing else, and a complete suite needs one, `Suite.*`. (Not
+/// `--suite`: Robot runs only tests matching both it and `--test`.) Either
+/// would also run a test discovery did not see, so both need every included
+/// file to be exact; otherwise each test is named.
+///
+/// Only a test named on its own can bring in others that share its name, so
+/// only such a test is refused: one duplicate name does not block the runs
+/// that do not need to tell the two apart.
+fn test_patterns(
+    project: &Project,
+    tests: &[&Test],
+    included: &HashSet<PathBuf>,
+) -> Result<Vec<String>> {
+    let selected: HashSet<&str> = tests.iter().map(|test| test.id.as_str()).collect();
+    // Robot's --test matches both a short and a fully qualified name, ignoring
+    // case, spaces and underscores: how many unselected tests have each name.
+    let others = LazyCell::new(|| {
+        let mut others: HashMap<String, usize> = HashMap::new();
+        for test in &project.tests {
+            if !selected.contains(test.id.as_str()) {
+                let full = format!("{}.{}", test.suite_name, test.name);
+                *others.entry(normalize(&test.name)).or_default() += 1;
+                *others.entry(normalize(&full)).or_default() += 1;
+            }
+        }
+        others
+    });
+    let name = |test: &Test| {
+        let full = format!("{}.{}", test.suite_name, test.name);
+        if let Some(count) = others.get(&normalize(&full)) {
+            bail!(
+                "Ambiguous Robot selector '{full}': it would also run {count} more test{} with that name (Robot ignores case, spaces and underscores). Rename one of them, or run them together",
+                if *count == 1 { "" } else { "s" }
+            );
+        }
+        Ok(escape_selector(&full))
+    };
+    if !included
+        .iter()
+        .all(|path| project.exact_files.contains(path))
+    {
+        return tests.iter().map(|test| name(test)).collect();
+    }
+    let mut partial: HashSet<&Path> = HashSet::new();
+    // Every name Robot could match a pattern to that must not match, sorted.
+    let mut unselected = Vec::new();
+    for test in &project.tests {
+        if included.contains(&test.path) && !selected.contains(test.id.as_str()) {
+            partial.insert(&test.path);
+            unselected.push(normalize(&test.name));
+            unselected.push(normalize(&format!("{}.{}", test.suite_name, test.name)));
+        }
+    }
+    if unselected.is_empty() {
+        return Ok(Vec::new());
+    }
+    unselected.sort();
+    let matches_unselected = |suite: &str| {
+        let prefix = normalize(&format!("{suite}."));
+        let first = unselected.partition_point(|name| *name < prefix);
+        unselected
+            .get(first)
+            .is_some_and(|name| name.starts_with(&prefix))
+    };
+    let mut suites: HashMap<&str, bool> = HashMap::new();
+    let mut patterns = Vec::new();
+    for test in tests {
+        if partial.contains(test.path.as_path()) {
+            patterns.push(name(test)?);
+            continue;
+        }
+        let suite = test.suite_name.as_str();
+        match suites.get(suite) {
+            Some(true) => {}
+            Some(false) => patterns.push(name(test)?),
+            None => {
+                let whole = !matches_unselected(suite);
+                suites.insert(suite, whole);
+                patterns.push(if whole {
+                    format!("{}.*", escape_selector(suite))
+                } else {
+                    name(test)?
+                });
+            }
+        }
+    }
+    Ok(patterns)
 }
 
 /// Robot uses Python fnmatch-style patterns. Literal brackets and wildcards must

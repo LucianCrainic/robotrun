@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -43,6 +43,9 @@ pub struct Project {
     pub warnings: Vec<String>,
     pub discovery_elapsed: Duration,
     pub source_stamps: Vec<(PathBuf, Option<std::time::SystemTime>, u64)>,
+    /// Suite files in which Robot provably finds exactly the tests listed
+    /// here, so a run may include one whole instead of naming its tests.
+    pub exact_files: HashSet<PathBuf>,
     /// Where Robot starts, when not at `root`: the deepest directory holding
     /// every suite with no initialization file above it, and the long name its
     /// suite has under `root`. Robot walks every directory under its input
@@ -98,6 +101,17 @@ pub fn split_code(name: &str) -> Option<(usize, usize)> {
         }
     }
     (!rest.is_empty()).then(|| (code.len(), name.len() - rest.len()))
+}
+
+/// Whether Robot reports a test under another name than its file has: it
+/// resolves variables and escapes as the test runs (`Price ${1+1}` runs as
+/// `Price 2`). It still selects the test by the name in the file, and never
+/// resolves suite names.
+pub(crate) fn resolved_by_robot(name: &str) -> bool {
+    name.contains('\\')
+        || ["${", "@{", "&{", "%{"]
+            .iter()
+            .any(|marker| name.contains(marker))
 }
 
 pub fn normalize(value: &str) -> String {

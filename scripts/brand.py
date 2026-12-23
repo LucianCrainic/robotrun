@@ -10,10 +10,18 @@ drawn from it:
   crates/robotrun-desktop/ui/public/robotrun.svg  the UI's favicon
   crates/robotrun-desktop/ui/src/logo.ts          the path the UI draws in its brand mark
 
-With `--icons` it also renders the desktop app's bitmap icons from
-robotrun-icon.svg (needs rsvg-convert; the .icns needs macOS's iconutil):
+A development build has its own icon, so an installed dev build is told
+apart from a release at a glance: the head in amber, over a pixel "DEV".
 
-  crates/robotrun-desktop/icons/   32x32, 128x128, 128x128@2x, icon.png, icon.icns
+  docs/brand/robotrun-icon-dev.svg                    the development app icon
+  crates/robotrun-desktop/ui/public/robotrun-dev.svg  the development favicon
+
+With `--icons` it also renders the desktop app's bitmap icons from
+robotrun-icon.svg and robotrun-icon-dev.svg (needs rsvg-convert; the .icns
+needs macOS's iconutil):
+
+  crates/robotrun-desktop/icons/       32x32, 128x128, 128x128@2x, icon.png, icon.icns
+  crates/robotrun-desktop/icons/dev/   the same for development builds
 
 Each size is rendered from the SVG rather than scaled down from a large
 PNG, so the pixel edges stay sharp.
@@ -39,19 +47,29 @@ GRID = """
 .############.
 """
 
+# A development build's label, 3 × 5 letters a pixel apart.
+DEV = """
+##..###.#.#
+#.#.#...#.#
+#.#.##..#.#
+#.#.#...#.#
+##..###..#.
+"""
+
 TEAL = "#0af7da"
+AMBER = "#ffb547"
 TILE = "#0e151b"
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def rows():
-    return [row for row in GRID.strip("\n").split("\n")]
+def rows(grid=GRID):
+    return [row for row in grid.strip("\n").split("\n")]
 
 
-def path(unit=1, x0=0, y0=0):
+def path(unit=1, x0=0, y0=0, grid=GRID):
     """One subpath per horizontal run of pixels, in whole units."""
     parts = []
-    for y, row in enumerate(rows()):
+    for y, row in enumerate(rows(grid)):
         x = 0
         while x < len(row):
             if row[x] != "#":
@@ -89,14 +107,30 @@ def icon():
     )
 
 
-def favicon():
+def dev_icon():
+    # The head raised to make room for "DEV" under it; both centred on the tile.
+    unit, label_unit, gap = 40, 24, 64
+    label_w, label_h = len(rows(DEV)[0]) * label_unit, len(rows(DEV)) * label_unit
+    top = 512 - (HEIGHT * unit + gap + label_h) // 2
+    x0 = 512 - WIDTH * unit // 2
+    label_y = top + HEIGHT * unit + gap
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" '
+        'shape-rendering="crispEdges" role="img" aria-label="RobotRun development build">\n'
+        f'  <rect x="100" y="100" width="824" height="824" rx="185" fill="{TILE}" shape-rendering="geometricPrecision"/>\n'
+        f'  <path fill="{AMBER}" d="{path(unit, x0, top)}"/>\n'
+        f'  <path fill="{AMBER}" d="{path(label_unit, 512 - label_w // 2, label_y, DEV)}"/>\n</svg>\n'
+    )
+
+
+def favicon(color=TEAL):
     # A 16 px grid, so the head lands on whole pixels at 16, 32 and 48 px.
     x0 = (16 - WIDTH) // 2
     y0 = (16 - HEIGHT) // 2
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">\n'
         f'  <rect width="16" height="16" rx="3" fill="{TILE}" shape-rendering="geometricPrecision"/>\n'
-        f'  <path fill="{TEAL}" d="{path(1, x0, y0)}"/>\n</svg>\n'
+        f'  <path fill="{color}" d="{path(1, x0, y0)}"/>\n</svg>\n'
     )
 
 
@@ -126,8 +160,13 @@ def logo_ts():
 
 
 def icons():
-    svg = ROOT / "docs/brand/robotrun-icon.svg"
     desktop = ROOT / "crates/robotrun-desktop/icons"
+    render_icons(ROOT / "docs/brand/robotrun-icon.svg", desktop)
+    (desktop / "dev").mkdir(exist_ok=True)
+    render_icons(ROOT / "docs/brand/robotrun-icon-dev.svg", desktop / "dev")
+
+
+def render_icons(svg, desktop):
 
     def render(size, out):
         subprocess.run(["rsvg-convert", "-w", str(size), "-h", str(size), str(svg), "-o", str(out)], check=True)
@@ -143,14 +182,16 @@ def icons():
         shutil.copy(tmp / "icon.icns", desktop / "icon.icns")
     for size, name in ((32, "32x32.png"), (128, "128x128.png"), (256, "128x128@2x.png"), (512, "icon.png")):
         render(size, desktop / name)
-    print("wrote the desktop icons")
+    print(f"wrote the desktop icons in {desktop.relative_to(ROOT)}")
 
 
 def main():
     out = {
         "docs/brand/robotrun-mark.svg": mark(),
         "docs/brand/robotrun-icon.svg": icon(),
+        "docs/brand/robotrun-icon-dev.svg": dev_icon(),
         "crates/robotrun-desktop/ui/public/robotrun.svg": favicon(),
+        "crates/robotrun-desktop/ui/public/robotrun-dev.svg": favicon(AMBER),
         "crates/robotrun-desktop/ui/src/logo.ts": logo_ts(),
     }
     banner_path = ROOT / "docs/brand/readme-banner.svg"

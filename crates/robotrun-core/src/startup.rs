@@ -85,6 +85,8 @@ pub fn restore(project: &Project, config: &Config, dirs: &Dirs) -> Restore {
             .collect(),
         // Filled by the front end (async): `command_warning`.
         command_warning: None,
+        // Runs a previous RobotRun left are found and adopted (ADR 0003 D5).
+        live_runs: true,
     }
 }
 

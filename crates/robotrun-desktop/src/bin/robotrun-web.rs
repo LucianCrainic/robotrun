@@ -2,13 +2,14 @@
 //! without the window (see the library for the server).
 use anyhow::Result;
 use clap::Parser;
-use robotrun_desktop::{ConfigOverrides, OpenOptions};
+use robotrun_desktop::{ConfigOverrides, Initial, OpenOptions};
 use std::{path::PathBuf, time::Duration};
 
 #[derive(Debug, Parser)]
 #[command(name = "robotrun-web", version, about = "RobotRun in the browser")]
 struct Cli {
-    /// Project directory or suite file; without it, the last opened test suite, else `.`.
+    /// Project directory or suite file; without it, the last opened test
+    /// suite, else none (add one in the UI).
     path: Option<PathBuf>,
     /// Port on 127.0.0.1 (0 picks a free one).
     #[arg(long, default_value_t = 7878)]
@@ -53,17 +54,28 @@ async fn run() -> Result<()> {
             output_dir: cli.output_dir.clone(),
             ..Default::default()
         },
+        picker: None,
     };
-    // Without a path: the test suite opened last, as the desktop app does.
-    let (path, python) = match cli.path {
-        Some(path) => (path, None),
-        None => robotrun_desktop::last_suite().unwrap_or((PathBuf::from("."), None)),
+    // Without a path: the test suite opened last, as the desktop app does,
+    // else the UI's welcome page.
+    let initial = match cli.path {
+        Some(path) => Initial::Open { path, python: None },
+        None => match robotrun_desktop::last_suite() {
+            Some((path, python)) => Initial::Open { path, python },
+            None => Initial::Empty,
+        },
     };
-    eprintln!("robotrun-web: discovering {}", path.display());
-    let running = robotrun_desktop::start(&path, python, cli.port, options).await?;
+    if let Initial::Open { path, .. } = &initial {
+        eprintln!("robotrun-web: discovering {}", path.display());
+    }
+    let running = robotrun_desktop::start(initial, cli.port, options).await?;
+    let opened = match &running.project {
+        Some((name, tests)) => format!("{name} · {tests} tests"),
+        None => "no test suite yet".into(),
+    };
     eprintln!(
-        "robotrun-web: {} · {} tests · serving {}  (Ctrl-C stops the server and any run)",
-        running.project, running.tests, running.url
+        "robotrun-web: {opened} · serving {}  (Ctrl-C stops the server; a run goes on and the next RobotRun reconnects to it)",
+        running.url
     );
     if cli.open {
         let _ = open::that_detached(&running.url);

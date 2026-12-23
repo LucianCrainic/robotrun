@@ -7,17 +7,22 @@
     "dev": "vite ui",
     "build": "tsc -p ui && vite build ui",
     "typecheck": "tsc -p ui",
+    "test": "playwright test -c ui",
     "preview": "vite preview ui",
     "tauri": "tauri"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "5.3.2",
+    "@fontsource-variable/jetbrains-mono": "5.3.1",
     "@tanstack/react-virtual": "^3.15.1",
+    "@tauri-apps/api": "2.11.0",
     "lucide-react": "^1.93.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zustand": "^5.1.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@tauri-apps/cli": "^2.13.1",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",

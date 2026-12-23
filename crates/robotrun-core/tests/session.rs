@@ -2301,3 +2301,257 @@ fn rerunning_some_tests_keeps_the_others_results_until_a_reset() {
     finish(&mut s, results(vec![result(&name("Third"), Status::Pass)]));
     assert_eq!(statuses(&s), [None, None, Some(Status::Pass)]);
 }
+
+#[test]
+fn a_run_killed_before_its_results_keeps_what_the_console_reported() {
+    let (_directory, mut s) = small();
+    start_node(&mut s, "sub/");
+    console(&mut s, false, &SUITE_HEADER);
+    console(
+        &mut s,
+        false,
+        &[
+            "Test 0                     | PASS |",
+            "Test 1                     | FAIL |",
+        ],
+    );
+    let killed = || CoreEvent::Finished {
+        code: Some(137),
+        cancelled: false,
+        elapsed: Duration::from_secs(1),
+        results: Err("Cannot read output.xml".into()),
+    };
+    ev(&mut s, killed());
+    let statuses = |s: &Session| (0..3).map(|test| s.status_of(test)).collect::<Vec<_>>();
+    let known = [Some(Status::Pass), Some(Status::Fail), None];
+    assert_eq!(s.viewed_verdict(), Verdict::ExecutionError);
+    assert_eq!(statuses(&s), known);
+    assert_eq!(s.progress(), (1, 1, 0, 3), "2 of the 3 planned tests ended");
+    assert_eq!(s.test_result(1).unwrap().status, Status::Fail);
+    // The failure can be rerun, and is not lost when another test runs.
+    assert_eq!(
+        cmd(&mut s, Command::ReviewFailed),
+        note(Notice::Review { tests: 1 })
+    );
+    assert_eq!(review_names(&s), ["Test 1"]);
+    cmd(&mut s, Command::CloseReview);
+    start_node(&mut s, "Test 0");
+    assert_eq!(statuses(&s), [None, Some(Status::Fail), None]);
+    // Killed again before any test ended: its own progress is nothing.
+    ev(&mut s, killed());
+    assert_eq!(statuses(&s), [None, Some(Status::Fail), None]);
+    assert_eq!(s.progress(), (0, 0, 0, 1));
+    cmd(&mut s, Command::ResetResults);
+    assert_eq!(statuses(&s), [None; 3]);
+}
+
+// ---- automatic reruns of failures ----
+
+fn three_results(statuses: [Status; 3]) -> Result<RunResults, String> {
+    results(
+        (NAMES.iter().zip(statuses))
+            .map(|(name, status)| result(&format!("Project.Suite.{name}"), status))
+            .collect(),
+    )
+}
+fn started_ids(effects: &[E]) -> Option<Vec<String>> {
+    effects.iter().find_map(|effect| match effect {
+        E::Start(ids) => Some(ids.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn failures_are_not_rerun_unless_asked() {
+    let (_directory, mut s) = small();
+    assert_eq!(s.rerun_failed(), 0);
+    start_node(&mut s, "sub/");
+    let effects = finish(
+        &mut s,
+        three_results([Status::Pass, Status::Fail, Status::Pass]),
+    );
+    assert!(started_ids(&effects).is_none(), "{effects:?}");
+    assert!(effects.contains(&E::Notify(Notice::RunFinished(RunOutcome::Failures))));
+    assert!(!s.run().active());
+}
+
+#[test]
+fn rerun_failed_is_capped_and_remembered_in_the_project_state() {
+    let (_directory, mut s) = small();
+    assert_eq!(
+        cmd(&mut s, Command::SetRerunFailed { attempts: 9 }),
+        note(Notice::RerunFailedSet {
+            attempts: Session::MAX_RERUN_FAILED
+        })
+    );
+    assert_eq!(s.rerun_failed(), Session::MAX_RERUN_FAILED);
+    assert_eq!(s.state().rerun_failed, Session::MAX_RERUN_FAILED);
+    // The same value again changes nothing and says nothing.
+    assert_eq!(cmd(&mut s, Command::SetRerunFailed { attempts: 5 }), []);
+    cmd(&mut s, Command::SetRerunFailed { attempts: 0 });
+    assert_eq!(s.rerun_failed(), 0);
+    // An older state file without the key reads as "never".
+    let state: ProjectState = toml::from_str("results_reset = false").unwrap();
+    assert_eq!(state.rerun_failed, 0);
+    let text = toml::to_string(&ProjectState::default()).unwrap();
+    assert!(!text.contains("rerun_failed"), "{text}");
+}
+
+#[test]
+fn failures_rerun_automatically_until_they_pass_or_attempts_run_out() {
+    let (_directory, mut s) = small();
+    cmd(&mut s, Command::SetRerunFailed { attempts: 2 });
+    start_node(&mut s, "sub/");
+    assert_eq!(s.rerun_attempt(), 0);
+
+    // The first run fails Test 1: it is rerun at once, without a review.
+    let effects = finish(
+        &mut s,
+        three_results([Status::Pass, Status::Fail, Status::Pass]),
+    );
+    assert!(
+        effects.contains(&E::Notify(Notice::AutoRerun {
+            failed: 1,
+            attempt: 1,
+            attempts: 2
+        })),
+        "{effects:?}"
+    );
+    assert!(!effects.contains(&E::Notify(Notice::RunFinished(RunOutcome::Failures))));
+    let ended = effects.iter().position(|e| *e == E::RunEnded).unwrap();
+    let started = effects.iter().position(|e| *e == E::RunStarted).unwrap();
+    assert!(
+        ended < started,
+        "the first run ends before the rerun starts"
+    );
+    assert_eq!(started_ids(&effects), Some(vec![id_of(&s, "Test 1")]));
+    assert!(s.run().active() && s.review().is_none());
+    assert_eq!(s.rerun_attempt(), 1);
+    assert_eq!(s.run_label(), "rerun 1 of 2 · 1 failed test");
+    // The tests the rerun leaves out keep their results.
+    assert_eq!(s.status_of(0), Some(Status::Pass));
+    assert_eq!(s.status_of(2), Some(Status::Pass));
+
+    // Still failing: the second and last rerun.
+    let rerun = |status| results(vec![result("Project.Suite.Test 1", status)]);
+    let effects = finish(&mut s, rerun(Status::Fail));
+    assert_eq!(started_ids(&effects), Some(vec![id_of(&s, "Test 1")]));
+    assert_eq!(s.rerun_attempt(), 2);
+
+    // No attempts left: the chain is merged into one run (rebot --merge).
+    let effects = finish(&mut s, rerun(Status::Fail));
+    assert!(
+        effects.contains(&E::Notify(Notice::MergingReruns { runs: 3 })),
+        "{effects:?}"
+    );
+    assert!(!effects.contains(&E::Notify(Notice::RunFinished(RunOutcome::Failures))));
+    assert_eq!(started_ids(&effects), Some(vec![]), "a merge runs no tests");
+    assert!(s.run().active());
+    assert_eq!(s.rerun_attempt(), 0);
+    assert_eq!(s.run_label(), "run with its reruns merged · 3 runs");
+    // The merge's results are every test's last result: it gives the verdict
+    // and the counts of the whole run.
+    let effects = finish(
+        &mut s,
+        three_results([Status::Pass, Status::Fail, Status::Pass]),
+    );
+    assert!(started_ids(&effects).is_none(), "{effects:?}");
+    assert!(effects.contains(&E::Notify(Notice::RunFinished(RunOutcome::Failures))));
+    assert!(!s.run().active());
+    assert_eq!(s.progress(), (2, 1, 0, 3));
+
+    // A new run the user starts gets its attempts again, and a pass ends the chain.
+    start_node(&mut s, "sub/");
+    assert_eq!(s.rerun_attempt(), 0);
+    let effects = finish(
+        &mut s,
+        three_results([Status::Fail, Status::Pass, Status::Pass]),
+    );
+    assert_eq!(started_ids(&effects), Some(vec![id_of(&s, "Test 0")]));
+    let effects = finish(
+        &mut s,
+        results(vec![result("Project.Suite.Test 0", Status::Pass)]),
+    );
+    assert!(
+        effects.contains(&E::Notify(Notice::MergingReruns { runs: 2 })),
+        "{effects:?}"
+    );
+    let effects = finish(&mut s, three_results([Status::Pass; 3]));
+    assert!(started_ids(&effects).is_none());
+    assert!(effects.contains(&E::Notify(Notice::RunFinished(RunOutcome::Passed))));
+    assert_eq!(
+        (0..3).map(|test| s.status_of(test)).collect::<Vec<_>>(),
+        [Some(Status::Pass); 3]
+    );
+}
+
+#[test]
+fn a_failed_merge_of_the_reruns_keeps_their_results() {
+    let (_directory, mut s) = small();
+    cmd(&mut s, Command::SetRerunFailed { attempts: 1 });
+    start_node(&mut s, "sub/");
+    finish(
+        &mut s,
+        three_results([Status::Pass, Status::Fail, Status::Pass]),
+    );
+    let effects = finish(
+        &mut s,
+        results(vec![result("Project.Suite.Test 1", Status::Fail)]),
+    );
+    assert_eq!(started_ids(&effects), Some(vec![]), "the merge");
+    finish(&mut s, Err("rebot failed".into()));
+    assert_eq!(s.viewed_verdict(), Verdict::ExecutionError);
+    assert_eq!(
+        (0..3).map(|test| s.status_of(test)).collect::<Vec<_>>(),
+        [Some(Status::Pass), Some(Status::Fail), Some(Status::Pass)]
+    );
+}
+
+#[test]
+fn a_cancelled_run_or_a_pending_stop_question_is_not_rerun() {
+    let (_directory, mut s) = small();
+    cmd(&mut s, Command::SetRerunFailed { attempts: 3 });
+    start_node(&mut s, "sub/");
+    let effects = ev(
+        &mut s,
+        CoreEvent::Finished {
+            code: Some(1),
+            cancelled: true,
+            elapsed: Duration::ZERO,
+            results: three_results([Status::Fail, Status::Fail, Status::Fail]),
+        },
+    );
+    assert!(started_ids(&effects).is_none(), "{effects:?}");
+    // The user is being asked whether to stop: the run ends there.
+    start_node(&mut s, "sub/");
+    cmd(&mut s, Command::RequestCancel);
+    let effects = finish(
+        &mut s,
+        three_results([Status::Fail, Status::Pass, Status::Pass]),
+    );
+    assert!(started_ids(&effects).is_none(), "{effects:?}");
+    assert!(s.cancel_prompt().is_none());
+}
+
+#[test]
+fn reviewing_the_whole_project_keeps_the_scope_and_selection() {
+    let (_directory, mut s) = small();
+    let key = key_of(&s, "Test 1");
+    cmd(&mut s, Command::ToggleSelection { key });
+    let scope = s.scope();
+    assert_eq!(
+        cmd(&mut s, Command::ReviewProject),
+        note(Notice::Review { tests: 3 })
+    );
+    let review = s.review().unwrap();
+    assert_eq!(review.target.as_ref().unwrap().label, "the whole project");
+    assert_eq!(review_plan(&s).scope, Scope::Project);
+    // A target's scope is fixed: cycling does not change the plan.
+    cmd(&mut s, Command::CycleScope { forward: true });
+    assert_eq!(review_plan(&s).scope, Scope::Project);
+    let effects = cmd(&mut s, Command::ConfirmRun);
+    assert_eq!(started_ids(&effects).map(|ids| ids.len()), Some(3));
+    assert_eq!(s.scope(), scope);
+    assert_eq!(s.selected().len(), 1);
+    assert_eq!(s.run_label(), "Whole project");
+}

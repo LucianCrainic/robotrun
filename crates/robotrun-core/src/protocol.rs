@@ -58,6 +58,9 @@ pub enum Command {
     },
     ExpandAll,
     CollapseAll,
+    /// Reorder the explorer (ADR 0003 D1); expansion and selection are kept.
+    /// Front-ends remember the choice; the session only applies it.
+    SetTreeSort(crate::tree::TreeSort),
     // Selection and scope
     ToggleSelection {
         key: String,
@@ -90,11 +93,35 @@ pub enum Command {
         index: usize,
     },
     ReviewFailed,
+    /// Review a run of the whole project (`Scope::Project`), whatever the
+    /// selection, scope and filters; the session's scope is unchanged.
+    ReviewProject,
     ReviewLastRun,
     CloseReview,
     ConfirmRun,
+    /// Rerun a run's failures automatically, up to `attempts` times
+    /// (0: never; capped at `Session::MAX_RERUN_FAILED`). Remembered per project.
+    SetRerunFailed {
+        attempts: u32,
+    },
+    /// Replace a layer of execution overrides (ADR 0003 D2); refused with
+    /// `OverridesInvalid` when it does not validate.
+    SetOverrides {
+        scope: crate::overrides::OverrideScope,
+        overrides: Box<crate::overrides::Overrides>,
+    },
+    /// Clear a layer, or both (`None`): the configuration as it is again.
+    ResetOverrides {
+        scope: Option<crate::overrides::OverrideScope>,
+    },
     RequestCancel,
     ConfirmCancel,
+    /// Quit and leave the active run running; a later RobotRun adopts it.
+    QuitLeavingRun,
+    /// Watch the live run `id` (a run directory) instead; refused during a run.
+    AttachRun {
+        id: String,
+    },
     DismissCancel,
     Quit,
     Refresh,
@@ -170,6 +197,24 @@ pub enum CoreEvent {
     },
     /// The run's event stream closed without `Finished`.
     RunLost,
+    // Live runs (ADR 0003 D5)
+    /// The project's live runs, newest first.
+    LiveRuns(Result<Vec<crate::execution::live::LiveRun>, String>),
+    /// `AdoptRun` is watching the run; `Launched` follows, then its console
+    /// from the start, then `Finished`.
+    RunAdopted(Box<crate::execution::runner::Adopted>),
+    AdoptFailed {
+        error: String,
+    },
+    /// The watched run's owner went away: this RobotRun records it now.
+    RunOwnership {
+        owner: bool,
+    },
+    /// A run that ended while nobody watched was recorded (`FinalizeRun`).
+    RunFinalized {
+        id: String,
+        result: Result<(), String>,
+    },
     CancelFailed {
         error: String,
     },
@@ -220,6 +265,21 @@ pub enum Effect {
     // Engine
     Start(Box<ExecutionPlan>),
     Cancel,
+    /// Stop watching the run and leave it running (ADR 0003 D6).
+    Detach,
+    /// Answered by `LiveRuns`.
+    DiscoverLiveRuns {
+        dir: PathBuf,
+        project: PathBuf,
+    },
+    /// Watch the live run in `dir`; answered by `RunAdopted` or `AdoptFailed`.
+    AdoptRun {
+        dir: PathBuf,
+    },
+    /// Record a run that ended unwatched; answered by `RunFinalized`.
+    FinalizeRun {
+        dir: PathBuf,
+    },
     Refresh {
         root: PathBuf,
         respect_gitignore: bool,
@@ -289,6 +349,10 @@ impl Effect {
             self,
             Self::Start(_)
                 | Self::Cancel
+                | Self::Detach
+                | Self::DiscoverLiveRuns { .. }
+                | Self::AdoptRun { .. }
+                | Self::FinalizeRun { .. }
                 | Self::Refresh { .. }
                 | Self::ScanHistory { .. }
                 | Self::LoadRun { .. }
@@ -347,6 +411,65 @@ pub enum Notice {
     },
     NoFailuresToRerun,
     NoPreviousRun,
+    /// `SetRerunFailed` took effect.
+    RerunFailedSet {
+        attempts: u32,
+    },
+    /// A run found at startup is watched again: `running` when it still
+    /// runs; `owner` when this RobotRun records it.
+    RunAdopted {
+        label: String,
+        running: bool,
+        owner: bool,
+    },
+    AdoptFailed {
+        error: String,
+    },
+    /// The front-end quits and the run goes on.
+    LeavingRun,
+    /// Runs that ended while RobotRun was closed are in History now.
+    RunsRecovered {
+        count: usize,
+    },
+    /// A run directory's manifest cannot be read; it is left as it is.
+    LiveRunUnreadable {
+        id: String,
+        reason: String,
+    },
+    /// Other runs of the project are in progress and not watched here:
+    /// `AttachRun` watches one (`Session::live_runs`).
+    OtherRunsInProgress {
+        count: usize,
+    },
+    /// `SetOverrides` took effect.
+    OverridesSet {
+        scope: crate::overrides::OverrideScope,
+    },
+    /// `ResetOverrides` cleared a layer (`None`: both).
+    OverridesReset {
+        scope: Option<crate::overrides::OverrideScope>,
+    },
+    /// `SetOverrides` was refused; nothing changed.
+    OverridesInvalid {
+        error: String,
+    },
+    /// The run started takes the `count` run overrides; the next run has none.
+    RunOverridesApplied {
+        count: usize,
+    },
+    /// The last automatic rerun finished; its run and the runs before it are
+    /// merged now (`rebot --merge`), whose `RunFinished` gives the verdict.
+    /// It replaces the last rerun's `RunFinished`.
+    MergingReruns {
+        runs: usize,
+    },
+    /// A run finished with `failed` failures and they are rerun now:
+    /// rerun `attempt` of `attempts`. It replaces `RunFinished(Failures)`.
+    AutoRerun {
+        failed: usize,
+        attempt: u32,
+        attempts: u32,
+    },
     Launching,
     Cancelling {
         quit: bool,
@@ -478,6 +601,17 @@ mod tests {
             Effect::CheckEnvironment {
                 program: "robot".into(),
                 python: false,
+            },
+            Effect::Detach,
+            Effect::DiscoverLiveRuns {
+                dir: PathBuf::new(),
+                project: PathBuf::new(),
+            },
+            Effect::AdoptRun {
+                dir: PathBuf::new(),
+            },
+            Effect::FinalizeRun {
+                dir: PathBuf::new(),
             },
         ] {
             assert!(effect.is_engine(), "{effect:?}");

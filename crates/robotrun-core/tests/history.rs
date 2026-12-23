@@ -1355,6 +1355,38 @@ fn merging_opens_a_rebot_review_that_starts_like_a_run() {
 }
 
 #[test]
+fn a_failed_merge_shows_no_other_runs_results() {
+    let config = Config {
+        robot: "/x/bin/robot".into(),
+        ..Config::default()
+    };
+    let (_directory, mut s) = merge_session(config);
+    // The run on screen is not one of the merged ones.
+    start_all(&mut s);
+    finish(&mut s, 1, run_results(&[Status::Pass, Status::Fail]));
+    cmd(
+        &mut s,
+        Command::MergeRuns {
+            ids: vec!["run-a".into(), "run-c".into()],
+        },
+    );
+    cmd(&mut s, Command::ConfirmRun);
+    ev(
+        &mut s,
+        CoreEvent::Finished {
+            code: Some(252),
+            cancelled: false,
+            elapsed: Duration::from_millis(100),
+            results: Err("Cannot read output.xml".into()),
+        },
+    );
+    assert_eq!(s.viewed().unwrap().merged_from(), ["run-a", "run-c"]);
+    assert_eq!(s.viewed_verdict(), Verdict::ExecutionError);
+    assert_eq!(statuses(&s), [None; 3]);
+    assert_eq!(s.progress(), (0, 0, 0, 0));
+}
+
+#[test]
 fn a_rescan_keeps_runs_finished_but_not_yet_recorded() {
     let (_directory, mut s) = restored();
     ev(

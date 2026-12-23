@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   CircleCheck,
   CircleX,
@@ -21,9 +22,11 @@ import {
   Undo2,
   X,
   Info,
+  Radio,
 } from "lucide-react";
-import type { HistoryEntry } from "../protocol";
-import { artifactUrl, countRoles } from "../derive";
+import type { HistoryEntry, TestResultView } from "../protocol";
+import { artifactUrl, canResetResults, countRoles } from "../derive";
+import { openArtifact } from "../desktop";
 import {
   ago,
   command,
@@ -31,6 +34,7 @@ import {
   groupRole,
   plural,
   revealTest,
+  reviewRun,
   send,
   setView,
   type Tab,
@@ -40,6 +44,7 @@ import {
 } from "../store";
 import { Console } from "./Console";
 import { setPrefs, usePrefs } from "../prefs";
+import { keyLabel } from "../keys";
 
 export function Tabs() {
   const tab = useStore((s) => s.tab);
@@ -79,14 +84,14 @@ export function Tabs() {
         <div className="tools">
           <button
             className="icon-btn"
-            title={pane === "tall" ? "Show the panes above and below again" : "Fold the panes above and below away (⌘⇧↩ cycles sizes)"}
+            title={pane === "tall" ? "Show the panes above and below again" : `Fold the panes above and below away (${keyLabel("mod+shift+enter")} cycles sizes)`}
             onClick={() => togglePane("tall")}
           >
             {pane === "tall" ? <PanelBottom size={15} /> : <PanelBottomOpen size={15} />}
           </button>
           <button
             className="icon-btn"
-            title={pane === "full" ? "Restore the layout" : "Fill the window (⌘⇧↩ cycles sizes)"}
+            title={pane === "full" ? "Restore the layout" : `Fill the window (${keyLabel("mod+shift+enter")} cycles sizes)`}
             onClick={() => togglePane("full")}
           >
             {pane === "full" ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
@@ -160,7 +165,7 @@ function Details() {
             </span>
           </div>
           <div>
-            <button className="btn primary" disabled={s.run.active} onClick={() => command({ kind: "reviewNode", key: node.key })}>
+            <button className="btn primary" disabled={s.run.active} onClick={() => reviewRun({ kind: "reviewNode", key: node.key })}>
               Run {plural(n, "test")}
             </button>
           </div>
@@ -246,7 +251,7 @@ function TestDetails({ test, nodeKey }: { test: number; nodeKey: string }) {
           )}
         </div>
         <div>
-          <button className="btn primary" disabled={s.run.active} onClick={() => command({ kind: "reviewNode", key: nodeKey })}>
+          <button className="btn primary" disabled={s.run.active} onClick={() => reviewRun({ kind: "reviewNode", key: nodeKey })}>
             Run this test
           </button>
         </div>
@@ -276,7 +281,6 @@ function highlight(text: string, tokens: [number, number, string][]) {
 // ---- Results ----
 
 function Results() {
-  const project = useStore((s) => s.project)!;
   const s = useStore((s) => s.s)!;
   const [only, setOnly] = useState<"all" | "fail">("all");
   const rows = useMemo(() => {
@@ -312,28 +316,57 @@ function Results() {
           <span>Results of the shown run appear here.</span>
         </div>
       ) : (
-        <div className="scroll">
-          {rows.map((r) => {
-            const t = project.tests[r.test];
-            return (
-              <div key={r.test} className={`list-row role-${r.status}`} onClick={() => revealTest(r.test)}>
-                <span className="badge">{r.status.toUpperCase()}</span>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: "flex", gap: 8 }}>
-                    <span style={{ fontWeight: 500, flex: 1 }}>
-                      <span style={{ color: "var(--muted)" }}>{t.suite}.</span>
-                      {t.name}
-                    </span>
-                    <span style={{ color: "var(--subtle)", fontSize: "var(--text-xs)" }}>{duration(r.elapsedMs)}</span>
-                  </div>
-                  {r.message && <div className="msg">{r.message}</div>}
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        <ResultList rows={rows} />
       )}
     </>
+  );
+}
+
+/** Only the rows on screen are mounted: this list opens by itself when a run
+ * ends, and a row per test of a large suite froze the window. */
+function ResultList({ rows }: { rows: ({ test: number } & TestResultView)[] }) {
+  const project = useStore((s) => s.project)!;
+  const scroller = useRef<HTMLDivElement>(null);
+  const virtual = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scroller.current,
+    // Messages and long names wrap: rows are measured, and keep their
+    // height by test when the list is filtered or reordered.
+    estimateSize: (index) => (rows[index].message ? 58 : 37),
+    getItemKey: (index) => rows[index].test,
+    overscan: 10,
+  });
+  return (
+    <div className="scroll" ref={scroller}>
+      <div style={{ height: virtual.getTotalSize(), position: "relative" }}>
+        {virtual.getVirtualItems().map((item) => {
+          const r = rows[item.index];
+          const t = project.tests[r.test];
+          return (
+            <div
+              key={item.key}
+              data-index={item.index}
+              ref={virtual.measureElement}
+              className={`list-row role-${r.status}`}
+              style={{ position: "absolute", top: 0, left: 0, right: 0, transform: `translateY(${item.start}px)` }}
+              onClick={() => revealTest(r.test)}
+            >
+              <span className="badge">{r.status.toUpperCase()}</span>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <span style={{ fontWeight: 500, flex: 1 }}>
+                    <span style={{ color: "var(--muted)" }}>{t.suite}.</span>
+                    {t.name}
+                  </span>
+                  <span style={{ color: "var(--subtle)", fontSize: "var(--text-xs)" }}>{duration(r.elapsedMs)}</span>
+                </div>
+                {r.message && <div className="msg">{r.message}</div>}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 
@@ -390,7 +423,7 @@ function History() {
         <button
           className="btn ghost sm"
           title="Clear the shown results (nothing is deleted)"
-          disabled={!idle || s.run.resultsReset}
+          disabled={!canResetResults(s)}
           onClick={() => command({ kind: "resetResults" })}
         >
           <Undo2 size={13} /> Reset results
@@ -399,6 +432,34 @@ function History() {
           <RefreshCw size={14} />
         </button>
       </div>
+      {s.run.adopted && s.run.active && (
+        <div className="history-adopted" role="status">
+          <Radio size={13} />
+          {s.run.adopted.owner
+            ? "Reconnected to a run started before this window opened: it is recorded here when it ends."
+            : "Watching a run another RobotRun records: stopping it here still stops it."}
+        </div>
+      )}
+      {(s.history.live ?? []).length > 0 && (
+        <div className="history-live">
+          <span className="history-live-title">In progress, not watched here</span>
+          {s.history.live.map((run) => (
+            <div className="history-live-row" key={run.id}>
+              <Radio size={13} />
+              <span className="history-live-label">{run.label || run.id}</span>
+              <span className="history-live-meta">{ago(run.startedMs)}</span>
+              <button
+                className="btn sm"
+                disabled={s.run.active || s.run.adopting}
+                title={s.run.active ? "Wait for the active run to finish" : "Show this run's progress and console here"}
+                onClick={() => command({ kind: "attachRun", id: run.id })}
+              >
+                Attach
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       {entries.length === 0 ? (
         <div className="empty">
           <HistoryIcon size={26} />
@@ -480,7 +541,10 @@ function History() {
                     href={artifactUrl(entry.id, "log.html")}
                     target="_blank"
                     rel="noreferrer"
-                    onClick={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      openArtifact(event, entry.id, "log.html");
+                    }}
                   >
                     <ExternalLink size={14} />
                   </a>
@@ -518,7 +582,14 @@ function LogView({ id, report }: { id: string; report: boolean }) {
         <button className="icon-btn" title="Reload" onClick={() => setReload((n) => n + 1)}>
           <RefreshCw size={14} />
         </button>
-        <a className="icon-btn" title="Open in a new browser tab" href={url} target="_blank" rel="noreferrer">
+        <a
+          className="icon-btn"
+          title="Open in a new browser tab"
+          href={url}
+          target="_blank"
+          rel="noreferrer"
+          onClick={(event) => openArtifact(event, id, page)}
+        >
           <ExternalLink size={14} />
         </a>
       </div>

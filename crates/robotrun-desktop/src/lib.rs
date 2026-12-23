@@ -32,7 +32,7 @@ mod settings;
 mod view;
 mod wire;
 
-pub use host::OpenOptions;
+pub use host::{OpenOptions, PickRequest, Picker};
 pub use robotrun_core::config::ConfigOverrides;
 
 /// `~` and `~/…` against the home directory.
@@ -57,12 +57,31 @@ pub fn last_suite() -> Option<(PathBuf, Option<PathBuf>)> {
         .then(|| (profile.root.clone(), profile.python.clone()))
 }
 
+/// The test suite a server starts with.
+#[derive(Clone, Debug, Default)]
+pub enum Initial {
+    /// None: the UI asks for a test suite to be added or picked.
+    #[default]
+    Empty,
+    /// Open this suite before serving; an error fails `start`.
+    Open {
+        path: PathBuf,
+        python: Option<PathBuf>,
+    },
+    /// Serve at once and open this suite in the background; an error is
+    /// shown in the UI, which then offers the saved suites.
+    Background {
+        path: PathBuf,
+        python: Option<PathBuf>,
+    },
+}
+
 /// A running server.
 pub struct Running {
     pub url: String,
     pub port: u16,
-    pub project: String,
-    pub tests: usize,
+    /// The project opened before serving (`Initial::Open`): its name and tests.
+    pub project: Option<(String, usize)>,
     requests: mpsc::Sender<host::Request>,
     stop: oneshot::Sender<()>,
     server: JoinHandle<std::io::Result<()>>,
@@ -78,42 +97,49 @@ impl Running {
     /// Stop serving, cancel and reap any run, and let the project state save
     /// land (at most ~12 s).
     pub async fn shutdown(self) {
+        self.close(false).await;
+    }
+
+    /// Stop serving and leave any run going: the next RobotRun reconnects to
+    /// it (ADR 0003 D6). The project state save lands first.
+    pub async fn detach(self) {
+        self.close(true).await;
+    }
+
+    async fn close(self, leave_run: bool) {
         let _ = self.stop.send(());
         let _ = tokio::time::timeout(Duration::from_secs(2), self.server).await;
         let (done, wait) = oneshot::channel();
-        if self
-            .requests
-            .send(host::Request::Shutdown(done))
-            .await
-            .is_ok()
-        {
+        let request = host::Request::Shutdown { done, leave_run };
+        if self.requests.send(request).await.is_ok() {
             let _ = tokio::time::timeout(Duration::from_secs(12), wait).await;
         }
     }
 
-    /// Serve until `signal` completes, then shut down.
+    /// Serve until `signal` completes, then shut down leaving any run going.
     pub async fn serve_until(self, signal: impl std::future::Future<Output = ()>) {
         signal.await;
-        self.shutdown().await;
+        self.detach().await;
     }
 }
 
-/// Discover `path`, start the host and serve on `127.0.0.1:port` (0 picks a
+/// Start the host with `initial` and serve on `127.0.0.1:port` (0 picks a
 /// free port). Must run inside a multi-threaded Tokio runtime.
-pub async fn start(
-    path: &Path,
-    python: Option<PathBuf>,
-    port: u16,
-    options: OpenOptions,
-) -> Result<Running> {
-    let path = path
-        .canonicalize()
-        .with_context(|| format!("Cannot open {}", path.display()))?;
-    let opened = host::open(&path, python, &options).await?;
-    let project = view::project_name(opened.session.project());
-    let tests = opened.session.project().tests.len();
+pub async fn start(initial: Initial, port: u16, options: OpenOptions) -> Result<Running> {
+    let (opened, background) = match initial {
+        Initial::Empty => (None, None),
+        Initial::Open { path, python } => {
+            let path = canonical(&path)?;
+            (Some(host::open(&path, python, &options).await?), None)
+        }
+        Initial::Background { path, python } => (None, Some((path, python))),
+    };
+    let project = (opened.as_ref()).map(|opened| {
+        let project = opened.session.project();
+        (view::project_name(project), project.tests.len())
+    });
     let active = Arc::new(AtomicBool::new(false));
-    let requests = host::spawn(opened, options, active.clone());
+    let requests = host::spawn(opened, background, options, active.clone());
 
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port)))
         .await
@@ -135,10 +161,14 @@ pub async fn start(
         url: format!("http://127.0.0.1:{port}/"),
         port,
         project,
-        tests,
         requests,
         stop,
         server,
         active,
     })
+}
+
+fn canonical(path: &Path) -> Result<PathBuf> {
+    path.canonicalize()
+        .with_context(|| format!("Cannot open {}", path.display()))
 }

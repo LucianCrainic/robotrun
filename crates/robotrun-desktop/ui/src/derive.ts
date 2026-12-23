@@ -7,8 +7,9 @@ import { type Role, testRole } from "./store";
 /** The role and word the header pill and status bar show. */
 export function phase(s: Sections): { role: Role; text: string } {
   const run = s.run;
-  if (run.phase === "launching") return { role: "running", text: "Starting" };
-  if (run.active) return { role: "running", text: "Running" };
+  const rerun = run.rerunAttempt > 0 ? `Rerun ${run.rerunAttempt}/${run.rerunFailed}` : null;
+  if (run.phase === "launching") return { role: "running", text: rerun ? `Starting ${rerun.toLowerCase()}` : "Starting" };
+  if (run.active) return { role: "running", text: rerun ? `Running ${rerun.toLowerCase()}` : "Running" };
   switch (run.verdict) {
     case "passed":
       return { role: "pass", text: "Passed" };
@@ -53,9 +54,17 @@ export function viewingOlder(s: Sections): HistoryEntry | null {
   return viewed && latest && viewed.id !== latest.id ? viewed : null;
 }
 
+/** Whether "Reset results" has anything to clear: a run's results are shown
+ * and none is running (resetting deletes nothing; History keeps every run). */
+export function canResetResults(s: Sections) {
+  return !s.run.active && !s.run.resultsReset && s.run.viewedId !== null;
+}
+
 /** The tests the shown run planned, in project (execution) order. */
 export function tiles(project: ProjectView, s: Sections): number[] {
-  if (s.run.resultsReset) return [];
+  // A reset clears the results shown before it, never a run started after it:
+  // the core keeps the flag until that run ends.
+  if (s.run.resultsReset && !s.run.active) return [];
   if (s.plan.planned.length > 0 && (s.run.active || s.run.viewingActive || !s.run.viewedId)) {
     return s.plan.planned;
   }

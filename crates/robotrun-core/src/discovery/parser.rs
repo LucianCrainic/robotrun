@@ -1,6 +1,7 @@
 //! Read-only parser for Robot Framework's plain text format.
 //!
 //! This deliberately does not resolve variables or import any resources/libraries.
+use super::native;
 use crate::model::{Test, normalize};
 use std::path::Path;
 
@@ -21,6 +22,9 @@ pub(crate) struct ParsedFile {
     pub settings: Settings,
     pub tests: Vec<Test>,
     pub warnings: Vec<String>,
+    /// Robot finds exactly `tests` in this file (see `native`).
+    pub exact: bool,
+    pub sets_language: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -316,6 +320,8 @@ pub(crate) fn parse(path: &Path, source: &str) -> ParsedFile {
         index = next;
     }
     finish(&mut parsed, &mut current, lines.len());
+    parsed.exact = native::finds_exactly(&parsed, source);
+    parsed.sets_language = native::sets_language(source);
     parsed
 }
 

@@ -43,6 +43,27 @@ pub fn var(name: &str) -> Option<OsString> {
     }
 }
 
+/// The whole environment as a child sees it after [`apply`], for display.
+/// Values that are not UTF-8 are shown lossily.
+pub fn vars() -> Vec<(String, String)> {
+    let appdir = std::env::var_os("APPDIR");
+    let mut vars: std::collections::BTreeMap<OsString, OsString> = std::env::vars_os().collect();
+    for (name, value) in changes(appdir.as_deref(), vars.clone()) {
+        match value {
+            Some(value) => vars.insert(name, value),
+            None => vars.remove(&name),
+        };
+    }
+    vars.into_iter()
+        .map(|(name, value)| {
+            (
+                name.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect()
+}
+
 /// The variables to change, given the app directory and the environment:
 /// `(name, None)` removes one, `(name, Some(value))` replaces it.
 fn changes(

@@ -39,10 +39,20 @@ pub(crate) type Job = Pin<Box<dyn Future<Output = Vec<CoreEvent>> + Send + 'stat
 /// How long shutdown waits for pending jobs (a `SaveState` sent before `Quit`).
 const JOB_GRACE: Duration = Duration::from_secs(2);
 
-/// The front-end's handle on the engine actor.
+/// The front-end's handle on the engine actor. Dropping it (a panic
+/// unwinding, a front-end that just exits) leaves the active run running, as
+/// `detach` does; `shutdown` stops it (ADR 0003 D6).
 pub struct Engine {
-    requests: mpsc::UnboundedSender<Effect>,
-    actor: JoinHandle<ShutdownReport>,
+    requests: Option<mpsc::UnboundedSender<Effect>>,
+    actor: Option<JoinHandle<ShutdownReport>>,
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        if let Some(requests) = self.requests.take() {
+            let _ = requests.send(Effect::Detach);
+        }
+    }
 }
 
 /// What `Engine::shutdown` found and did.
@@ -78,14 +88,29 @@ impl Engine {
         let (requests, inbox) = mpsc::unbounded_channel();
         let (events, receiver) = mpsc::channel(Self::EVENT_CAPACITY);
         let actor = runtime.spawn(Actor::new(launcher, events).run(inbox));
-        (Engine { requests, actor }, receiver)
+        let engine = Engine {
+            requests: Some(requests),
+            actor: Some(actor),
+        };
+        (engine, receiver)
     }
 
     /// Non-blocking, callable from any thread. Front-end effects are ignored.
     pub fn execute(&self, effect: Effect) {
-        if effect.is_engine() {
-            let _ = self.requests.send(effect);
+        if effect.is_engine()
+            && let Some(requests) = &self.requests
+        {
+            let _ = requests.send(effect);
         }
+    }
+
+    /// Like `shutdown`, but the active run goes on: it is left to run (its
+    /// console and exit go to its run directory) and a later RobotRun adopts it.
+    pub async fn detach(mut self) -> ShutdownReport {
+        if let Some(requests) = &self.requests {
+            let _ = requests.send(Effect::Detach);
+        }
+        self.finish().await
     }
 
     /// Reap exactly like the old TUI loop: wait ≤10 s for a pending launch, cancel the
@@ -93,9 +118,16 @@ impl Engine {
     /// `SaveState` sent before it lands) and abort the rest. Requests sent before
     /// it are carried out first; events from here on are not delivered. With no
     /// run and no jobs it returns at once.
-    pub async fn shutdown(self) -> ShutdownReport {
-        drop(self.requests);
-        match self.actor.await {
+    pub async fn shutdown(mut self) -> ShutdownReport {
+        self.finish().await
+    }
+
+    async fn finish(&mut self) -> ShutdownReport {
+        drop(self.requests.take());
+        let Some(actor) = self.actor.take() else {
+            return ShutdownReport::default();
+        };
+        match actor.await {
             Ok(report) => report,
             Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
             Err(_) => ShutdownReport::default(),
@@ -147,6 +179,8 @@ struct Actor<L> {
     history: history::History,
     state: state::State,
     environments: environments::Environments,
+    /// `Detach` was requested: reaping leaves the run running.
+    detached: bool,
 }
 
 impl<L: Launch> Actor<L> {
@@ -163,6 +197,7 @@ impl<L: Launch> Actor<L> {
             history: Default::default(),
             state: Default::default(),
             environments: Default::default(),
+            detached: false,
         }
     }
 
@@ -220,6 +255,35 @@ impl<L: Launch> Actor<L> {
                 self.launch = Some(tokio::spawn(self.launcher.launch(*plan)));
             }
             Effect::Cancel => self.cancel().await,
+            // Only a request to stop the actor: reaping then leaves the run.
+            Effect::Detach => self.detached = true,
+            Effect::AdoptRun { dir } => self.adopt(&dir),
+            Effect::DiscoverLiveRuns { dir, project } => {
+                self.jobs.spawn(async move {
+                    let scanned = tokio::task::spawn_blocking(move || {
+                        crate::execution::live::scan(&dir, &project).map_err(|e| format!("{e:#}"))
+                    })
+                    .await;
+                    vec![CoreEvent::LiveRuns(scanned.unwrap_or_else(|error| {
+                        Err(format!("Live run discovery failed: {error}"))
+                    }))]
+                });
+            }
+            Effect::FinalizeRun { dir } => {
+                self.jobs.spawn(async move {
+                    let id = dir
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let done = tokio::task::spawn_blocking(move || {
+                        crate::execution::live::finalize(&dir).map_err(|e| format!("{e:#}"))
+                    })
+                    .await;
+                    let result =
+                        done.unwrap_or_else(|error| Err(format!("Finalizing failed: {error}")));
+                    vec![CoreEvent::RunFinalized { id, result }]
+                });
+            }
             Effect::Refresh {
                 root,
                 respect_gitignore,
@@ -293,6 +357,25 @@ impl<L: Launch> Actor<L> {
         }
     }
 
+    /// Watch a live run; never while another run is watched or launching.
+    fn adopt(&mut self, dir: &std::path::Path) {
+        if self.launch.is_some() || self.run.is_some() {
+            return self.emit(CoreEvent::AdoptFailed {
+                error: "A run is already active".into(),
+            });
+        }
+        match runner::adopt(dir) {
+            Ok((handle, adopted)) => {
+                self.run = Some(handle);
+                self.emit(CoreEvent::RunAdopted(Box::new(adopted)));
+                self.emit(CoreEvent::Launched);
+            }
+            Err(error) => self.emit(CoreEvent::AdoptFailed {
+                error: format!("{error:#}"),
+            }),
+        }
+    }
+
     fn launched(&mut self, result: Result<Result<RunHandle>, JoinError>) {
         match result {
             Ok(Ok(handle)) => {
@@ -314,6 +397,7 @@ impl<L: Launch> Actor<L> {
             Some(RunEvent::Partial { stderr, line }) => {
                 self.emit(CoreEvent::OutputPartial { stderr, line });
             }
+            Some(RunEvent::Ownership { owner }) => self.emit(CoreEvent::RunOwnership { owner }),
             Some(RunEvent::Finished {
                 code,
                 cancelled,
@@ -364,6 +448,13 @@ impl<L: Launch> Actor<L> {
             if let Ok(Ok(handle)) = result {
                 self.run = Some(handle);
             }
+        }
+        if self.detached
+            && let Some(run) = self.run.take()
+        {
+            // Stop watching; the run goes on, free for the next RobotRun to own.
+            report.had_run = true;
+            run.detach().await;
         }
         if let Some(mut run) = self.run.take() {
             report.had_run = true;
@@ -432,6 +523,8 @@ mod tests {
             selection_file: None,
             kind: Default::default(),
             virtual_env: None,
+            env: vec![],
+            info: Default::default(),
         })
     }
 
@@ -775,8 +868,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_dropped_engine_cancels_its_run_and_exits() {
-        let (tx, rx) = mpsc::channel(8);
+    async fn a_dropped_engine_leaves_its_run_running() {
+        let (_tx, rx) = mpsc::channel(8);
         let (cancel, cancelled) = oneshot::channel();
         let (engine, mut events) = Engine::spawn_with(
             &Handle::current(),
@@ -785,10 +878,39 @@ mod tests {
         engine.execute(Effect::Start(plan()));
         assert!(matches!(events.recv().await, Some(CoreEvent::Launched)));
         drop(engine);
-        assert_eq!(cancelled.await, Ok(()));
-        tx.send(finished(true)).await.unwrap();
-        // The actor read Finished while reaping, then exited without delivering it.
+        // The actor exits without delivering more, and drops the handle
+        // without asking the run to stop (ADR 0003 D6).
         assert!(events.recv().await.is_none());
+        assert!(cancelled.await.is_err(), "no stop request");
+    }
+
+    #[tokio::test]
+    async fn detach_leaves_the_run_and_shutdown_stops_it() {
+        let (_tx, rx) = mpsc::channel(8);
+        let (cancel, cancelled) = oneshot::channel();
+        let (engine, mut events) = Engine::spawn_with(
+            &Handle::current(),
+            handing(RunHandle::from_parts(rx, cancel)),
+        );
+        engine.execute(Effect::Start(plan()));
+        assert!(matches!(events.recv().await, Some(CoreEvent::Launched)));
+        let report = engine.detach().await;
+        assert!(report.had_run && !report.run_finished);
+        assert!(cancelled.await.is_err(), "no stop request");
+
+        let (tx, rx) = mpsc::channel(8);
+        let (cancel, cancelled) = oneshot::channel();
+        let (engine, mut events) = Engine::spawn_with(
+            &Handle::current(),
+            handing(RunHandle::from_parts(rx, cancel)),
+        );
+        engine.execute(Effect::Start(plan()));
+        assert!(matches!(events.recv().await, Some(CoreEvent::Launched)));
+        let shutdown = tokio::spawn(engine.shutdown());
+        assert_eq!(cancelled.await, Ok(()), "shutdown asks the run to stop");
+        tx.send(finished(true)).await.unwrap();
+        let report = shutdown.await.unwrap();
+        assert!(report.had_run && report.run_finished);
     }
 
     fn output(line: &str) -> CoreEvent {

@@ -32,67 +32,58 @@ function splitDoc(text: string) {
 
 const roleOf = (word: string): Role => (word === "PASS" ? "pass" : word === "FAIL" ? "fail" : "skip");
 
-/** Rows for `lines` (`[stderr, text]`), then the unfinished `pending` line. */
-export function classify(lines: [boolean, string][], pending: [boolean, string] | null): Row[] {
-  const rows: Row[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const [stderr, text] = lines[i];
-    if (stderr) {
-      rows.push({ kind: "stderr", text });
-      continue;
-    }
-    const rule = isRule(text);
-    if (rule) {
-      rows.push({ kind: "rule", heavy: rule.heavy });
-      continue;
-    }
-    const stats = STATS.exec(text);
-    if (stats) {
-      rows.push({
-        kind: "stats",
-        total: stats[1],
-        passed: Number(stats[2]),
-        failed: Number(stats[3]),
-        skipped: Number(stats[4] ?? 0),
-      });
-      continue;
-    }
-    const artifact = ARTIFACT.exec(text);
-    if (artifact) {
-      rows.push({ kind: "artifact", label: `${artifact[1]}:`, path: artifact[2].trim() });
-      continue;
-    }
-    const status = STATUS.exec(text);
-    if (status) {
-      const next = lines[i + 1]?.[1] ?? "";
-      rows.push({ kind: "status", ...splitDoc(status[1]), role: roleOf(status[2]), suite: STATS.test(next) });
-      continue;
-    }
-    const previous = lines[i - 1]?.[1];
-    if (text.trim() && previous !== undefined && isRule(previous) && (isRule(previous) as { heavy: boolean }).heavy) {
-      rows.push({ kind: "suite", ...splitDoc(text) });
-      continue;
-    }
-    const messageRole = messageAfterStatus(lines, i);
-    if (messageRole && text.trim()) {
-      rows.push({ kind: "message", role: messageRole, text });
-      continue;
-    }
-    rows.push({ kind: "text", text });
+type Line = [stderr: boolean, text: string];
+
+/** How many rows the console shows: one per line, then the unfinished
+ * `pending` line unless it is blank. */
+export function rowCount(lines: Line[], pending: Line | null): number {
+  return lines.length + (pending?.[1].trim() ? 1 : 0);
+}
+
+/** The row at `index` (below `rowCount`). Only the rows on screen are asked
+ * for: classifying the whole buffer with every batch of output kept the main
+ * thread busy for as long as a chatty run printed. */
+export function rowAt(lines: Line[], pending: Line | null, index: number): Row {
+  if (index < lines.length) return classify(lines, index);
+  const [stderr, text] = pending!;
+  if (stderr) return { kind: "stderr", text };
+  const match = /^(.*?)\s{2,}([.FS]*)\s*$/.exec(text);
+  return { kind: "running", name: (match ? match[1] : text).trim(), markers: match ? match[2] : "" };
+}
+
+function classify(lines: Line[], index: number): Row {
+  const [stderr, text] = lines[index];
+  if (stderr) return { kind: "stderr", text };
+  const rule = isRule(text);
+  if (rule) return { kind: "rule", heavy: rule.heavy };
+  const stats = STATS.exec(text);
+  if (stats) {
+    return {
+      kind: "stats",
+      total: stats[1],
+      passed: Number(stats[2]),
+      failed: Number(stats[3]),
+      skipped: Number(stats[4] ?? 0),
+    };
   }
-  if (pending && pending[1].trim()) {
-    const [stderr, text] = pending;
-    if (stderr) rows.push({ kind: "stderr", text });
-    else {
-      const match = /^(.*?)\s{2,}([.FS]*)\s*$/.exec(text);
-      rows.push({ kind: "running", name: (match ? match[1] : text).trim(), markers: match ? match[2] : "" });
-    }
+  const artifact = ARTIFACT.exec(text);
+  if (artifact) return { kind: "artifact", label: `${artifact[1]}:`, path: artifact[2].trim() };
+  const status = STATUS.exec(text);
+  if (status) {
+    const next = lines[index + 1]?.[1] ?? "";
+    return { kind: "status", ...splitDoc(status[1]), role: roleOf(status[2]), suite: STATS.test(next) };
   }
-  return rows;
+  if (text.trim()) {
+    const previous = index > 0 && isRule(lines[index - 1][1]);
+    if (previous && previous.heavy) return { kind: "suite", ...splitDoc(text) };
+    const role = messageAfterStatus(lines, index);
+    if (role) return { kind: "message", role, text };
+  }
+  return { kind: "text", text };
 }
 
 /** A plain line after a FAIL/SKIP status line is that test's message. */
-function messageAfterStatus(lines: [boolean, string][], index: number): Role | null {
+function messageAfterStatus(lines: Line[], index: number): Role | null {
   for (let back = index - 1; back >= Math.max(0, index - 40); back--) {
     const [stderr, text] = lines[back];
     if (stderr) continue;
