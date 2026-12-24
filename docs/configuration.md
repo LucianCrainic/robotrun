@@ -402,7 +402,7 @@ with its artifacts. Stopping a run is always explicit: the TUI's quit prompt dur
 offers *stop* (Enter), *quit, leave it running* (`l`) and *keep running* (Esc); the GUI's
 close dialog offers *Quit, keep it running* and *Stop and quit*. A reconnected run never
 starts automatic reruns. If several runs of a project are in progress, the newest is
-reconnected and History lists the others: **Attach** in the GUI; in the TUI, History
+reconnected and History lists the others as running, without counts, and cannot delete them: **Attach** in the GUI; in the TUI, History
 (`3`) says how many are in progress and `a` opens the list, where `Enter` watches one
 instead.
 

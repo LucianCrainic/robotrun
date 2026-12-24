@@ -71,6 +71,7 @@ fn entry(id: &str, ms: u64) -> HistoryEntry {
         results: Loaded::NotLoaded,
         broken: None,
         missing_sources: vec![],
+        live: false,
     }
 }
 fn pinned(mut entry: HistoryEntry) -> HistoryEntry {

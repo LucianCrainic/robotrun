@@ -26,6 +26,9 @@ use std::{
     time::{Instant, UNIX_EPOCH},
 };
 
+/// Why a run in progress can be neither viewed, merged nor deleted.
+const IN_PROGRESS: &str = "The run is still in progress";
+
 /// The history entry whose statuses the tree shows, with its results
 /// associated to the project's tests.
 #[derive(Debug)]
@@ -112,18 +115,34 @@ impl Session {
     pub(super) fn apply_history(&mut self, command: Command, now: Instant) -> Vec<Effect> {
         let _ = now;
         match command {
-            Command::RefreshHistory => vec![Effect::ScanHistory {
-                dir: self.history_dir(),
-            }],
+            Command::RefreshHistory => {
+                let mut effects = vec![Effect::ScanHistory {
+                    dir: self.history_dir(),
+                }];
+                // Runs that another RobotRun has started since.
+                if self.finds_live_runs {
+                    effects.push(self.discover_live_runs());
+                }
+                effects
+            }
             Command::ViewRun { id } => self.view_run(&id),
             Command::FocusRun { id } => self.load_run(&id),
             Command::ResetResults => self.reset_results(),
             Command::MergeRuns { ids } => self.merge_runs(&ids),
             Command::TogglePin { id } => self.toggle_pin(&id),
             Command::DeleteRuns { ids } => {
+                let live = (ids.iter())
+                    .find(|id| self.history_entry(id).is_some_and(|entry| entry.live))
+                    .cloned();
                 let ids = self.deletable(ids);
                 self.pending_delete = (!ids.is_empty()).then_some(ids);
-                vec![]
+                match live {
+                    Some(id) if self.pending_delete.is_none() => notify(Notice::RunUnavailable {
+                        id,
+                        reason: IN_PROGRESS.into(),
+                    }),
+                    _ => vec![],
+                }
             }
             Command::ConfirmDelete => {
                 let ids = self.pending_delete.take().unwrap_or_default();
@@ -303,6 +322,7 @@ impl Session {
             },
             broken: None,
             missing_sources: vec![],
+            live: false,
         };
         self.history.retain(|entry| entry.id != id);
         self.history.insert(0, entry);
@@ -399,7 +419,7 @@ impl Session {
         let Some(entry) = self.entry_mut(id) else {
             return vec![];
         };
-        if entry.broken.is_some() || !matches!(entry.results, Loaded::NotLoaded) {
+        if entry.live || entry.broken.is_some() || !matches!(entry.results, Loaded::NotLoaded) {
             return vec![];
         }
         entry.results = Loaded::Loading;
@@ -513,8 +533,9 @@ impl Session {
         effects
     }
 
-    /// `ids` that name history entries, once each, other than the active
-    /// run's and, while a merge is active, its sources.
+    /// `ids` that name history entries, once each, other than runs in
+    /// progress (another RobotRun's too), the active run's and, while a merge
+    /// is active, its sources.
     fn deletable(&self, ids: Vec<String>) -> Vec<String> {
         let active = (self.run.active())
             .then_some(self.run.last_plan.as_ref())
@@ -528,8 +549,9 @@ impl Session {
             .filter(|id| seen.insert(id.clone()))
             .filter(|id| !sources.contains(id))
             .filter(|id| {
-                self.history_entry(id)
-                    .is_some_and(|entry| Some(&entry.dir) != active.map(|plan| &plan.output_dir))
+                self.history_entry(id).is_some_and(|entry| {
+                    !entry.live && Some(&entry.dir) != active.map(|plan| &plan.output_dir)
+                })
             })
             .collect()
     }
@@ -552,8 +574,8 @@ impl Session {
                 {
                     entry.results = old.results.clone();
                 }
-                // The run may have been live then, its output.xml unfinished.
-                if matches!(old.results, Loaded::Failed(_)) {
+                // It may have ended since, or its output.xml was unfinished.
+                if old.live || matches!(old.results, Loaded::Failed(_)) {
                     retry.push(entry.id.clone());
                 }
                 entry.counts = entry.counts.or(old.counts);
@@ -678,6 +700,9 @@ fn update_run_meta(
 
 /// Why `entry` cannot be viewed or merged.
 fn unavailable(entry: &HistoryEntry) -> Option<String> {
+    if entry.live {
+        return Some(IN_PROGRESS.into());
+    }
     match (&entry.broken, &entry.results) {
         (Some(reason), _) | (None, Loaded::Failed(reason)) => Some(reason.clone()),
         _ => None,

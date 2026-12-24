@@ -2,7 +2,7 @@
 use crate::{
     config::Config,
     environments::{Environment, Probe},
-    execution::{ExecutionPlan, PlanKind, Scope, results::RunResults},
+    execution::{ExecutionPlan, PlanKind, Scope, live, results::RunResults},
 };
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -96,6 +96,9 @@ pub struct HistoryEntry {
     /// Sidecar counts, else from loaded results.
     pub counts: Option<Counts>,
     pub results: Loaded,
+    /// The run is still in progress: it has no results yet, and `meta` comes
+    /// from its manifest until it is recorded.
+    pub live: bool,
     /// Why the run cannot be read.
     pub broken: Option<String>,
     /// Merged entries only: sources that no longer exist.
@@ -218,6 +221,7 @@ pub(crate) fn read_entry(dir: &Path) -> Option<HistoryEntry> {
     let output = dir.join("output.xml");
     let has_sidecar = std::fs::symlink_metadata(dir.join(SIDECAR)).is_ok();
     let has_output = output.is_file();
+    let running = live::running(dir);
     if !has_sidecar && !has_output {
         return None;
     }
@@ -229,6 +233,8 @@ pub(crate) fn read_entry(dir: &Path) -> Option<HistoryEntry> {
         },
         Err(error) => (None, Some(format!("{error:#}"))),
     };
+    let live = running.is_some();
+    let meta = meta.or_else(|| running.map(|manifest| manifest_meta(&manifest)));
     let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
     let started = meta
         .as_ref()
@@ -237,7 +243,7 @@ pub(crate) fn read_entry(dir: &Path) -> Option<HistoryEntry> {
         .or_else(|| modified(&output))
         .or_else(|| modified(dir));
     let mut results = Loaded::NotLoaded;
-    if !has_output && broken.is_none() {
+    if !has_output && !live && broken.is_none() {
         if meta
             .as_ref()
             .is_some_and(|meta| meta.verdict == "cancelled")
@@ -254,9 +260,22 @@ pub(crate) fn read_entry(dir: &Path) -> Option<HistoryEntry> {
         meta,
         started,
         results,
+        live,
         broken,
         missing_sources: vec![],
     })
+}
+
+/// What the manifest says of a run in progress. It has no verdict yet.
+fn manifest_meta(manifest: &live::Manifest) -> RunMeta {
+    RunMeta {
+        format: SIDECAR_FORMAT,
+        start: utc_rfc3339(manifest.started()),
+        start_unix_ms: manifest.started_unix_ms,
+        scope: manifest.label.clone(),
+        environment: manifest.environment.clone(),
+        ..RunMeta::default()
+    }
 }
 
 /// The sidecar of the run in `dir`, `None` when it has none. Unknown keys are
@@ -580,6 +599,7 @@ pub(crate) fn prune_candidates_for(
         .iter()
         .filter(|entry| {
             entry.meta.is_some()
+                && !entry.live
                 && !record_unreadable(entry)
                 && !entry.pinned()
                 && entry.merged_from().is_empty()
@@ -624,6 +644,7 @@ mod tests {
             results: Loaded::NotLoaded,
             broken: None,
             missing_sources: vec![],
+            live: false,
         }
     }
 
