@@ -1,9 +1,23 @@
-// What the pages share. The version and the logo come from the app itself.
+// What the pages share. The versions and the logo come from the apps themselves.
 import cargo from "../../Cargo.toml?raw";
 import { LOGO_PATH } from "../../crates/robotrun-desktop/ui/src/logo";
 
-export const VERSION = cargo.match(/^version = "(.+)"$/m)![1];
 export const REPO = "https://github.com/LucianCrainic/robotrun";
+
+/** The repository's tags, newest version first (astro.config.mjs). */
+declare const __TAGS__: string;
+
+/** The newest stable release of an app. The two are released apart, so their tags
+ * say it. A copy without tags has only the workspace version. */
+function release(app: "gui" | "tui") {
+  // A pre-release has a '-' after the version, which this skips, as install.sh does.
+  const stable = __TAGS__.match(new RegExp(`^${app}-v([\\d.]+)$`, "m")) ?? cargo.match(/^version = "(.+)"$/m)!;
+  return { version: stable[1], href: `${REPO}/releases/tag/${app}-v${stable[1]}` };
+}
+export const RELEASES = [
+  { label: "GUI", name: "Desktop app", ...release("gui") },
+  { label: "TUI", name: "Terminal app", ...release("tui") },
+];
 export const ISSUES = `${REPO}/issues`;
 export const DISCUSSIONS = `${REPO}/discussions`;
 const INSTALLER = "https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/install.sh";
