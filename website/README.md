@@ -22,7 +22,7 @@ pnpm build    # type-check, then write dist/
 | `capture/` | The scripts that make those recordings |
 
 Some of the site is read from the rest of the repository, so it has one source:
-the version (`Cargo.toml`), the colors (`crates/robotrun-desktop/ui/src/theme.css`),
+the version of each app (its newest `gui-v` or `tui-v` tag), the colors (`crates/robotrun-desktop/ui/src/theme.css`),
 the logo (`ui/src/logo.ts`) and the configuration reference (`docs/configuration.md`).
 
 By hand, when they change: the feature table and its keys (`src/pages/index.astro`),

@@ -1,6 +1,6 @@
 `robotrun`, the terminal UI: explore, filter and run Robot Framework tests from
 a terminal. It is one binary, for Linux and macOS 11 or later. The desktop app
-has [releases of its own](@REPO@/releases?q=gui-v).
+has [releases of its own](@REPO@/releases?q=%22RobotRun+Desktop%22).
 
 ## Install
 

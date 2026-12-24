@@ -1,6 +1,6 @@
 RobotRun Desktop, the graphical app: explore, filter and run Robot Framework
 tests in a window, on Linux and macOS 11 or later. The terminal UI has
-[releases of its own](@REPO@/releases?q=tui-v).
+[releases of its own](@REPO@/releases?q=%22RobotRun+TUI%22).
 
 ## Install
 
