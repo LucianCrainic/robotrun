@@ -372,7 +372,7 @@ wins, lists are concatenated in this order:
    `ROBOT_OPTIONS` and `REBOT_OPTIONS` removed, and the selection and output options.
 
 Include and exclude patterns follow Robot's tag patterns (`AND` or `&`, `OR`, `NOT`, `*`,
-`?`; case, spaces and underscores ignored). RobotRun applies them when it plans the run,
+`?`, `[abc]`; case, spaces and underscores ignored). RobotRun applies them when it plans the run,
 so the review shows exactly the tests that run; a pattern that leaves no test refuses the
 run. Values of variables whose names suggest a secret (`PASSWORD`, `SECRET`, `TOKEN`,
 `KEY`, `CREDENTIAL`, `AUTH`, `COOKIE`, `SESSION`, `PRIVATE`, …) are masked wherever
