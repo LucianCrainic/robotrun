@@ -1,0 +1,101 @@
+name: Bug report
+description: Something broke, looks wrong or used to work.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time. Please [search the open issues](https://github.com/LucianCrainic/robotrun/issues) first: if yours is there, add what you know to it.
+
+        **Issues are public.** Remove passwords, tokens and private names from everything you paste, and from screenshots too.
+  - type: dropdown
+    id: app
+    attributes:
+      label: Which app?
+      options:
+        - Desktop app (robotrun-desktop)
+        - Terminal app (robotrun)
+        - Both
+        - Browser version (robotrun-web)
+        - Installer or package
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: And what did you expect instead? Copy error messages word for word.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen?
+      description: Every step from starting RobotRun, with the command you typed and the keys or buttons you used. Say so if it only happens sometimes.
+      placeholder: |
+        1. Run `robotrun tests/ --tags smoke`
+        2. Press `r` on a suite
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: screenshot
+    attributes:
+      label: Screenshot or recording
+      description: Drag an image or a video here. For anything you can see on the screen, this helps the most.
+  - type: input
+    id: version
+    attributes:
+      label: RobotRun version
+      description: Run `robotrun --version`, or look at the bottom left of the desktop app. Include `-dev+<commit>` if it is there.
+      placeholder: 0.3.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How did you install it?
+      options:
+        - Installer script (install.sh)
+        - Download from GitHub Releases (.dmg, .rpm, .deb, .AppImage, .tar.gz)
+        - Built from source
+        - Something else (say what below)
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system
+      description: Name, version and processor. On Linux, say which desktop too if the problem is in the desktop app.
+      placeholder: macOS 26 on Apple silicon, or Fedora 43 x86_64 with GNOME
+    validations:
+      required: true
+  - type: input
+    id: robot
+    attributes:
+      label: Robot Framework and Python
+      description: The output of `robot --version`, from the environment your tests run in.
+      placeholder: Robot Framework 7.5.1 (Python 3.12.0 on linux)
+    validations:
+      required: true
+  - type: input
+    id: terminal
+    attributes:
+      label: Terminal
+      description: Terminal app only. Say if you use tmux, screen or SSH.
+      placeholder: Ghostty 1.2 with tmux, over SSH
+  - type: textarea
+    id: suite
+    attributes:
+      label: A small test file that shows it
+      description: If the problem depends on your tests, the shortest `.robot` file that still shows it.
+      render: robotframework
+  - type: textarea
+    id: logs
+    attributes:
+      label: Output and configuration
+      description: |
+        What you have of these, with secrets removed:
+        the text in the terminal; `console-stderr.txt` from the run's folder in `~/.robotrun` if a run failed to start or finish;
+        the output of `robotrun --print-config` if you changed the configuration (it prints your variables as they are).
+      render: text

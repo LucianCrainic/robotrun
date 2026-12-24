@@ -1,0 +1,18 @@
+name: Documentation or website
+description: Something is wrong, missing or hard to follow.
+labels: [documentation]
+body:
+  - type: input
+    id: page
+    attributes:
+      label: Which page?
+      description: A link, or a file and its heading.
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is wrong or missing?
+      description: If a command did not work, paste it with its output, and say which system you are on.
+    validations:
+      required: true

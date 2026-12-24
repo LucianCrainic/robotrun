@@ -5,5 +5,8 @@ output.xml
 log.html
 report.html
 *.swp
+# The Python environment CONTRIBUTING.md sets up, and personal agent settings.
+/.venv/
+/.claude/
 # Release video output from /brag.
 /brag-output/
