@@ -37,6 +37,7 @@ Also: [What is RobotRun?](#-what-is-robotrun) ·
 [Packaging status](#-packaging-status) ·
 [Before you start](#-before-you-start) ·
 [Documentation](#-documentation) ·
+[Contributing](#-contributing) ·
 [License](#-license)
 
 ## 🤖 What is RobotRun?
@@ -295,6 +296,14 @@ The packages are in `target/release/bundle/`.
 | [Architecture](docs/architecture.md) | How the engine, TUI and GUI fit together, and the repository layout |
 | [Releasing](docs/releasing.md) | What a release contains, and how to publish one |
 | [Website](website/README.md) | How to run the website, record the apps for it and publish it |
+
+## 🤝 Contributing
+
+Try RobotRun on your system and
+[tell us how it went](https://github.com/LucianCrainic/robotrun/discussions), or
+[open an issue](https://github.com/LucianCrainic/robotrun/issues/new/choose) for a
+bug or a small improvement. To change the code, start with
+[CONTRIBUTING.md](CONTRIBUTING.md). Coding agents follow [AGENTS.md](AGENTS.md).
 
 ## 📄 License
 

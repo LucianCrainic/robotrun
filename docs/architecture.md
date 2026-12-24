@@ -32,9 +32,12 @@ packaging/linux/          the Linux packages: package-tui.sh, and package-gui.sh
                           self-contained app directory of the AppImage and RPM
 packaging/verify/         smoke tests the release workflows run on built packages
 packaging/release-notes-{tui,gui}.md  the release notes templates
+CONTRIBUTING.md           how to contribute, and the checks to run before a pull request
+AGENTS.md                 the rules for coding agents (CLAUDE.md imports it)
 install.sh                the installer (its URL is public: keep it at the root)
 .github/workflows/        ci.yml (every change), release-tui.yml and release-gui.yml
                           (tags, release/** dry runs)
+.github/ISSUE_TEMPLATE/   the issue forms, next to PULL_REQUEST_TEMPLATE.md
 .github/actions/setup-ui  pnpm, Node and the UI's dependencies, shared by the workflows
 ```
 

@@ -1,0 +1,38 @@
+name: Small improvement
+description: A missing shortcut, a clearer message, one more thing to see during a run.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        RobotRun is [simple on purpose](https://github.com/LucianCrainic/robotrun/blob/develop/CONTRIBUTING.md#what-fits-robotrun). If your idea changes what RobotRun is, [start a discussion](https://github.com/LucianCrainic/robotrun/discussions/categories/ideas) instead, before you write code.
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+      description: The need, not the feature. What makes it slow, unclear or impossible today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: A sketch or a screenshot with a mark on it is welcome.
+    validations:
+      required: true
+  - type: dropdown
+    id: app
+    attributes:
+      label: Which app?
+      options:
+        - Both
+        - Desktop app
+        - Terminal app
+    validations:
+      required: true
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Would you build it?
+      options:
+        - label: I would like to work on this myself.

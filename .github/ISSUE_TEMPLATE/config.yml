@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Ask a question
+    url: https://github.com/LucianCrainic/robotrun/discussions/categories/q-a
+    about: How to install, set up or use RobotRun.
+  - name: Propose something big
+    url: https://github.com/LucianCrainic/robotrun/discussions/categories/ideas
+    about: If it changes what RobotRun is, let's talk before anyone writes code.
+  - name: Tell us how it went
+    url: https://github.com/LucianCrainic/robotrun/discussions/categories/general
+    about: You tried RobotRun on your system. Say which one, and whether it went smoothly.
