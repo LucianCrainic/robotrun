@@ -54,7 +54,7 @@ it works on any distribution with glibc 2.34+, including **RHEL / Rocky /
 Alma 9**, which lack the WebKitGTK 4.1 Tauri 2 needs (how:
 [releasing.md](../../docs/releasing.md#how-the-desktop-app-runs-on-every-linux)).
 
-The [GUI releases](https://github.com/LucianCrainic/robotrun/releases?q=gui-v)
+The [GUI releases](https://github.com/LucianCrainic/robotrun/releases?q=%22RobotRun+Desktop%22)
 also have an `.rpm` (the same app in `/opt/robotrun-desktop`, system-wide), a
 `.deb`, an `.AppImage` and a `.dmg`: see
 [the README](../../README.md#install-the-gui).

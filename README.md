@@ -60,7 +60,7 @@ It comes as two apps that share the same engine, run history and environments:
 | Where | Systems | 💻 TUI | 🪟 GUI |
 | --- | --- | --- | --- |
 | Source code | Linux, macOS | ✅ Available | ✅ Available |
-| GitHub Releases and the installer script | Linux, macOS | ✅ [![TUI release](https://img.shields.io/github/v/release/LucianCrainic/robotrun?filter=tui-v*&label=release&color=355F80)](https://github.com/LucianCrainic/robotrun/releases?q=tui-v) | ✅ [![GUI release](https://img.shields.io/github/v/release/LucianCrainic/robotrun?filter=gui-v*&label=release&color=355F80)](https://github.com/LucianCrainic/robotrun/releases?q=gui-v) |
+| GitHub Releases and the installer script | Linux, macOS | ✅ [![TUI release](https://img.shields.io/github/v/release/LucianCrainic/robotrun?filter=tui-v*&label=release&color=355F80)](https://github.com/LucianCrainic/robotrun/releases?q=%22RobotRun+TUI%22) | ✅ [![GUI release](https://img.shields.io/github/v/release/LucianCrainic/robotrun?filter=gui-v*&label=release&color=355F80)](https://github.com/LucianCrainic/robotrun/releases?q=%22RobotRun+Desktop%22) |
 | Homebrew | macOS, Linux (TUI only) | 🚧 Planned | 🚧 Planned |
 | dnf, from COPR | Fedora, RHEL / Rocky / Alma 9 and 10 | 🚧 Planned | 🚧 Planned |
 | Cargo, from crates.io | Any system with Rust | 🚧 Planned | – |
@@ -108,7 +108,7 @@ curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/inst
 ```
 
 **Direct download**, from the
-[TUI releases](https://github.com/LucianCrainic/robotrun/releases?q=tui-v)
+[TUI releases](https://github.com/LucianCrainic/robotrun/releases?q=%22RobotRun+TUI%22)
 (`tui-v…`), for `x86_64` and `aarch64`:
 
 | System | File |
@@ -194,7 +194,7 @@ curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/inst
 ```
 
 **Direct download**, from the
-[GUI releases](https://github.com/LucianCrainic/robotrun/releases?q=gui-v)
+[GUI releases](https://github.com/LucianCrainic/robotrun/releases?q=%22RobotRun+Desktop%22)
 (`gui-v…`), for `x86_64` and `aarch64`:
 
 | System | File |
