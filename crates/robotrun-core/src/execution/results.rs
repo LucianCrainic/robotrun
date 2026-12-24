@@ -83,6 +83,35 @@ fn timing_elapsed(e: &BytesStart<'_>) -> Option<Duration> {
     let seconds: f64 = attr(e, "elapsed").ok().flatten()?.trim().parse().ok()?;
     Duration::try_from_secs_f64(seconds).ok()
 }
+/// A suite whose element is still open.
+struct OpenSuite {
+    name: String,
+    source: Option<PathBuf>,
+    /// Where its tests start in the results.
+    first_test: usize,
+    /// Whether its teardown failed or skipped, and with what message.
+    teardown: Option<(Status, String)>,
+}
+/// Robot writes a test's status before the suite teardown runs. A teardown that
+/// fails or skips then changes the tests of the suite, which Robot leaves to
+/// whoever reads the file (`robot.result.suiteteardownfailed`): its own report
+/// and exit code count them so.
+fn suite_teardown_ended(tests: &mut [TestResult], status: Status, message: &str) {
+    for test in tests {
+        let earlier = std::mem::take(&mut test.message);
+        test.message = match (status, earlier.is_empty()) {
+            (Status::Skip, true) => format!("Skipped in parent suite teardown:\n{message}"),
+            (Status::Skip, false) => format!(
+                "Skipped in parent suite teardown:\n{message}\n\nEarlier message:\n{earlier}"
+            ),
+            (_, true) => format!("Parent suite teardown failed:\n{message}"),
+            (_, false) => format!("{earlier}\n\nAlso parent suite teardown failed:\n{message}"),
+        };
+        if status == Status::Skip || test.status != Status::Skip {
+            test.status = status;
+        }
+    }
+}
 pub fn parse_file(path: &std::path::Path) -> Result<RunResults> {
     parse(std::io::BufReader::new(
         std::fs::File::open(path).with_context(|| format!("Cannot read {}", path.display()))?,
@@ -92,13 +121,17 @@ pub fn parse(input: impl BufRead) -> Result<RunResults> {
     let mut reader = Reader::from_reader(input);
     reader.config_mut().trim_text(false);
     let mut buffer = Vec::new();
-    let mut suites: Vec<(String, Option<PathBuf>)> = Vec::new();
+    let mut suites: Vec<OpenSuite> = Vec::new();
     let mut suite_depths = Vec::new();
     let mut result = RunResults::default();
     let mut test: Option<TestResult> = None;
     let mut depth = 0usize;
     let mut test_depth = 0usize;
+    // The status whose message is being read: a test's, or a suite teardown's.
     let mut status_depth = None;
+    let mut teardown_depth = None;
+    // Rebot has already applied failed suite teardowns to the tests.
+    let mut by_robot = false;
     let mut got_status = false;
     let mut saw_robot = false;
     let mut closed_robot = false;
@@ -121,6 +154,10 @@ pub fn parse(input: impl BufRead) -> Result<RunResults> {
                                 "Unsupported Robot Framework output schema {schema}; supported schemas are 4 and 5"
                             );
                         }
+                        by_robot = attr(e, "generator")?.is_some_and(|generator| {
+                            (generator.split_whitespace().next())
+                                .is_some_and(|name| name.eq_ignore_ascii_case("robot"))
+                        });
                         saw_robot = true;
                     }
                     "suite" if depth == 2 || !suites.is_empty() => {
@@ -129,10 +166,26 @@ pub fn parse(input: impl BufRead) -> Result<RunResults> {
                             bail!("Suite result is outside the Robot suite hierarchy");
                         }
                         suite_depths.push(depth);
-                        suites.push((
-                            attr(e, "name")?.unwrap_or_default(),
-                            attr(e, "source")?.map(PathBuf::from),
-                        ));
+                        suites.push(OpenSuite {
+                            name: attr(e, "name")?.unwrap_or_default(),
+                            source: attr(e, "source")?.map(PathBuf::from),
+                            first_test: result.tests.len(),
+                            teardown: None,
+                        });
+                    }
+                    "kw" if by_robot
+                        && test.is_none()
+                        && suite_depths.last().copied() == Some(depth - 1)
+                        && attr(e, "type")?.as_deref() == Some("TEARDOWN") =>
+                    {
+                        teardown_depth = Some(depth);
+                    }
+                    "status" if teardown_depth == Some(depth - 1) => {
+                        let status = suite_teardown_status(e)?;
+                        if let (Some(status), Some(suite)) = (status, suites.last_mut()) {
+                            suite.teardown = Some((status, String::new()));
+                            status_depth = Some(depth);
+                        }
                     }
                     "test" => {
                         if suite_depths.last().copied() != Some(depth - 1) {
@@ -141,16 +194,17 @@ pub fn parse(input: impl BufRead) -> Result<RunResults> {
                         if test.is_some() {
                             bail!("Nested test elements in output.xml");
                         }
-                        let name = attr(e, "name")?.context("Test result has no name")?;
+                        // Robot leaves out an empty name.
+                        let name = attr(e, "name")?.unwrap_or_default();
                         let mut names: Vec<&str> =
-                            suites.iter().map(|(name, _)| name.as_str()).collect();
+                            suites.iter().map(|suite| suite.name.as_str()).collect();
                         names.push(&name);
                         test = Some(TestResult {
                             long_name: names.join("."),
                             name,
                             source: attr(e, "source")?
                                 .map(PathBuf::from)
-                                .or_else(|| suites.last().and_then(|(_, p)| p.clone())),
+                                .or_else(|| suites.last().and_then(|suite| suite.source.clone())),
                             line: attr(e, "line")?.and_then(|s| s.parse().ok()),
                             status: Status::Fail,
                             message: String::new(),
@@ -206,6 +260,14 @@ pub fn parse(input: impl BufRead) -> Result<RunResults> {
                 result.start = timing_start(e);
                 result.elapsed = timing_elapsed(e);
             }
+            Event::Empty(ref e)
+                if e.name().as_ref() == "status" && teardown_depth == Some(depth) =>
+            {
+                let status = suite_teardown_status(e)?;
+                if let (Some(status), Some(suite)) = (status, suites.last_mut()) {
+                    suite.teardown = Some((status, String::new()));
+                }
+            }
             Event::Empty(ref e) if e.name().as_ref() == "test" => {
                 bail!("Test result has no final status");
             }
@@ -214,21 +276,21 @@ pub fn parse(input: impl BufRead) -> Result<RunResults> {
             }
             Event::Text(ref e) if status_depth.is_some() => {
                 let text = e.xml10_content();
-                test.as_mut()
-                    .unwrap()
-                    .message
-                    .push_str(&quick_xml::escape::unescape(&text)?);
+                if let Some(message) = open_message(&mut test, &mut suites) {
+                    message.push_str(&quick_xml::escape::unescape(&text)?);
+                }
             }
             Event::CData(ref e) if status_depth.is_some() => {
-                test.as_mut().unwrap().message.push_str(&e.xml10_content());
+                if let Some(message) = open_message(&mut test, &mut suites) {
+                    message.push_str(&e.xml10_content());
+                }
             }
             Event::GeneralRef(ref e) if status_depth.is_some() => {
                 let reference = e.xml10_content();
                 let escaped = format!("&{reference};");
-                test.as_mut()
-                    .unwrap()
-                    .message
-                    .push_str(&quick_xml::escape::unescape(&escaped)?);
+                if let Some(message) = open_message(&mut test, &mut suites) {
+                    message.push_str(&quick_xml::escape::unescape(&escaped)?);
+                }
             }
             Event::End(ref e) => {
                 match e.name().as_ref() {
@@ -243,8 +305,16 @@ pub fn parse(input: impl BufRead) -> Result<RunResults> {
                             .tests
                             .push(test.take().context("Unmatched test result")?);
                     }
+                    "kw" if teardown_depth == Some(depth) => {
+                        teardown_depth = None;
+                    }
                     "suite" if suite_depths.last().copied() == Some(depth) => {
-                        suites.pop();
+                        if let Some(suite) = suites.pop()
+                            && let Some((status, message)) = suite.teardown
+                        {
+                            let tests = &mut result.tests[suite.first_test..];
+                            suite_teardown_ended(tests, status, &message);
+                        }
                         suite_depths.pop();
                     }
                     "robot" => {
@@ -263,6 +333,24 @@ pub fn parse(input: impl BufRead) -> Result<RunResults> {
         bail!("Incomplete or invalid Robot Framework output.xml");
     }
     Ok(result)
+}
+/// The message being read: the open test's, else the open suite's teardown's.
+fn open_message<'a>(
+    test: &'a mut Option<TestResult>,
+    suites: &'a mut [OpenSuite],
+) -> Option<&'a mut String> {
+    match test {
+        Some(test) => Some(&mut test.message),
+        None => (suites.last_mut()?.teardown.as_mut()).map(|(_, message)| message),
+    }
+}
+/// `None` for a teardown that changes no test: it passed or did not run.
+fn suite_teardown_status(e: &BytesStart<'_>) -> Result<Option<Status>> {
+    Ok(match attr(e, "status")?.as_deref() {
+        Some("FAIL") => Some(Status::Fail),
+        Some("SKIP") => Some(Status::Skip),
+        _ => None,
+    })
 }
 fn parse_status(status: Option<&str>) -> Result<Status> {
     match status {
@@ -338,6 +426,55 @@ mod tests {
             &PathBuf::from("/tmp/a b.robot")
         );
         assert_eq!(result.tests[1].message, "A < B & C");
+    }
+    #[test]
+    fn a_failed_suite_teardown_fails_the_tests_of_the_suite_as_in_robots_report() {
+        let xml = |generator: &str| {
+            format!(
+                r#"<robot generator="{generator}"><suite name="Root"><suite name="S"><test name="P"><status status="PASS"/></test><test name="F"><kw type="TEARDOWN"><status status="FAIL">not the suite's</status></kw><status status="FAIL">own</status></test><test name="K"><status status="SKIP">skipped</status></test><kw name="Fail" type="TEARDOWN"><kw name="Inner"><status status="FAIL">inner</status></kw><status status="FAIL">child &lt;b&gt;</status></kw><status status="FAIL"/></suite><suite name="Other"><test name="O"><status status="PASS"/></test><kw type="SETUP"><status status="FAIL">setup</status></kw><kw type="TEARDOWN"><status status="PASS">fine</status></kw><status status="PASS"/></suite><kw type="TEARDOWN"><status status="FAIL">parent</status></kw><status status="FAIL"/></suite></robot>"#
+            )
+        };
+        let of = |xml: &str| {
+            let tests = parse(xml.as_bytes()).unwrap().tests;
+            (tests.into_iter())
+                .map(|test| (test.status, test.message))
+                .collect::<Vec<_>>()
+        };
+        let also = "\n\nAlso parent suite teardown failed:\n";
+        let failed = format!("Parent suite teardown failed:\nchild <b>{also}parent");
+        assert_eq!(
+            of(&xml("Robot 7.5.1 (Python 3.14.2 on darwin)")),
+            [
+                (Status::Fail, failed),
+                (Status::Fail, format!("own{also}child <b>{also}parent")),
+                (Status::Skip, format!("skipped{also}child <b>{also}parent")),
+                (Status::Fail, "Parent suite teardown failed:\nparent".into()),
+            ]
+        );
+        // Rebot writes the statuses with this already done.
+        let merged = of(&xml("Rebot 7.5.1 (Python 3.14.2 on darwin)"));
+        assert_eq!(merged[0], (Status::Pass, String::new()));
+        assert_eq!(merged[1], (Status::Fail, "own".into()));
+    }
+    #[test]
+    fn a_test_without_a_name_keeps_the_results_of_the_others() {
+        // Robot leaves out an empty name (`${EMPTY}`) and fails the test.
+        let xml = r#"<robot><suite name="S"><test name="P"><status status="PASS"/></test><test><status status="FAIL">Test name cannot be empty.</status></test></suite></robot>"#;
+        let result = parse(xml.as_bytes()).unwrap();
+        assert_eq!((result.passed(), result.failed()), (1, 1));
+        assert_eq!(result.tests[1].long_name, "S.");
+    }
+    #[test]
+    fn a_skip_in_a_suite_teardown_skips_the_tests_of_the_suite() {
+        let xml = r#"<robot generator="Robot 7.0"><suite name="S"><test name="P"><status status="PASS"/></test><test name="F"><status status="FAIL">own</status></test><kw type="TEARDOWN"><status status="SKIP">why</status></kw><status status="SKIP"/></suite></robot>"#;
+        let result = parse(xml.as_bytes()).unwrap();
+        assert_eq!(result.skipped(), 2);
+        let message = "Skipped in parent suite teardown:\nwhy";
+        assert_eq!(result.tests[0].message, message);
+        assert_eq!(
+            result.tests[1].message,
+            format!("{message}\n\nEarlier message:\nown")
+        );
     }
     #[test]
     fn robot_7_timing_is_read_from_final_statuses_and_garbage_is_absent() {

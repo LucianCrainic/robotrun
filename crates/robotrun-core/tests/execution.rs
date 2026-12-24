@@ -288,3 +288,57 @@ async fn robot_7_results_carry_test_and_suite_timing() {
         "{name}"
     );
 }
+
+#[tokio::test]
+async fn a_failed_suite_teardown_counts_as_in_robots_own_report() {
+    let Some(python) = python() else {
+        eprintln!("Set ROBOTRUN_TEST_PYTHON to run engine integration tests");
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("root");
+    fs::create_dir(&root).unwrap();
+    fs::write(
+        root.join("a.robot"),
+        "*** Settings ***\nSuite Teardown    Fail    boom\n*** Test Cases ***\nPasses\n    No Operation\nSkips\n    Skip    why\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("b.robot"),
+        "*** Test Cases ***\nApart\n    No Operation\n",
+    )
+    .unwrap();
+    let project = discovery::discover(&root, true).unwrap();
+    let config = Config {
+        python: Some(python.clone()),
+        output_dir: temp.path().join("results"),
+        ..Default::default()
+    };
+    let everything = Scope::Project;
+    let (plan, code, results) = execute(
+        &project,
+        &config,
+        &HashSet::new(),
+        &Filter::default(),
+        everything,
+    )
+    .await;
+    assert_eq!(code, Some(1), "Robot counts one failed test");
+    let output = std::process::Command::new(python)
+        .args([
+            "-c",
+            "import sys\nfrom robot.api import ExecutionResult\nfor t in ExecutionResult(sys.argv[1]).suite.all_tests: print(t.longname, t.status, repr(t.message), sep='|')",
+        ])
+        .arg(plan.output_dir.join("output.xml"))
+        .output()
+        .unwrap();
+    let robot = String::from_utf8(output.stdout).unwrap();
+    let ours: Vec<_> = (results.tests.iter())
+        .map(|test| {
+            let status = format!("{:?}", test.status).to_uppercase();
+            let message = test.message.replace('\n', "\\n");
+            format!("{}|{status}|'{message}'", test.long_name)
+        })
+        .collect();
+    assert_eq!(ours, robot.lines().collect::<Vec<_>>());
+}
