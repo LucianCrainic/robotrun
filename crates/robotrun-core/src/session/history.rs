@@ -538,6 +538,7 @@ impl Session {
             .filter(|entry| self.unrecorded.contains(&entry.id))
             .cloned()
             .collect();
+        let mut retry = vec![];
         for mut entry in scanned {
             if self.unrecorded.contains(&entry.id) {
                 continue;
@@ -549,38 +550,43 @@ impl Session {
                 {
                     entry.results = old.results.clone();
                 }
+                // The run may have been live then, its output.xml unfinished.
+                if matches!(old.results, Loaded::Failed(_)) {
+                    retry.push(entry.id.clone());
+                }
                 entry.counts = entry.counts.or(old.counts);
             }
             entries.push(entry);
         }
         fill_missing_sources(&mut entries);
         self.history = entries;
+        let mut effects: Vec<_> = retry.iter().flat_map(|id| self.load_run(id)).collect();
         if self.run.active() || (self.view_live && self.run.last_plan.is_some()) {
             // The session's own run stays in view.
-            return vec![];
+            return effects;
         }
         if self.state.results_reset {
             self.viewed = None;
             self.view_live = false;
-            return vec![];
+            return effects;
         }
         if let Some(viewed) = &self.viewed
             && !self.view_live
             && self.history_entry(&viewed.id).is_some()
         {
-            return vec![];
+            return effects;
         }
         let newest = (self.history.iter())
             .find(|entry| unavailable(entry).is_none())
             .map(|entry| entry.id.clone());
         match newest {
-            Some(id) => self.view_entry(&id),
+            Some(id) => effects.extend(self.view_entry(&id)),
             None => {
                 self.viewed = None;
                 self.view_live = false;
-                vec![]
             }
         }
+        effects
     }
 
     fn run_loaded(&mut self, id: &str, results: Result<RunResults, String>) -> Vec<Effect> {
