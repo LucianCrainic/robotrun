@@ -385,11 +385,17 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App) {
     chrome::footer(frame, app, areas.footer);
 }
 
-/// Below the smallest workspace: what to do, and any modal on top. A delete
-/// confirmation is not drawn there (what it deletes would not fit): `y` waits
-/// for a larger terminal.
+/// Below the smallest workspace: what to do, and any modal on top. The review
+/// of a run and a delete confirmation are not drawn there (what they run or
+/// delete would not fit): `Enter` and `y` wait for a larger terminal.
 fn tiny(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
-    let deleting = app.session.pending_delete().is_some();
+    let waiting = if app.session.pending_delete().is_some() {
+        Some("Delete waits for a larger terminal · Esc keeps the runs")
+    } else if app.session.review().is_some() {
+        Some("Review needs a larger terminal · Esc closes it")
+    } else {
+        None
+    };
     let mut lines = vec![
         Line::styled("robotrun", theme::accent()),
         Line::raw(""),
@@ -403,15 +409,12 @@ fn tiny(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         ),
         Line::styled("? help · q quits", theme::muted()),
     ];
-    if deleting {
+    if let Some(waiting) = waiting {
         lines.remove(1);
-        lines[2] = Line::styled(
-            "Delete waits for a larger terminal · Esc keeps the runs",
-            theme::fg(theme::FAIL),
-        );
+        lines[2] = Line::styled(waiting, theme::fg(theme::FAIL));
     }
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
-    if !deleting && dialogs::open(app) {
+    if waiting.is_none() && dialogs::open(app) {
         dialogs::render(frame, app, area);
     }
 }

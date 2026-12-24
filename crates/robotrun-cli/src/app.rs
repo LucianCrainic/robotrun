@@ -1087,6 +1087,9 @@ impl App {
                 self.dialog_scroll = 0;
                 return vec![Command::CycleScope { forward: true }];
             }
+            Action::ConfirmRun if self.layout.tiny => {
+                self.toast_info("Enlarge the terminal to see what would run".into());
+            }
             Action::ConfirmRun if runnable => return vec![Command::ConfirmRun],
             Action::CycleRerun => return self.cycle_rerun(),
             _ => {}
