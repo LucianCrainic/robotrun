@@ -257,8 +257,9 @@ pub struct Session {
     /// `FinalizeRun`s not answered yet, and how many recorded a run.
     finalizing: usize,
     recovered: usize,
-    /// Entries inserted at `Finished` whose `RunRecorded` has not arrived.
-    unrecorded: HashSet<String>,
+    /// Entries inserted at `Finished` whose `RunRecorded` has not arrived, and
+    /// the pin each was sent with.
+    unrecorded: HashMap<String, bool>,
     /// Run ids awaiting `ConfirmDelete`.
     pending_delete: Option<Vec<String>>,
     /// Per run id: `UpdateRunMeta` effects not answered yet, and the pin the
@@ -326,7 +327,7 @@ impl Session {
             adopting: None,
             finalizing: 0,
             recovered: 0,
-            unrecorded: HashSet::new(),
+            unrecorded: HashMap::new(),
             pending_delete: None,
             meta_updates: HashMap::new(),
             environments: vec![],
