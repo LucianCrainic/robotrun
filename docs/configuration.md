@@ -372,7 +372,7 @@ wins, lists are concatenated in this order:
    `ROBOT_OPTIONS` and `REBOT_OPTIONS` removed, and the selection and output options.
 
 Include and exclude patterns follow Robot's tag patterns (`AND` or `&`, `OR`, `NOT`, `*`,
-`?`; case, spaces and underscores ignored). RobotRun applies them when it plans the run,
+`?`, `[abc]`; case, spaces and underscores ignored). RobotRun applies them when it plans the run,
 so the review shows exactly the tests that run; a pattern that leaves no test refuses the
 run. Values of variables whose names suggest a secret (`PASSWORD`, `SECRET`, `TOKEN`,
 `KEY`, `CREDENTIAL`, `AUTH`, `COOKIE`, `SESSION`, `PRIVATE`, …) are masked wherever
@@ -402,7 +402,7 @@ with its artifacts. Stopping a run is always explicit: the TUI's quit prompt dur
 offers *stop* (Enter), *quit, leave it running* (`l`) and *keep running* (Esc); the GUI's
 close dialog offers *Quit, keep it running* and *Stop and quit*. A reconnected run never
 starts automatic reruns. If several runs of a project are in progress, the newest is
-reconnected and History lists the others: **Attach** in the GUI; in the TUI, History
+reconnected and History lists the others as running, without counts, and cannot delete them: **Attach** in the GUI; in the TUI, History
 (`3`) says how many are in progress and `a` opens the list, where `Enter` watches one
 instead.
 

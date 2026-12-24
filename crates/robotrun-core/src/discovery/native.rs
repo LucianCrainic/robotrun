@@ -77,15 +77,22 @@ fn is_language(row: &str) -> bool {
         && row.contains(':')
 }
 
+/// A section header's name as Robot compares it: `***TestCases***` is not
+/// `*** Test Cases ***`.
+pub(crate) fn header_name(header: &str) -> String {
+    single_spaced(header)
+        .trim_matches(['*', ' '])
+        .to_ascii_lowercase()
+}
+
+/// `text` with one space for every run of whitespace.
+pub(crate) fn single_spaced(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// `None` for a header that is not an English one: it may be a translation.
 fn section_of(header: &str) -> Option<Section> {
-    let name = header
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .trim_matches(['*', ' '])
-        .to_ascii_lowercase();
-    match name.as_str() {
+    match header_name(header).as_str() {
         "test cases" | "test case" | "tasks" | "task" => Some(Section::Tests { named: false }),
         "settings" | "setting" | "variables" | "variable" | "keywords" | "keyword" | "comments"
         | "comment" => Some(Section::Other),
@@ -170,6 +177,9 @@ mod tests {
             "*** Test Cases ***    VALUE\nOne    [Tags]    x\n...    y\n    Log    x\nTwo    z\n",
             "| *** Test Cases *** |\n| One | Log | x |\n|     | Log | y |\n| Two |\n",
             "*** Test Cases ***\nOne\n    Log\u{a0}\u{a0}x\n*** Keywords ***\nKey\n    Log    x\n",
+            "*** Test Cases ***\nOne\u{a0}\u{a0}Log\n    Log    x\n",
+            // Robot reads this header as a test, and so does discovery.
+            "*** Test Cases ***\nOne\n    Log    x\n *** Settings ***\nTwo\n    Log    x\n",
             "*** Comments ***\nLanguage: fi\n*** Test Cases ***\nOne\n    Log    x\n",
         ] {
             assert!(exact(source), "{source:?}");
@@ -183,15 +193,11 @@ mod tests {
             "Language: fi\n*** Test Cases ***\nOne\n    Log    x\n*** Testit ***\nTwo\n    Log    x\n",
             "| Language: fi |\n*** Test Cases ***\nOne\n    Log    x\n",
             "*** Test Cases ***\nOne\n    Log    x\n*** Unknown ***\nTwo\n    Log    x\n",
-            // Robot reads this header as a test, and what follows as more.
-            "*** Test Cases ***\nOne\n    Log    x\n *** Settings ***\nTwo\n    Log    x\n",
             // Line breaks to Robot only.
             "*** Test Cases ***\nOne\n    Log    x\u{2028}Two\n    Log    x\n",
             "*** Test Cases ***\nOne\n    Log    x\rTwo\n    Log    x\n",
             // A test without a name.
             "*** Test Cases ***\n    Log    x\nOne\n    Log    x\n",
-            // No-break spaces separate cells to Robot only.
-            "*** Test Cases ***\nOne\u{a0}\u{a0}Log\n    Log    x\n",
         ] {
             assert!(!exact(source), "{source:?}");
         }

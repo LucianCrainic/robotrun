@@ -450,6 +450,13 @@ pub fn classify(dir: &Path, manifest: &Manifest) -> LiveState {
     }
 }
 
+/// The manifest of the run in `dir` while it is in progress, of any project.
+pub(crate) fn running(dir: &Path) -> Option<Manifest> {
+    std::fs::symlink_metadata(dir.join(MANIFEST)).ok()?;
+    let manifest = Manifest::read(dir).ok()?;
+    (classify(dir, &manifest) == LiveState::Running).then_some(manifest)
+}
+
 /// Every live run of `project` under the history directory `dir`, newest
 /// first. A manifest of another project is not listed.
 pub fn scan(dir: &Path, project: &Path) -> Result<Vec<LiveRun>> {
@@ -571,7 +578,7 @@ pub fn finalize(dir: &Path) -> Result<()> {
             PlanKind::Merge { sources } => sources.clone(),
             PlanKind::Run => vec![],
         },
-        pinned: false,
+        pinned: history::is_pinned(dir),
         counts,
         environment: manifest.environment.clone(),
     };
@@ -820,5 +827,33 @@ mod tests {
         assert_eq!(meta.start_unix_ms, 1_700_000_000_000);
         assert!(!dir.join(MANIFEST).exists() && !dir.join(EXIT).exists());
         assert!(dir.join(STDOUT).exists(), "the console stays");
+    }
+
+    #[test]
+    fn finalizing_keeps_a_pin_set_while_the_run_was_live() {
+        let history = tempfile::tempdir().unwrap();
+        let dir = history.path().join("run-20260101-000000-0001");
+        std::fs::create_dir(&dir).unwrap();
+        let manifest = Manifest {
+            format: MANIFEST_FORMAT,
+            label: "Whole project".into(),
+            ..Manifest::default()
+        };
+        manifest.write(&dir).unwrap();
+        ExitRecord {
+            code: Some(0),
+            cancelled: false,
+        }
+        .write_if_missing(&dir)
+        .unwrap();
+        let pin = RunMeta {
+            pinned: true,
+            ..RunMeta::default()
+        };
+        history::write_meta(&dir, &pin).unwrap();
+        finalize(&dir).unwrap();
+        let meta = history::read_meta(&dir).unwrap().unwrap();
+        assert!(meta.pinned);
+        assert_eq!(meta.scope, "Whole project", "and the run is recorded");
     }
 }

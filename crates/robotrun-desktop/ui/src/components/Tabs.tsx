@@ -469,8 +469,10 @@ function History() {
       ) : (
         <div className="scroll">
           {entries.map((entry) => {
-            const Icon = verdictIcon(entry);
-            const role = verdictRole(entry.verdict);
+            const Icon = entry.live ? Radio : verdictIcon(entry);
+            const role = entry.live ? "running" : verdictRole(entry.verdict);
+            const viewable = !entry.broken && !entry.live && idle;
+            const marked = marks.includes(entry.id);
             const shown = s.run.viewedId === entry.id && !s.run.resultsReset;
             const title =
               entry.mergedFrom.length > 0 ? `merge of ${entry.mergedFrom.length} runs` : entry.scope || "Run";
@@ -485,30 +487,36 @@ function History() {
             return (
               <div
                 key={entry.id}
-                className={`hrow ${shown ? "shown" : ""} ${entry.broken ? "broken" : ""}`}
-                onClick={() => !entry.broken && idle && command({ kind: "viewRun", id: entry.id })}
+                className={`hrow ${shown ? "shown" : ""} ${entry.broken || entry.live ? "broken" : ""}`}
+                onClick={() => viewable && command({ kind: "viewRun", id: entry.id })}
               >
                 <button
-                  className={`check ${marks.includes(entry.id) ? "all" : "none"}`}
+                  className={`check ${marked ? "all" : "none"}`}
+                  role="checkbox"
+                  aria-checked={marked}
+                  aria-label={`Check the run of ${timestamp(entry.startedMs)}: ${title}`}
+                  disabled={entry.live}
                   onClick={(event) => {
                     event.stopPropagation();
                     toggleMark(entry.id);
                   }}
                 >
-                  {marks.includes(entry.id) && <span style={{ fontSize: 10, fontWeight: 700 }}>{marks.indexOf(entry.id) + 1}</span>}
+                  {marked && <span style={{ fontSize: 10, fontWeight: 700 }}>{marks.indexOf(entry.id) + 1}</span>}
                 </button>
                 <div className={`htile role-${role} role-bg`}>
                   <Icon size={16} />
                 </div>
-                <div className="main">
-                  <div className="title">
+                {/* A click reaches the row; as a button it takes the keyboard too. */}
+                <button className="main" disabled={!viewable} aria-current={shown || undefined}>
+                  <span className="title">
                     <span>{title}</span>
+                    {entry.live && <span className="badge role-running">RUNNING</span>}
                     {entry.verdict && <span className={`badge role-${role}`}>{entry.verdict.toUpperCase()}</span>}
                     {shown && <span className="badge role-running">SHOWN</span>}
-                  </div>
-                  <div className="meta">{meta}</div>
-                  {entry.broken && <div className="meta" style={{ color: "var(--fail)" }}>{entry.broken}</div>}
-                </div>
+                  </span>
+                  <span className="meta">{meta}</span>
+                  {entry.broken && <span className="meta" style={{ color: "var(--fail)" }}>{entry.broken}</span>}
+                </button>
                 {entry.counts && (
                   <div className="counts">
                     <span className="badge role-pass" style={{ minWidth: 30 }}>

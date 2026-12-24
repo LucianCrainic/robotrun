@@ -7,7 +7,8 @@
 //! holding `OR` matches when any part does, else one holding `AND` (or `&`)
 //! when every part does, else it is one tag pattern. Tags and patterns compare
 //! case-insensitively, ignoring spaces and underscores; `*` matches any
-//! characters and `?` one.
+//! characters, `?` one, and `[ab]` or `[!a-c]` one of (or none of) a set.
+use crate::model::normalize;
 use anyhow::{Result, bail};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,36 +98,73 @@ impl TagSelection {
     }
 }
 
-/// Lowercase, without spaces and underscores, as Robot compares tags.
-fn normalize(text: &str) -> String {
-    text.chars()
-        .filter(|c| !c.is_whitespace() && *c != '_')
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-/// `*` and `?` globbing over characters, iteratively (no backtracking blowup).
-fn glob_match(pattern: &str, text: &str) -> bool {
-    let pattern: Vec<char> = pattern.chars().collect();
-    let text: Vec<char> = text.chars().collect();
-    let (mut p, mut t) = (0, 0);
-    let mut star: Option<(usize, usize)> = None;
-    while t < text.len() {
-        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == text[t]) {
-            p += 1;
-            t += 1;
-        } else if p < pattern.len() && pattern[p] == '*' {
-            star = Some((p, t));
-            p += 1;
-        } else if let Some((star_p, star_t)) = star {
-            p = star_p + 1;
-            t = star_t + 1;
-            star = Some((star_p, star_t + 1));
-        } else {
-            return false;
-        }
+/// Robot's globs over normalized text: `*`, `?`, `[chars]` and `[!chars]`.
+/// Dynamic programming bounds the time even for adversarial star patterns.
+fn glob_match(pattern: &str, tag: &str) -> bool {
+    enum Token {
+        Star,
+        Any,
+        Literal(char),
+        Class(Vec<char>, bool),
     }
-    pattern[p..].iter().all(|&c| c == '*')
+    let pattern: Vec<char> = pattern.chars().collect();
+    let tag: Vec<char> = tag.chars().collect();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < pattern.len() {
+        match pattern[i] {
+            '*' => tokens.push(Token::Star),
+            '?' => tokens.push(Token::Any),
+            '[' => {
+                let negated = pattern.get(i + 1) == Some(&'!');
+                let mut scan = i + 1 + usize::from(negated);
+                if pattern.get(scan) == Some(&']') {
+                    scan += 1;
+                }
+                if let Some(end) = pattern[scan..].iter().position(|c| *c == ']') {
+                    let end = scan + end;
+                    let start = i + 1 + usize::from(negated);
+                    tokens.push(Token::Class(pattern[start..end].to_vec(), negated));
+                    i = end;
+                } else {
+                    tokens.push(Token::Literal('['));
+                }
+            }
+            c => tokens.push(Token::Literal(c)),
+        }
+        i += 1;
+    }
+    let mut previous = vec![false; tag.len() + 1];
+    previous[0] = true;
+    for token in tokens {
+        let mut current = vec![false; tag.len() + 1];
+        if matches!(token, Token::Star) {
+            current[0] = previous[0];
+        }
+        for (index, c) in tag.iter().enumerate() {
+            current[index + 1] = match &token {
+                Token::Star => previous[index + 1] || current[index],
+                Token::Any => previous[index],
+                Token::Literal(expected) => previous[index] && c == expected,
+                Token::Class(class, negated) => {
+                    let mut member = false;
+                    let mut position = 0;
+                    while position < class.len() {
+                        if position + 2 < class.len() && class[position + 1] == '-' {
+                            member |= class[position] <= *c && *c <= class[position + 2];
+                            position += 3;
+                        } else {
+                            member |= class[position] == *c;
+                            position += 1;
+                        }
+                    }
+                    previous[index] && member != *negated
+                }
+            };
+        }
+        previous = current;
+    }
+    previous[tag.len()]
 }
 
 #[cfg(test)]
@@ -151,6 +189,11 @@ mod tests {
         assert!(!matches("*", &[]), "no tags: nothing matches");
         assert!(matches("a*b*c", &["axxbyyc"]));
         assert!(!matches("a*b*c", &["axxbyy"]));
+        assert!(matches("a*", &["a*b"]), "a star in the tag is a character");
+        assert!(matches("req-[1-3]", &["req-2"]));
+        assert!(!matches("req-[!1-3]", &["req-2"]));
+        assert!(matches("[x", &["[x"]), "an open bracket is a character");
+        assert!(matches("STRASSE", &["straße"]));
     }
 
     #[test]

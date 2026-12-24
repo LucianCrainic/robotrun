@@ -95,6 +95,7 @@ impl DiscoveryCache {
                     }
                 });
             let mut paths = Vec::new();
+            let mut links = Vec::new();
             for entry in builder.build() {
                 match entry {
                     Ok(entry)
@@ -106,11 +107,21 @@ impl DiscoveryCache {
                             paths.push(entry.path().to_owned());
                         }
                     }
+                    Ok(entry) if entry.path_is_symlink() && hides_suites(&root, entry.path()) => {
+                        links.push(entry.path().to_owned());
+                    }
                     Ok(_) => {}
                     Err(error) => project.warnings.push(error.to_string()),
                 }
             }
             paths.sort();
+            links.sort();
+            project.warnings.extend(links.iter().map(|link| {
+                format!(
+                    "{} is a symbolic link, which RobotRun does not follow: its tests are left out",
+                    link.display()
+                )
+            }));
             paths
         };
         let mut parsed = BTreeMap::new();
@@ -362,6 +373,24 @@ fn robot_root<'a>(
 fn is_robot(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("robot"))
+}
+/// Whether Robot would find suites through this link that the list lacks.
+fn hides_suites(root: &Path, link: &Path) -> bool {
+    /// How far to look into a linked directory: it can be a whole disk.
+    const LOOK: usize = 1000;
+    let named_out = |name: &std::ffi::OsStr| name.to_string_lossy().starts_with(['_', '.']);
+    let Ok(target) = link.canonicalize() else {
+        return false;
+    };
+    if link.file_name().is_none_or(named_out) || root.starts_with(&target) {
+        return false;
+    }
+    if target.is_file() {
+        return is_robot(link);
+    }
+    let mut looked = WalkBuilder::new(&target);
+    (looked.require_git(false).build().take(LOOK).flatten())
+        .any(|entry| is_robot(entry.path()) && !named_out(entry.file_name()))
 }
 fn is_init(path: &Path) -> bool {
     path.file_name()

@@ -2,7 +2,10 @@
 //!
 //! This deliberately does not resolve variables or import any resources/libraries.
 use super::native;
-use crate::model::{Test, normalize};
+use crate::{
+    execution::tags::TagPattern,
+    model::{Test, normalize},
+};
 use std::path::Path;
 
 #[derive(Clone, Debug, Default)]
@@ -15,6 +18,8 @@ pub(crate) struct Settings {
     pub timeout: Option<String>,
     pub template: Option<String>,
     uncertain_tags: bool,
+    /// The settings read so far: Robot uses the first of a repeated one.
+    seen: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -34,7 +39,15 @@ enum Section {
     Other,
 }
 
+/// Whether `ch` can separate cells. A lone carriage return cannot: to Robot it
+/// ends the line.
+fn is_space(ch: char) -> bool {
+    ch.is_whitespace() && ch != '\r'
+}
+
 /// Robot cells, retaining the empty first cell that denotes an indented body row.
+/// Any two whitespace characters separate cells, no-break and ideographic
+/// spaces too. One before the first cell belongs to it.
 pub(crate) fn cells(line: &str) -> Vec<String> {
     let line = line.trim_end_matches(['\r', '\n']);
     if line.starts_with('|') && line.chars().nth(1).is_none_or(char::is_whitespace) {
@@ -68,13 +81,13 @@ pub(crate) fn cells(line: &str) -> Vec<String> {
     let mut i = 0;
     while i < chars.len() {
         let (offset, ch) = chars[i];
-        if ch == '\t' || ch == ' ' {
+        if is_space(ch) {
             let mut j = i + 1;
-            while j < chars.len() && matches!(chars[j].1, ' ' | '\t') {
+            while j < chars.len() && is_space(chars[j].1) {
                 j += 1;
             }
             if ch == '\t' || j - i >= 2 || chars[i..j].iter().any(|c| c.1 == '\t') {
-                result.push(line[start..offset].trim().to_owned());
+                result.push(line[start..offset].trim_end().to_owned());
                 start = chars.get(j).map_or(line.len(), |c| c.0);
             }
             i = j;
@@ -82,12 +95,12 @@ pub(crate) fn cells(line: &str) -> Vec<String> {
             i += 1;
         }
     }
-    result.push(line[start..].trim().to_owned());
+    result.push(line[start..].trim_end().to_owned());
     remove_comments(result)
 }
 
 fn remove_comments(mut cells: Vec<String>) -> Vec<String> {
-    if let Some(index) = cells.iter().position(|c| c.starts_with('#')) {
+    if let Some(index) = cells.iter().position(|c| c.trim_start().starts_with('#')) {
         cells.truncate(index);
     }
     while cells.last().is_some_and(String::is_empty) {
@@ -154,33 +167,45 @@ fn unsupported_unicode_escape(text: &str) -> bool {
 }
 
 fn setting(settings: &mut Settings, key: &str, values: &[String]) {
-    if matches!(
-        normalize(key).as_str(),
-        "testtags" | "tasktags" | "forcetags" | "defaulttags"
-    ) {
+    // Robot has two names for the settings of tests, and a third for their tags.
+    let key = native::single_spaced(key).to_lowercase();
+    let key = match key.strip_prefix("task ") {
+        Some(rest) => format!("test {rest}"),
+        None if key == "force tags" => "test tags".into(),
+        None => key,
+    };
+    if settings.seen.contains(&key) {
+        return;
+    }
+    if matches!(key.as_str(), "test tags" | "default tags") {
         settings.uncertain_tags |= values.iter().any(|value| unsupported_unicode_escape(value));
     }
     let text = static_text(&value(values));
-    match normalize(key).as_str() {
+    match key.as_str() {
         "name" => settings.name = Some(value(values)),
-        "testtags" | "tasktags" | "forcetags" => settings.tags.extend(values.iter().cloned()),
-        "defaulttags" => settings.default_tags = values.to_vec(),
-        "testsetup" | "tasksetup" => settings.setup = Some(text),
-        "testteardown" | "taskteardown" => settings.teardown = Some(text),
-        "testtimeout" | "tasktimeout" => settings.timeout = Some(text),
-        "testtemplate" | "tasktemplate" => settings.template = Some(text),
+        "test tags" => settings.tags = values.to_vec(),
+        "default tags" => settings.default_tags = values.to_vec(),
+        "test setup" => settings.setup = Some(text),
+        "test teardown" => settings.teardown = Some(text),
+        "test timeout" => settings.timeout = Some(text),
+        "test template" => settings.template = Some(text),
         _ => {}
     }
+    settings.seen.push(key);
 }
 
-fn test_setting(test: &mut Test, key: &str, values: &[String], has_tags: &mut bool) {
+/// `seen` holds the test's settings read so far, as in `Settings`.
+fn test_setting(test: &mut Test, key: &str, values: &[String], seen: &mut Vec<String>) {
+    let key = normalize(key);
+    if !key.starts_with('[') || seen.contains(&key) {
+        return;
+    }
     let text = static_text(&value(values));
-    match normalize(key).as_str() {
+    match key.as_str() {
         "[documentation]" => test.documentation = text,
         "[tags]" => {
             test.explicit_tags = values.to_vec();
             test.dynamic_metadata |= values.iter().any(|value| unsupported_unicode_escape(value));
-            *has_tags = true;
         }
         "[setup]" => test.setup = Some(text),
         "[teardown]" => test.teardown = Some(text),
@@ -188,6 +213,7 @@ fn test_setting(test: &mut Test, key: &str, values: &[String], has_tags: &mut bo
         "[template]" => test.template = Some(text),
         _ => {}
     }
+    seen.push(key);
 }
 
 fn contains_variable(text: &str) -> bool {
@@ -201,23 +227,24 @@ pub(crate) fn parse(path: &Path, source: &str) -> ParsedFile {
     let lines: Vec<&str> = source.lines().collect();
     let mut parsed = ParsedFile::default();
     let mut section = Section::Other;
-    let mut current: Option<(Test, bool)> = None;
+    let mut current: Option<(Test, Vec<String>)> = None;
     let mut index = 0;
-    let finish = |parsed: &mut ParsedFile, current: &mut Option<(Test, bool)>, end: usize| {
-        if let Some((mut test, has_tags)) = current.take() {
-            let mut end = end;
-            while end > test.start_line && lines[end - 1].trim().is_empty() {
-                end -= 1;
+    let finish =
+        |parsed: &mut ParsedFile, current: &mut Option<(Test, Vec<String>)>, end: usize| {
+            if let Some((mut test, seen)) = current.take() {
+                let mut end = end;
+                while end > test.start_line && lines[end - 1].trim().is_empty() {
+                    end -= 1;
+                }
+                test.end_line = end;
+                test.source = lines[test.start_line - 1..end].join("\n");
+                // Marker used internally until inherited tags are applied.
+                if !seen.iter().any(|key| key == "[tags]") {
+                    test.tags = vec!["\0default".into()];
+                }
+                parsed.tests.push(test);
             }
-            test.end_line = end;
-            test.source = lines[test.start_line - 1..end].join("\n");
-            // Marker used internally until inherited tags are applied.
-            if !has_tags {
-                test.tags = vec!["\0default".into()];
-            }
-            parsed.tests.push(test);
-        }
-    };
+        };
     while index < lines.len() {
         let line = lines[index].trim_start_matches('\u{feff}');
         let row = cells(line);
@@ -225,13 +252,12 @@ pub(crate) fn parse(path: &Path, source: &str) -> ParsedFile {
             index += 1;
             continue;
         }
-        let first = row[0].trim();
+        let first = row[0].as_str();
         if first.starts_with('*') {
             finish(&mut parsed, &mut current, index);
-            let section_name = normalize(first.trim_matches('*').trim());
-            section = match section_name.as_str() {
+            section = match native::header_name(first).as_str() {
                 "setting" | "settings" => Section::Settings,
-                "testcase" | "testcases" | "task" | "tasks" => Section::Tests,
+                "test case" | "test cases" | "task" | "tasks" => Section::Tests,
                 "keyword" | "keywords" | "variable" | "variables" | "comment" | "comments" => {
                     Section::Other
                 }
@@ -247,7 +273,8 @@ pub(crate) fn parse(path: &Path, source: &str) -> ParsedFile {
             index += 1;
             continue;
         }
-        let starts_test = section == Section::Tests && !first.is_empty() && first != "...";
+        let starts_test =
+            section == Section::Tests && !first.is_empty() && first.trim_start() != "...";
         if starts_test {
             finish(&mut parsed, &mut current, index);
             let name = first.to_owned();
@@ -259,7 +286,7 @@ pub(crate) fn parse(path: &Path, source: &str) -> ParsedFile {
                     start_line: index + 1,
                     ..Test::default()
                 },
-                false,
+                vec![],
             ));
         }
         // The cells after a test's name are its first body row.
@@ -268,7 +295,7 @@ pub(crate) fn parse(path: &Path, source: &str) -> ParsedFile {
             index += 1;
             continue;
         }
-        let key = row[setting_start].clone();
+        let key = row[setting_start].trim_start().to_owned();
         if key == "..." {
             index += 1;
             continue;
@@ -285,7 +312,10 @@ pub(crate) fn parse(path: &Path, source: &str) -> ParsedFile {
             }
             let continuation = cells(lines[candidate]);
             let offset = usize::from(continuation.first().is_some_and(String::is_empty));
-            if continuation.get(offset).is_some_and(|s| s == "...") {
+            if continuation
+                .get(offset)
+                .is_some_and(|s| s.trim_start() == "...")
+            {
                 // Robot joins documentation continuations with newlines, other settings with cells.
                 if normalize(&key).contains("documentation") && !values.is_empty() {
                     let joined = continuation[offset + 1..].join("    ");
@@ -304,8 +334,8 @@ pub(crate) fn parse(path: &Path, source: &str) -> ParsedFile {
         match section {
             Section::Settings => setting(&mut parsed.settings, &key, &values),
             Section::Tests => {
-                if let Some((test, has_tags)) = &mut current {
-                    test_setting(test, &key, &values, has_tags);
+                if let Some((test, seen)) = &mut current {
+                    test_setting(test, &key, &values, seen);
                 }
             }
             Section::Other => {}
@@ -354,9 +384,9 @@ pub(crate) fn apply_defaults(
             for removal in test
                 .explicit_tags
                 .iter()
-                .filter_map(|tag| tag.strip_prefix('-'))
+                .filter_map(|tag| TagPattern::parse(tag.strip_prefix('-')?).ok())
             {
-                tags.retain(|tag| !tag_pattern(removal, tag));
+                tags.retain(|tag| !removal.matches(std::slice::from_ref(tag)));
             }
             tags.extend(
                 test.explicit_tags
@@ -412,87 +442,4 @@ pub(crate) fn apply_defaults(
             test
         })
         .collect()
-}
-
-/// Robot glob semantics needed for static tag removal (`*`, `?`, `[chars]`).
-/// Dynamic programming bounds matching time even for adversarial star patterns.
-fn tag_pattern(pattern: &str, tag: &str) -> bool {
-    // RF 7's tag-removal patterns use the same operators as native tag selection.
-    if pattern.contains("NOT") {
-        let mut terms = pattern.split("NOT");
-        let first = terms.next().unwrap();
-        return (normalize(first).is_empty() || tag_pattern(first, tag))
-            && !terms.any(|term| tag_pattern(term, tag));
-    }
-    if pattern.contains("OR") {
-        return pattern.split("OR").any(|term| tag_pattern(term, tag));
-    }
-    let pattern = pattern.replace('&', " AND ");
-    if pattern.contains("AND") {
-        return pattern.split("AND").all(|term| tag_pattern(term, tag));
-    }
-    enum Token {
-        Star,
-        Any,
-        Literal(char),
-        Class(Vec<char>, bool),
-    }
-    let pattern: Vec<char> = normalize(&pattern).chars().collect();
-    let tag: Vec<char> = normalize(tag).chars().collect();
-    let mut tokens = Vec::new();
-    let mut i = 0;
-    while i < pattern.len() {
-        match pattern[i] {
-            '*' => tokens.push(Token::Star),
-            '?' => tokens.push(Token::Any),
-            '[' => {
-                let negated = pattern.get(i + 1) == Some(&'!');
-                let mut scan = i + 1 + usize::from(negated);
-                if pattern.get(scan) == Some(&']') {
-                    scan += 1;
-                }
-                if let Some(end) = pattern[scan..].iter().position(|c| *c == ']') {
-                    let end = scan + end;
-                    let start = i + 1 + usize::from(negated);
-                    tokens.push(Token::Class(pattern[start..end].to_vec(), negated));
-                    i = end;
-                } else {
-                    tokens.push(Token::Literal('['));
-                }
-            }
-            c => tokens.push(Token::Literal(c)),
-        }
-        i += 1;
-    }
-    let mut previous = vec![false; tag.len() + 1];
-    previous[0] = true;
-    for token in tokens {
-        let mut current = vec![false; tag.len() + 1];
-        if matches!(token, Token::Star) {
-            current[0] = previous[0];
-        }
-        for (index, c) in tag.iter().enumerate() {
-            current[index + 1] = match &token {
-                Token::Star => previous[index + 1] || current[index],
-                Token::Any => previous[index],
-                Token::Literal(expected) => previous[index] && c == expected,
-                Token::Class(class, negated) => {
-                    let mut member = false;
-                    let mut position = 0;
-                    while position < class.len() {
-                        if position + 2 < class.len() && class[position + 1] == '-' {
-                            member |= class[position] <= *c && *c <= class[position + 2];
-                            position += 3;
-                        } else {
-                            member |= class[position] == *c;
-                            position += 1;
-                        }
-                    }
-                    previous[index] && member != *negated
-                }
-            };
-        }
-        previous = current;
-    }
-    previous[tag.len()]
 }

@@ -46,11 +46,16 @@ export function viewedEntry(s: Sections): HistoryEntry | null {
   return s.run.viewedId ? (s.history.entries.find((e) => e.id === s.run.viewedId) ?? null) : null;
 }
 
+/** The newest run that can be shown. */
+export function latestEntry(s: Sections): HistoryEntry | null {
+  return s.history.entries.find((e) => !e.broken && !e.live) ?? null;
+}
+
 /** Viewing a history run other than the newest readable one. */
 export function viewingOlder(s: Sections): HistoryEntry | null {
   if (s.run.active) return null;
   const viewed = viewedEntry(s);
-  const latest = s.history.entries.find((e) => !e.broken);
+  const latest = latestEntry(s);
   return viewed && latest && viewed.id !== latest.id ? viewed : null;
 }
 

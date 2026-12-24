@@ -2,7 +2,7 @@
 // and run history in a temporary folder. `robot` is a stand-in script, so the
 // tests need no Python and decide themselves when and how a run ends.
 import { type ChildProcess, spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, type Page, test as base } from "@playwright/test";
@@ -38,7 +38,7 @@ export class App {
   }
 
   /** What the next run prints: a line per finished test. */
-  reports(tests: Record<string, "PASS" | "FAIL">) {
+  reports(tests: Record<string, "PASS" | "FAIL" | "SKIP">) {
     const lines = Object.entries(tests).map(([name, status]) => `${name.padEnd(50)}| ${status} |\n${"-".repeat(60)}`);
     const suites = ["Demo", "Demo.Basic"].flatMap((name) => [RULE, name]);
     writeFileSync(join(this.dir, "robot/console"), `${[...suites, RULE, ...lines].join("\n")}\n`);
@@ -59,10 +59,31 @@ export class App {
     }
   }
 
-  async start() {
+  /** A run that passed on 1 January 2026 at this hour, as Robot leaves it. */
+  recorded(hour: number) {
+    const at = `2026-01-01T${String(hour).padStart(2, "0")}:00:00.000000`;
+    const status = `<status status="PASS" start="${at}" elapsed="0.1"/>`;
+    const tests = ["First", "Second", "Third"].map((name, i) => `<test id="s1-s1-t${i + 1}" name="${name}">${status}</test>`);
+    const source = join(this.dir, "demo");
+    const dir = join(this.dir, `runs/run-20260101-${String(hour).padStart(2, "0")}0000-0001`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "output.xml"),
+      `<?xml version="1.0" encoding="UTF-8"?>
+<robot generator="Robot 7.5.1 (Python 3.12.0 on linux)" generated="${at}" rpa="false" schemaversion="5">
+<suite id="s1" name="Demo" source="${source}"><suite id="s1-s1" name="Basic" source="${source}/basic.robot">${tests.join("")}${status}</suite>${status}</suite>
+<statistics><total/><tag/><suite/></statistics><errors/></robot>
+`,
+    );
+    const time = new Date(at.slice(0, 19));
+    utimesSync(join(dir, "output.xml"), time, time);
+  }
+
+  /** `engine`: what starts Robot, the stand-in unless a test says otherwise. */
+  async start(engine = ["--robot", join(this.dir, "robot/robot")]) {
     const home = join(this.dir, "home");
     const port = this.url ? new URL(this.url).port : "0";
-    const args = [join(this.dir, "demo"), "--port", port, "--robot", join(this.dir, "robot/robot")];
+    const args = [join(this.dir, "demo"), "--port", port, ...engine];
     const server = spawn(BINARY, [...args, "--output-dir", join(this.dir, "runs")], {
       env: {
         PATH: process.env.PATH,

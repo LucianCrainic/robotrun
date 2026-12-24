@@ -10,7 +10,7 @@
 //! back what that later write left).
 use super::Job;
 use crate::{
-    execution::results,
+    execution::{live, results},
     history::{self, HistoryEntry, RunMeta, SIDECAR_FORMAT},
     protocol::{CoreEvent, Effect},
 };
@@ -173,9 +173,10 @@ fn record(dir: &Path, mut meta: RunMeta, now: SystemTime, ticket: Ticket) -> Res
     }
     ticket.write(
         || {
+            meta.pinned |= history::is_pinned(dir);
             history::write_meta(dir, &meta)?;
             // Recorded: the run is no longer live (ADR 0003 D3).
-            crate::execution::live::remove_live_files(dir);
+            live::remove_live_files(dir);
             Ok(())
         },
         || history::read_entry(dir).with_context(|| format!("Cannot read back {}", dir.display())),
@@ -231,6 +232,10 @@ fn deletable(id: &str, dir: &Path) -> Result<()> {
             "{} is not named like a robotrun run directory",
             dir.display()
         );
+    }
+    // Maybe another RobotRun's: Robot still writes there.
+    if live::running(dir).is_some() {
+        bail!("The run is still in progress");
     }
     Ok(())
 }

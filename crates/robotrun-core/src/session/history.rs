@@ -26,6 +26,9 @@ use std::{
     time::{Instant, UNIX_EPOCH},
 };
 
+/// Why a run in progress can be neither viewed, merged nor deleted.
+const IN_PROGRESS: &str = "The run is still in progress";
+
 /// The history entry whose statuses the tree shows, with its results
 /// associated to the project's tests.
 #[derive(Debug)]
@@ -112,18 +115,34 @@ impl Session {
     pub(super) fn apply_history(&mut self, command: Command, now: Instant) -> Vec<Effect> {
         let _ = now;
         match command {
-            Command::RefreshHistory => vec![Effect::ScanHistory {
-                dir: self.history_dir(),
-            }],
+            Command::RefreshHistory => {
+                let mut effects = vec![Effect::ScanHistory {
+                    dir: self.history_dir(),
+                }];
+                // Runs that another RobotRun has started since.
+                if self.finds_live_runs {
+                    effects.push(self.discover_live_runs());
+                }
+                effects
+            }
             Command::ViewRun { id } => self.view_run(&id),
             Command::FocusRun { id } => self.load_run(&id),
             Command::ResetResults => self.reset_results(),
             Command::MergeRuns { ids } => self.merge_runs(&ids),
             Command::TogglePin { id } => self.toggle_pin(&id),
             Command::DeleteRuns { ids } => {
+                let live = (ids.iter())
+                    .find(|id| self.history_entry(id).is_some_and(|entry| entry.live))
+                    .cloned();
                 let ids = self.deletable(ids);
                 self.pending_delete = (!ids.is_empty()).then_some(ids);
-                vec![]
+                match live {
+                    Some(id) if self.pending_delete.is_none() => notify(Notice::RunUnavailable {
+                        id,
+                        reason: IN_PROGRESS.into(),
+                    }),
+                    _ => vec![],
+                }
             }
             Command::ConfirmDelete => {
                 let ids = self.pending_delete.take().unwrap_or_default();
@@ -155,7 +174,7 @@ impl Session {
             CoreEvent::RunsDeleted { ids, errors, prune } => {
                 let deleted: HashSet<&String> = ids.iter().collect();
                 self.history.retain(|entry| !deleted.contains(&entry.id));
-                self.unrecorded.retain(|id| !deleted.contains(id));
+                self.unrecorded.retain(|id, _| !deleted.contains(id));
                 if let Some(pending) = &mut self.pending_delete {
                     pending.retain(|id| !deleted.contains(id));
                     if pending.is_empty() {
@@ -260,6 +279,8 @@ impl Session {
         let id = id.to_string_lossy().into_owned();
         let counts = results.as_deref().map(counts_of);
         let adoption = self.run.adoption.clone();
+        // An adopted run may have been pinned while it was live.
+        let pinned = self.history_entry(&id).is_some_and(HistoryEntry::pinned);
         let meta = RunMeta {
             format: SIDECAR_FORMAT,
             start: String::new(),
@@ -278,7 +299,7 @@ impl Session {
                 PlanKind::Merge { sources } => sources.clone(),
                 PlanKind::Run => vec![],
             },
-            pinned: false,
+            pinned,
             counts,
             // Selecting is locked during a run: this is the run's environment.
             environment: match &adoption {
@@ -301,12 +322,13 @@ impl Session {
             },
             broken: None,
             missing_sources: vec![],
+            live: false,
         };
         self.history.retain(|entry| entry.id != id);
         self.history.insert(0, entry);
         fill_missing_sources(&mut self.history);
         if records {
-            self.unrecorded.insert(id.clone());
+            self.unrecorded.insert(id.clone(), pinned);
         }
         self.viewed = Some(ViewedRun::new(
             id,
@@ -397,7 +419,7 @@ impl Session {
         let Some(entry) = self.entry_mut(id) else {
             return vec![];
         };
-        if entry.broken.is_some() || !matches!(entry.results, Loaded::NotLoaded) {
+        if entry.live || entry.broken.is_some() || !matches!(entry.results, Loaded::NotLoaded) {
             return vec![];
         }
         entry.results = Loaded::Loading;
@@ -481,7 +503,7 @@ impl Session {
     }
 
     fn toggle_pin(&mut self, id: &str) -> Vec<Effect> {
-        let recorded = !self.unrecorded.contains(id);
+        let recorded = !self.unrecorded.contains_key(id);
         let Some(entry) = self.entry_mut(id) else {
             return notify(Notice::RunUnavailable {
                 id: id.to_owned(),
@@ -511,8 +533,9 @@ impl Session {
         effects
     }
 
-    /// `ids` that name history entries, once each, other than the active
-    /// run's and, while a merge is active, its sources.
+    /// `ids` that name history entries, once each, other than runs in
+    /// progress (another RobotRun's too), the active run's and, while a merge
+    /// is active, its sources.
     fn deletable(&self, ids: Vec<String>) -> Vec<String> {
         let active = (self.run.active())
             .then_some(self.run.last_plan.as_ref())
@@ -526,8 +549,9 @@ impl Session {
             .filter(|id| seen.insert(id.clone()))
             .filter(|id| !sources.contains(id))
             .filter(|id| {
-                self.history_entry(id)
-                    .is_some_and(|entry| Some(&entry.dir) != active.map(|plan| &plan.output_dir))
+                self.history_entry(id).is_some_and(|entry| {
+                    !entry.live && Some(&entry.dir) != active.map(|plan| &plan.output_dir)
+                })
             })
             .collect()
     }
@@ -535,11 +559,12 @@ impl Session {
     fn history_scanned(&mut self, scanned: Vec<HistoryEntry>) -> Vec<Effect> {
         // Runs this session finished but has not recorded stay, newest first.
         let mut entries: Vec<_> = (self.history.iter())
-            .filter(|entry| self.unrecorded.contains(&entry.id))
+            .filter(|entry| self.unrecorded.contains_key(&entry.id))
             .cloned()
             .collect();
+        let mut retry = vec![];
         for mut entry in scanned {
-            if self.unrecorded.contains(&entry.id) {
+            if self.unrecorded.contains_key(&entry.id) {
                 continue;
             }
             if let Some(old) = self.history_entry(&entry.id) {
@@ -549,38 +574,43 @@ impl Session {
                 {
                     entry.results = old.results.clone();
                 }
+                // It may have ended since, or its output.xml was unfinished.
+                if old.live || matches!(old.results, Loaded::Failed(_)) {
+                    retry.push(entry.id.clone());
+                }
                 entry.counts = entry.counts.or(old.counts);
             }
             entries.push(entry);
         }
         fill_missing_sources(&mut entries);
         self.history = entries;
+        let mut effects: Vec<_> = retry.iter().flat_map(|id| self.load_run(id)).collect();
         if self.run.active() || (self.view_live && self.run.last_plan.is_some()) {
             // The session's own run stays in view.
-            return vec![];
+            return effects;
         }
         if self.state.results_reset {
             self.viewed = None;
             self.view_live = false;
-            return vec![];
+            return effects;
         }
         if let Some(viewed) = &self.viewed
             && !self.view_live
             && self.history_entry(&viewed.id).is_some()
         {
-            return vec![];
+            return effects;
         }
         let newest = (self.history.iter())
             .find(|entry| unavailable(entry).is_none())
             .map(|entry| entry.id.clone());
         match newest {
-            Some(id) => self.view_entry(&id),
+            Some(id) => effects.extend(self.view_entry(&id)),
             None => {
                 self.viewed = None;
                 self.view_live = false;
-                vec![]
             }
         }
+        effects
     }
 
     fn run_loaded(&mut self, id: &str, results: Result<RunResults, String>) -> Vec<Effect> {
@@ -612,7 +642,7 @@ impl Session {
     }
 
     fn run_recorded(&mut self, id: &str, result: Result<HistoryEntry, String>) -> Vec<Effect> {
-        self.unrecorded.remove(id);
+        let sent = self.unrecorded.remove(id);
         let mut entry = match result {
             Ok(entry) => entry,
             Err(error) => return notify(Notice::HistoryFailed { error }),
@@ -625,8 +655,10 @@ impl Session {
                     entry.results = old.results.clone();
                 }
                 entry.counts = entry.counts.or(old.counts);
-                // A pin set before the run was recorded.
-                if old.pinned() != entry.pinned()
+                // A pin changed since the run was sent to be recorded; else
+                // the recorded one holds, which another RobotRun may have set.
+                if sent.is_some_and(|sent| old.pinned() != sent)
+                    && old.pinned() != entry.pinned()
                     && let Some(meta) = &mut entry.meta
                 {
                     meta.pinned = old.pinned();
@@ -668,6 +700,9 @@ fn update_run_meta(
 
 /// Why `entry` cannot be viewed or merged.
 fn unavailable(entry: &HistoryEntry) -> Option<String> {
+    if entry.live {
+        return Some(IN_PROGRESS.into());
+    }
     match (&entry.broken, &entry.results) {
         (Some(reason), _) | (None, Loaded::Failed(reason)) => Some(reason.clone()),
         _ => None,

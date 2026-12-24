@@ -98,6 +98,42 @@ fn excludes_resources_init_outputs_venvs_and_gitignored_paths() {
 }
 
 #[test]
+fn suites_behind_symbolic_links_are_reported_as_left_out() {
+    let dir = tempdir().unwrap();
+    let suite = "*** Test Cases ***\nOne\n    No Operation\n";
+    write(dir.path(), "project/real.robot", suite);
+    write(dir.path(), "project/sub/a.robot", suite);
+    write(dir.path(), "shared/deep/more.robot", suite);
+    write(dir.path(), "data/table.csv", "a,b\n");
+    write(dir.path(), "data/common.resource", "*** Keywords ***\n");
+    let root = dir.path().join("project");
+    let link = |target: &str, name: &str| {
+        std::os::unix::fs::symlink(dir.path().join(target), root.join(name)).unwrap();
+    };
+    link("shared", "shared");
+    link("shared/deep/more.robot", "more.robot");
+    // None of these holds a suite that is missing from the list.
+    link("data", "data");
+    link("data/common.resource", "common.resource");
+    link("project", "itself");
+    link("shared", "_private");
+    link("nowhere", "broken");
+    let project = discover(&root, true).unwrap();
+    assert_eq!(project.tests.len(), 2);
+    let root = root.canonicalize().unwrap();
+    let left_out = |name: &str| {
+        format!(
+            "{} is a symbolic link, which RobotRun does not follow: its tests are left out",
+            root.join(name).display()
+        )
+    };
+    assert_eq!(
+        project.warnings,
+        [left_out("more.robot"), left_out("shared")]
+    );
+}
+
+#[test]
 fn opening_a_file_does_not_inherit_initializers_above_root() {
     let dir = tempdir().unwrap();
     write(
@@ -240,6 +276,57 @@ fn tags_override_default_tags_and_support_glob_removals() {
     assert_eq!(project.tests[1].tags, ["extra", "keep"]);
 }
 
+/// Pasted text brings no-break and ideographic spaces; Robot separates cells
+/// at any two whitespace characters, and keeps one space before a name.
+const UNUSUAL_SPACES: &str = "*** Test Cases ***\n\
+    No Break\n\u{a0}\u{a0}\u{a0}\u{a0}[Tags]\u{a0}\u{a0}nbsp\n\u{a0} \u{a0}No Operation\n\
+    Wide\u{3000}\u{3000}[Tags]\u{3000}\u{3000}wide\n    No Operation\n\
+    \x20One Space Before\n    No Operation\n\
+    One\u{a0}Kept\n    No Operation\n";
+
+/// Robot takes the first of a repeated setting and reports the others.
+const REPEATED_SETTINGS: &str = "*** Settings ***\nTest Tags    first\nTest Tags    second\n\
+    testtags    third\nTest Setup    First Setup\nTest Setup    Second Setup\n\
+    *** Test Cases ***\nRepeated\n    [Tags]    a\n    [Tags]    b\n    [Timeout]    1 second\n\
+    \x20   [Timeout]    2 seconds\n    No Operation\n";
+
+#[test]
+fn unusual_spaces_separate_cells_as_robot_does() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "a.robot", UNUSUAL_SPACES);
+    let project = discover(dir.path(), true).unwrap();
+    let names: Vec<_> = project.tests.iter().map(|test| &test.name).collect();
+    assert_eq!(
+        names,
+        ["No Break", "Wide", " One Space Before", "One\u{a0}Kept"]
+    );
+    assert_eq!(project.tests[0].tags, ["nbsp"]);
+    assert_eq!(project.tests[1].tags, ["wide"]);
+}
+
+#[test]
+fn only_the_first_of_a_repeated_setting_counts() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "a.robot", REPEATED_SETTINGS);
+    let project = discover(dir.path(), true).unwrap();
+    let test = &project.tests[0];
+    assert_eq!(test.tags, ["a", "first"]);
+    assert_eq!(test.setup.as_deref(), Some("First Setup"));
+    assert_eq!(test.timeout.as_deref(), Some("1 second"));
+}
+
+#[test]
+fn a_header_robot_does_not_know_holds_no_tests() {
+    let dir = tempdir().unwrap();
+    write(
+        dir.path(),
+        "a.robot",
+        "***TestCases***\nOne\n    No Operation\n",
+    );
+    let error = discover(dir.path(), true).unwrap_err().to_string();
+    assert!(error.contains("unsupported section"), "{error}");
+}
+
 #[test]
 fn static_discovery_matches_robot_7_parser_model() {
     let Ok(python) = std::env::var("ROBOTRUN_TEST_PYTHON") else {
@@ -272,6 +359,13 @@ fn static_discovery_matches_robot_7_parser_model() {
         dir.path(),
         "nested/data.robot",
         "*** Settings ***\nTest Template    Should Be Equal\n*** Test Cases ***    VALUE    EXPECTED\nSame    a    a\nTagged    [Tags]    row\n    b    b\n",
+    );
+    write(dir.path(), "nested/spaces.robot", UNUSUAL_SPACES);
+    write(dir.path(), "nested/repeated.robot", REPEATED_SETTINGS);
+    write(
+        dir.path(),
+        "nested/indented_header.robot",
+        "*** Test Cases ***\nOne\n    No Operation\n *** Settings ***\nTwo\n    No Operation\n",
     );
     let project = discover(dir.path(), true).unwrap();
     assert!(project.warnings.is_empty(), "{:?}", project.warnings);

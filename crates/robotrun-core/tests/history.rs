@@ -71,6 +71,7 @@ fn entry(id: &str, ms: u64) -> HistoryEntry {
         results: Loaded::NotLoaded,
         broken: None,
         missing_sources: vec![],
+        live: false,
     }
 }
 fn pinned(mut entry: HistoryEntry) -> HistoryEntry {
@@ -948,6 +949,44 @@ fn a_viewed_run_that_cannot_be_loaded_is_reported() {
         ["Notify(HistoryFailed { error: \"denied\" })"]
     );
     assert_eq!(cmd(&mut s, Command::RefreshHistory), ["ScanHistory"]);
+}
+
+#[test]
+fn a_run_first_scanned_while_it_ran_is_loaded_again_once_it_ended() {
+    // Another RobotRun's run: no sidecar yet, and half an output.xml.
+    let live = |id: &str, ms| HistoryEntry {
+        meta: None,
+        ..entry(id, ms)
+    };
+    let failed = |id: &str| CoreEvent::RunLoaded {
+        id: id.into(),
+        results: Err("Incomplete or invalid Robot Framework output.xml".into()),
+    };
+    let (_directory, mut s) = restored();
+    let scanned = vec![live("run-b", 2), live("run-a", 1)];
+    assert_eq!(
+        ev(&mut s, CoreEvent::HistoryScanned(Ok(scanned))),
+        ["LoadRun(run-b)"]
+    );
+    ev(&mut s, failed("run-b"));
+    cmd(&mut s, Command::FocusRun { id: "run-a".into() });
+    ev(&mut s, failed("run-a"));
+
+    // Both ended and were recorded: the viewed run and the focused one.
+    let scanned = vec![entry("run-b", 2), entry("run-a", 1)];
+    assert_eq!(
+        ev(&mut s, CoreEvent::HistoryScanned(Ok(scanned))),
+        ["LoadRun(run-b)", "LoadRun(run-a)"]
+    );
+    ev(
+        &mut s,
+        CoreEvent::RunLoaded {
+            id: "run-b".into(),
+            results: Ok(run_results(&[Status::Pass, Status::Fail])),
+        },
+    );
+    assert_eq!(s.viewed().unwrap().id, "run-b");
+    assert_eq!(statuses(&s), [Some(Status::Pass), Some(Status::Fail), None]);
 }
 
 #[test]
