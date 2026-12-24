@@ -14,6 +14,7 @@ use robotrun_core::{
         runner,
     },
     filter::CompiledFilter,
+    history::{self, RunMeta},
     protocol::{Command, CoreEvent, Effect, Notice},
     session::{Restore, Session},
 };
@@ -451,6 +452,112 @@ async fn a_restored_session_adopts_the_newest_run_and_finalizes_the_rest() {
     assert_eq!(entry.meta.unwrap().scope, "Whole project");
     assert!(!dir.join(live::MANIFEST).exists() && !dir.join(live::EXIT).exists());
     engine.shutdown().await;
+}
+
+/// A run of `fake` that goes on with nobody watching; its directory.
+async fn left_running(fake: &Fake) -> PathBuf {
+    let plan = fake.plan();
+    let dir = plan.output_dir.clone();
+    let (engine, mut events) = Engine::spawn();
+    engine.execute(Effect::Start(Box::new(plan)));
+    assert!(matches!(next(&mut events).await, CoreEvent::Launched));
+    fake.wait_for("started").await;
+    engine.detach().await;
+    dir
+}
+
+/// Give `s` the engine's events, and the engine its answers, up to and with
+/// the first event that `last` accepts.
+async fn drive(
+    s: &mut Session,
+    engine: &Engine,
+    events: &mut Receiver<CoreEvent>,
+    last: impl Fn(&CoreEvent) -> bool,
+) {
+    loop {
+        let event = next(events).await;
+        let done = last(&event);
+        for effect in s.handle(event, Instant::now()) {
+            if effect.is_engine() {
+                engine.execute(effect);
+            }
+        }
+        if done {
+            return;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pin_set_on_an_adopted_run_is_recorded() {
+    let fake = Fake::new(GATED);
+    let dir = left_running(&fake).await;
+    let id = dir.file_name().unwrap().to_string_lossy().into_owned();
+    // History lists the run once Robot has begun its output.
+    fs::write(dir.join("output.xml"), "<robot>").unwrap();
+    let mut s = session_for(&fake);
+    let (engine, mut events) = Engine::spawn();
+    for effect in s.restore(Restore::default(), Instant::now()) {
+        if effect.is_engine() {
+            engine.execute(effect);
+        }
+    }
+    drive(&mut s, &engine, &mut events, |event| {
+        matches!(event, CoreEvent::HistoryScanned(_))
+    })
+    .await;
+    engine.execute(Effect::AdoptRun { dir: dir.clone() });
+    drive(&mut s, &engine, &mut events, |event| {
+        matches!(event, CoreEvent::Launched)
+    })
+    .await;
+    for effect in s.apply(Command::TogglePin { id: id.clone() }, Instant::now()) {
+        if effect.is_engine() {
+            engine.execute(effect);
+        }
+    }
+    assert!(s.history_entry(&id).unwrap().pinned());
+    fs::write(fake.path("go"), "").unwrap();
+    drive(&mut s, &engine, &mut events, |event| {
+        matches!(event, CoreEvent::RunRecorded { .. })
+    })
+    .await;
+    assert!(s.history_entry(&id).unwrap().pinned());
+    engine.shutdown().await;
+    let meta = history::read_meta(&dir).unwrap().unwrap();
+    assert!(meta.pinned, "{meta:?}");
+    assert_eq!(meta.exit_code, Some(4), "and the run is recorded");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pin_the_session_has_not_seen_survives_recording() {
+    // Pinned from another window, or before this RobotRun scanned History.
+    let fake = Fake::new(GATED);
+    let dir = left_running(&fake).await;
+    let id = dir.file_name().unwrap().to_string_lossy().into_owned();
+    let mut s = session_for(&fake);
+    s.restore(Restore::default(), Instant::now());
+    let (engine, mut events) = Engine::spawn();
+    engine.execute(Effect::AdoptRun { dir: dir.clone() });
+    drive(&mut s, &engine, &mut events, |event| {
+        matches!(event, CoreEvent::Launched)
+    })
+    .await;
+    let pin = RunMeta {
+        pinned: true,
+        ..RunMeta::default()
+    };
+    history::write_meta(&dir, &pin).unwrap();
+    fs::write(fake.path("go"), "").unwrap();
+    drive(&mut s, &engine, &mut events, |event| {
+        matches!(event, CoreEvent::RunRecorded { .. })
+    })
+    .await;
+    assert!(s.history_entry(&id).unwrap().pinned());
+    engine.shutdown().await;
+    let meta = history::read_meta(&dir).unwrap().unwrap();
+    assert!(meta.pinned, "{meta:?}");
+    assert_eq!(meta.exit_code, Some(4), "and the run is recorded");
 }
 
 #[test]

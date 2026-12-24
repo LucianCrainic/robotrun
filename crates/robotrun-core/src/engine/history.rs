@@ -173,6 +173,7 @@ fn record(dir: &Path, mut meta: RunMeta, now: SystemTime, ticket: Ticket) -> Res
     }
     ticket.write(
         || {
+            meta.pinned |= history::is_pinned(dir);
             history::write_meta(dir, &meta)?;
             // Recorded: the run is no longer live (ADR 0003 D3).
             crate::execution::live::remove_live_files(dir);

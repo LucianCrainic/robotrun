@@ -155,7 +155,7 @@ impl Session {
             CoreEvent::RunsDeleted { ids, errors, prune } => {
                 let deleted: HashSet<&String> = ids.iter().collect();
                 self.history.retain(|entry| !deleted.contains(&entry.id));
-                self.unrecorded.retain(|id| !deleted.contains(id));
+                self.unrecorded.retain(|id, _| !deleted.contains(id));
                 if let Some(pending) = &mut self.pending_delete {
                     pending.retain(|id| !deleted.contains(id));
                     if pending.is_empty() {
@@ -260,6 +260,8 @@ impl Session {
         let id = id.to_string_lossy().into_owned();
         let counts = results.as_deref().map(counts_of);
         let adoption = self.run.adoption.clone();
+        // An adopted run may have been pinned while it was live.
+        let pinned = self.history_entry(&id).is_some_and(HistoryEntry::pinned);
         let meta = RunMeta {
             format: SIDECAR_FORMAT,
             start: String::new(),
@@ -278,7 +280,7 @@ impl Session {
                 PlanKind::Merge { sources } => sources.clone(),
                 PlanKind::Run => vec![],
             },
-            pinned: false,
+            pinned,
             counts,
             // Selecting is locked during a run: this is the run's environment.
             environment: match &adoption {
@@ -306,7 +308,7 @@ impl Session {
         self.history.insert(0, entry);
         fill_missing_sources(&mut self.history);
         if records {
-            self.unrecorded.insert(id.clone());
+            self.unrecorded.insert(id.clone(), pinned);
         }
         self.viewed = Some(ViewedRun::new(
             id,
@@ -481,7 +483,7 @@ impl Session {
     }
 
     fn toggle_pin(&mut self, id: &str) -> Vec<Effect> {
-        let recorded = !self.unrecorded.contains(id);
+        let recorded = !self.unrecorded.contains_key(id);
         let Some(entry) = self.entry_mut(id) else {
             return notify(Notice::RunUnavailable {
                 id: id.to_owned(),
@@ -535,12 +537,12 @@ impl Session {
     fn history_scanned(&mut self, scanned: Vec<HistoryEntry>) -> Vec<Effect> {
         // Runs this session finished but has not recorded stay, newest first.
         let mut entries: Vec<_> = (self.history.iter())
-            .filter(|entry| self.unrecorded.contains(&entry.id))
+            .filter(|entry| self.unrecorded.contains_key(&entry.id))
             .cloned()
             .collect();
         let mut retry = vec![];
         for mut entry in scanned {
-            if self.unrecorded.contains(&entry.id) {
+            if self.unrecorded.contains_key(&entry.id) {
                 continue;
             }
             if let Some(old) = self.history_entry(&entry.id) {
@@ -618,7 +620,7 @@ impl Session {
     }
 
     fn run_recorded(&mut self, id: &str, result: Result<HistoryEntry, String>) -> Vec<Effect> {
-        self.unrecorded.remove(id);
+        let sent = self.unrecorded.remove(id);
         let mut entry = match result {
             Ok(entry) => entry,
             Err(error) => return notify(Notice::HistoryFailed { error }),
@@ -631,8 +633,10 @@ impl Session {
                     entry.results = old.results.clone();
                 }
                 entry.counts = entry.counts.or(old.counts);
-                // A pin set before the run was recorded.
-                if old.pinned() != entry.pinned()
+                // A pin changed since the run was sent to be recorded; else
+                // the recorded one holds, which another RobotRun may have set.
+                if sent.is_some_and(|sent| old.pinned() != sent)
+                    && old.pinned() != entry.pinned()
                     && let Some(meta) = &mut entry.meta
                 {
                     meta.pinned = old.pinned();
