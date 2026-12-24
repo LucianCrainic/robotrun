@@ -213,6 +213,8 @@ function EnvironmentSheet() {
   const env = useStore((s) => s.s!.environments);
   const active = useStore((s) => s.s!.run.active);
   const close = () => setView({ envPicker: false });
+  // `--python` is a command too, but not the one on PATH.
+  const onPath = env.current.kind === "command" && !env.current.python;
   return (
     <Sheet width={640} onClose={close}>
       <header>
@@ -261,7 +263,7 @@ function EnvironmentSheet() {
           </button>
         ))}
         <button
-          className={`option ${env.current.kind === "command" ? "on" : ""}`}
+          className={`option ${onPath ? "on" : ""}`}
           disabled={active}
           onClick={() => {
             command({ kind: "selectRobotCommand" });
@@ -273,7 +275,7 @@ function EnvironmentSheet() {
             <div style={{ fontWeight: 500 }}>robot on PATH</div>
             <div className="sub">The configured robot.command</div>
           </div>
-          {env.current.kind === "command" && <CircleCheck size={16} color="var(--accent)" />}
+          {onPath && <CircleCheck size={16} color="var(--accent)" />}
         </button>
       </div>
       <footer>

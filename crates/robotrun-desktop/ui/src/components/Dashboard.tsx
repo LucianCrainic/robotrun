@@ -14,7 +14,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import type { ProjectView } from "../protocol";
-import { artifactUrl, countRoles, elapsedMs, estimate, familiesOf, phase, useNow, useTiles, viewingOlder } from "../derive";
+import { artifactUrl, countRoles, elapsedMs, estimate, familiesOf, latestEntry, phase, useNow, useTiles, viewingOlder } from "../derive";
 import { ago, clock, coarse, command, duration, plural, revealTest, setView, timestamp, useStore } from "../store";
 import { type MapCell, setPrefs, usePrefs } from "../prefs";
 import { openArtifact } from "../desktop";
@@ -47,7 +47,8 @@ export function Dashboard() {
       case "passed":
         return { Icon: CircleCheck, title: "All tests passed" };
       case "failed":
-        return { Icon: CircleX, title: `${plural(run.failed, "test")} failed` };
+        // No failed test means no results: they are loading, or cannot be read.
+        return { Icon: CircleX, title: run.failed > 0 ? `${plural(run.failed, "test")} failed` : "Run failed" };
       case "cancelled":
         return { Icon: Square, title: "Run cancelled" };
       case "error":
@@ -68,12 +69,15 @@ export function Dashboard() {
         </>
       );
     }
-    if (run.active) return "Waiting for the first test…";
+    if (run.active && total > 0 && remaining === 0) return "Robot is writing the results…";
+    if (run.active) return done > 0 ? "Waiting for the next test…" : "Waiting for the first test…";
     if (run.verdict === "idle") return "Select tests in the explorer, then press Run selected.";
     return `Finished in ${duration(elapsed)}${run.exitCode !== null ? ` · exit ${run.exitCode}` : ""}`;
   })();
 
-  const rate = done > 0 ? Math.round((run.passed / done) * 100) : null;
+  // As in Monitor: a skipped test neither passed nor failed.
+  const decided = run.passed + run.failed;
+  const rate = decided > 0 ? Math.round((run.passed / decided) * 100) : null;
   const eta = estimate(s, elapsed, now);
   const pct = total > 0 ? Math.round((done / total) * 100) : 0;
   const artifacts = run.artifacts;
@@ -92,7 +96,7 @@ export function Dashboard() {
             <button
               className="btn sm"
               onClick={() => {
-                const latest = s.history.entries.find((e) => !e.broken);
+                const latest = latestEntry(s);
                 if (latest) command({ kind: "viewRun", id: latest.id });
               }}
             >

@@ -8,6 +8,7 @@ import { usePrefs } from "../prefs";
 export function Console() {
   const log = useStore((s) => s.log);
   const active = useStore((s) => s.s!.run.active);
+  const error = useStore((s) => s.s!.run.resultError);
   const count = rowCount(log.lines, log.pending);
   const scroller = useRef<HTMLDivElement>(null);
   const [follow, setFollow] = useState(true);
@@ -30,8 +31,10 @@ export function Console() {
     return (
       <div className="empty">
         <Terminal size={26} />
-        <strong>{active ? "Waiting for Robot Framework…" : "No output yet"}</strong>
-        <span>{active ? "The console fills in as tests run." : "Run tests to see Robot's console here."}</span>
+        <strong>{active ? "Waiting for Robot Framework…" : error ? "No output" : "No output yet"}</strong>
+        <span>
+          {active ? "The console fills in as tests run." : (error ?? "Run tests to see Robot's console here.")}
+        </span>
       </div>
     );
   }

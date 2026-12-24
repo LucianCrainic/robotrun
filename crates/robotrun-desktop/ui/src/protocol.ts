@@ -237,6 +237,8 @@ export interface HistoryEntry {
   pinned: boolean;
   mergedFrom: string[];
   missingSources: string[];
+  /** Still in progress: it has no results yet. */
+  live: boolean;
   broken: string | null;
   loaded: "no" | "loading" | "ready" | "failed";
   loadError: string | null;
