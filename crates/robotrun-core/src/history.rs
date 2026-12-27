@@ -327,6 +327,12 @@ fn lenient_meta(text: &str) -> Option<RunMeta> {
     toml::Value::Table(valid).try_into().ok()
 }
 
+/// Whether the run in `dir` is pinned on disk. Recording a run keeps that pin:
+/// any RobotRun may have pinned it while it was live.
+pub(crate) fn is_pinned(dir: &Path) -> bool {
+    read_entry(dir).is_some_and(|entry| entry.pinned())
+}
+
 /// Write the sidecar atomically: a temporary file in `dir`, then a rename.
 pub fn write_meta(dir: &Path, meta: &RunMeta) -> Result<()> {
     static TEMPORARY: AtomicU32 = AtomicU32::new(0);

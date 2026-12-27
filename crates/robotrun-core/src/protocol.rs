@@ -293,7 +293,8 @@ pub enum Effect {
         id: String,
         output: PathBuf,
     },
-    /// Stamp the wall-clock start and write the sidecar; answered by `RunRecorded`.
+    /// Stamp the wall-clock start and write the sidecar, keeping a pin already
+    /// on disk; answered by `RunRecorded`.
     RecordRun {
         dir: PathBuf,
         meta: Box<RunMeta>,
