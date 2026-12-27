@@ -9,7 +9,7 @@
   <img src="https://img.shields.io/badge/TypeScript-7-28544F" alt="TypeScript 7">
   <img src="https://img.shields.io/badge/Tauri-2-28544F" alt="Tauri 2">
   <img src="https://img.shields.io/badge/Robot%20Framework-7.x-28544F" alt="Robot Framework 7.x">
-  <img src="https://img.shields.io/badge/version-0.3.0-355F80" alt="Version 0.3.0">
+  <img src="https://img.shields.io/badge/version-0.3.1-355F80" alt="Version 0.3.1">
   <img src="https://img.shields.io/badge/status-heavy%20development-785518" alt="Status: heavy development">
 </p>
 
