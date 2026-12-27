@@ -58,7 +58,8 @@ before you commit it: a screen can show a path or a name of your machine.
 
 ## Publish
 
-The `website` workflow builds the site for every change that touches it. To publish,
-start it by hand on the branch to publish (**Actions → Website → Run workflow**).
+The `website` workflow builds the site for every change that touches it. A release of
+either app publishes it from `develop`, with the new version. To publish at another
+time, start it by hand on `develop` (**Actions → Website → Run workflow**).
 It deploys to GitHub Pages, which must first be turned on once:
 **Settings → Pages → Source: GitHub Actions**.

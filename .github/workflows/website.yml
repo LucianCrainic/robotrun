@@ -1,5 +1,5 @@
 # Builds the website (website/) when something it is made of changes. It is
-# published to GitHub Pages only when started by hand.
+# published to GitHub Pages only when started by a release or by hand.
 name: Website
 
 on:

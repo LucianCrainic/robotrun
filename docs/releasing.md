@@ -74,7 +74,7 @@ against Robot Framework 7.0 and 7.5, a build of `robotrun-web` without Tauri, th
 UI build, the crate boundaries, ShellCheck, actionlint and a check that every
 version number agrees (`scripts/check-versions.sh`).
 
-`release-tui.yml` and `release-gui.yml` have the same four jobs:
+`release-tui.yml` and `release-gui.yml` have the same five jobs:
 
 1. **check** (`scripts/release.sh check`): the versions agree. For a tag, it must
    name that version, and CI must have passed on its commit (it waits for a run
@@ -96,12 +96,14 @@ version number agrees (`scripts/check-versions.sh`).
    (`packaging/release-notes-{tui,gui}.md`). A tag with a `-` after the version
    (`gui-v0.4.0-rc.1`) is a pre-release, which `install.sh` skips unless asked
    for with `--version`. The TUI's also publishes the crates, when enabled.
+5. **website** (after **publish**, but not for a pre-release): starts `website.yml`
+   on `develop`, which publishes the website with the new version.
 
 The workflows set `ROBOTRUN_CHANNEL=release`: without it a build of a checkout is
 a development build (`0.3.0-dev+<commit>`, the amber DEV icon, *RobotRun Dev*).
 
-A pushed `release/**` branch runs everything but **publish**: download the
-packages from the run's artifacts to try them.
+A pushed `release/**` branch runs everything but **publish** and **website**:
+download the packages from the run's artifacts to try them.
 
 ## Cutting a release
 
