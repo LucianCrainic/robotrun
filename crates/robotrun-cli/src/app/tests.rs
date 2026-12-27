@@ -2307,3 +2307,18 @@ fn the_monitor_stays_open_while_runs_start_and_help_returns_to_it() {
     key(&mut app, KeyCode::Esc);
     assert_eq!(app.view, View::Explorer);
 }
+
+#[test]
+fn a_run_is_not_started_while_the_terminal_is_too_small_to_review_it() {
+    let (_directory, mut app) = small();
+    command(&mut app, Command::ReviewProject);
+    let text = screen(&mut app, 30, 8);
+    assert!(text.contains("Review needs a larger"), "{text}");
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.session.run().active());
+    assert!(app.session.review().is_some(), "the review waits");
+
+    screen(&mut app, 80, 24);
+    press(&mut app, KeyCode::Enter);
+    assert!(app.session.run().active());
+}

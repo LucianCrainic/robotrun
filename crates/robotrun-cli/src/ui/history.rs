@@ -47,6 +47,9 @@ const DIALOG_WIDTH: u16 = 84;
 
 /// An entry's verdict: its sidecar's, else what its results show.
 pub fn entry_verdict(entry: &HistoryEntry) -> Verdict {
+    if entry.live {
+        return Verdict::Running;
+    }
     match entry.meta.as_ref().map(|meta| meta.verdict.as_str()) {
         Some("passed") => return Verdict::Passed,
         Some("failed") => return Verdict::Failed,
@@ -300,7 +303,10 @@ impl Row {
             };
         }
         let verdict = entry_verdict(entry);
-        let (label, color) = chrome::verdict(verdict).unwrap_or(("…", theme::MUTED));
+        let (label, color) = chrome::verdict(verdict).unwrap_or(match verdict {
+            Verdict::Running => ("RUNNING", theme::INFO),
+            _ => ("…", theme::MUTED),
+        });
         let merged = entry.merged_from();
         let glyph = if !merged.is_empty() {
             icons.merge
@@ -660,6 +666,10 @@ fn result_items<'a>(app: &App, entry: &'a HistoryEntry, width: usize) -> Vec<Ite
         }
         // A broken run is never loaded; it explains itself above.
         Loaded::NotLoaded | Loaded::Loading if entry.broken.is_some() => {}
+        _ if entry.live => {
+            let text = "In progress · results show once it ends";
+            items.push(Item::Line(Line::styled(text, theme::dim())));
+        }
         Loaded::NotLoaded | Loaded::Loading => {
             items.push(Item::Line(Line::styled("loading…", theme::dim())));
         }
@@ -1139,6 +1149,7 @@ pub(crate) mod tests {
             results: Loaded::Ready(Arc::new(results)),
             broken: None,
             missing_sources: vec![],
+            live: false,
         }
     }
     pub(crate) fn passed(root: &Path, id: &str, ago: u64) -> HistoryEntry {

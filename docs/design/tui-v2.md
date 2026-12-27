@@ -170,6 +170,8 @@ or skip message under it. A directory row shows its counts and the failed tests.
 
 - Delete confirm lists the directories that will be removed and names merged entries
   whose sources disappear; `y` deletes (never `Enter`, and not in the first 150 ms after the dialog opens), `n`/`Esc` keep; the list scrolls and the summary counts every run and pinned run.
+- A run in progress is a `RUNNING` row without counts: it cannot be opened, merged or
+  deleted until it ends.
 - Other runs of the project in progress (another TUI's, or one left running) put a line
   on top of the pane: `2 other runs in progress  a attach`; while a reconnected run is
   live it says so first (`● Reconnected run: recorded here when it ends · …`, or

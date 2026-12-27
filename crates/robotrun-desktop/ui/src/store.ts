@@ -240,7 +240,8 @@ function receive(message: ServerMessage) {
         const next = pendingProject;
         pendingProject = null;
         if (!next) {
-          set({ s: message.sections as Sections, seq: message.seq });
+          const s = message.sections as Sections;
+          set({ s, seq: message.seq, runMarks: keptMarks(state.runMarks, s) });
           break;
         }
         const changed = next.version !== state.projectVersion;
@@ -252,6 +253,7 @@ function receive(message: ServerMessage) {
           sources: {},
           s: message.sections as Sections,
           seq: message.seq,
+          runMarks: keptMarks(state.runMarks, message.sections as Sections),
           ...(changed && state.projectVersion !== 0
             ? {
                 focused: null,
@@ -263,7 +265,8 @@ function receive(message: ServerMessage) {
             : {}),
         });
       } else if (message.seq > state.seq && state.s) {
-        set({ s: merge(state.s, message.sections), seq: message.seq });
+        const s = merge(state.s, message.sections);
+        set({ s, seq: message.seq, ...(message.sections.history ? { runMarks: keptMarks(state.runMarks, s) } : {}) });
       }
       break;
     }
@@ -420,6 +423,13 @@ export type Role = "pass" | "fail" | "skip" | "running" | "idle";
 
 /** Apply a non-full state message: whole sections replace, results and the
  * timeline arrive as increments. */
+/** The checked runs that are still in the history: a deleted one cannot be
+ * merged, and has no box left to uncheck. */
+function keptMarks(marks: string[], s: Sections) {
+  const kept = marks.filter((id) => s.history.entries.some((entry) => entry.id === id));
+  return kept.length === marks.length ? marks : kept;
+}
+
 function merge(
   current: Sections,
   incoming: Partial<Sections> & { resultsPatch?: ResultsPatch },

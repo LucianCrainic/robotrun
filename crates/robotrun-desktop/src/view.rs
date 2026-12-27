@@ -562,6 +562,7 @@ fn history_entry(entry: &HistoryEntry) -> Value {
         "pinned": entry.pinned(),
         "mergedFrom": entry.merged_from(),
         "missingSources": entry.missing_sources,
+        "live": entry.live,
         "broken": entry.broken,
         "loaded": loaded,
         "loadError": match &entry.results { Loaded::Failed(error) => Some(error.clone()), _ => None },
@@ -773,6 +774,7 @@ mod tests {
             results: Loaded::Ready(Default::default()),
             broken: None,
             missing_sources: vec![],
+            live: false,
         };
         let extra = Extra {
             run_label: "the latest run".into(),

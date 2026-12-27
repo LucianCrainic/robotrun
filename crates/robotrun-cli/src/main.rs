@@ -1,11 +1,12 @@
 use anyhow::Result;
 use clap::Parser;
 use robotrun::{
+    app::plural,
     cli::{Cli, shown},
     config::{self, TuiConfig},
     ui::Interrupted,
 };
-use robotrun_core::{config::Config, dirs::Dirs, filter::Filter, startup};
+use robotrun_core::{config::Config, dirs::Dirs, filter::Filter, model::Project, startup};
 use std::{
     io::{IsTerminal, Write},
     time::Duration,
@@ -30,6 +31,25 @@ fn main() -> Result<()> {
         std::process::exit(128 + signal);
     }
     result
+}
+
+/// One line for each test of `--list`.
+fn print_tests(project: &Project, matching: &[usize], terminal: bool) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
+    for &index in matching {
+        let test = &project.tests[index];
+        let tags: Vec<_> = (test.tags.iter()).map(|tag| shown(tag, terminal)).collect();
+        writeln!(
+            out,
+            "{}.{}\t{}:{}\t{}",
+            shown(&test.suite_name, terminal),
+            shown(&test.name, terminal),
+            shown(&test.path.display().to_string(), terminal),
+            test.start_line,
+            tags.join(", ")
+        )?;
+    }
+    out.flush()
 }
 
 async fn run() -> Result<()> {
@@ -67,33 +87,35 @@ async fn run() -> Result<()> {
         // Names, paths, tags and warnings can hold control characters: on a
         // terminal they are escaped; piped, the bytes stay as they are.
         let terminal = std::io::stdout().is_terminal();
-        let mut out = std::io::stdout().lock();
-        for index in compiled.matching(&project) {
-            let test = &project.tests[index];
-            let tags: Vec<_> = (test.tags.iter()).map(|tag| shown(tag, terminal)).collect();
-            writeln!(
-                out,
-                "{}.{}\t{}:{}\t{}",
-                shown(&test.suite_name, terminal),
-                shown(&test.name, terminal),
-                shown(&test.path.display().to_string(), terminal),
-                test.start_line,
-                tags.join(", ")
-            )?;
+        let matching = compiled.matching(&project);
+        match print_tests(&project, &matching, terminal) {
+            // The reader has what it wanted, as in `robotrun --list | head`.
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
+            printed => printed?,
         }
-        out.flush()?;
         let terminal = std::io::stderr().is_terminal();
         for warning in &project.warnings {
             eprintln!("warning: {}", shown(warning, terminal));
         }
+        let (tests, suites) = (project.tests.len(), project.suites.len());
+        let filtered = !cli.search.is_empty() || !cli.tags.is_empty();
+        let matched = if filtered {
+            format!("{} of ", matching.len())
+        } else {
+            String::new()
+        };
         eprintln!(
-            "{} tests in {} suites; discovery {:.2} ms",
-            project.tests.len(),
-            project.suites.len(),
+            "{matched}{tests} test{} in {suites} suite{}; discovery {:.2} ms",
+            plural(tests),
+            plural(suites),
             project.discovery_elapsed.as_secs_f64() * 1000.0
         );
         return Ok(());
     }
+    anyhow::ensure!(
+        std::io::stdout().is_terminal(),
+        "RobotRun needs a terminal to show its interface. To print the tests instead, add --list"
+    );
     // With discovery, `robot.command` is a fallback: `ui::run_with_filter`
     // hands its check to the session instead (`Restore::command_warning`).
     if !startup::discovery_picks_environment(&config) {

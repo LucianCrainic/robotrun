@@ -488,6 +488,32 @@ async fn drive(
     }
 }
 
+/// `RefreshHistory`, up to the answers to both of its scans.
+async fn refresh(s: &mut Session, engine: &Engine, events: &mut Receiver<CoreEvent>) {
+    let effects = s.apply(Command::RefreshHistory, Instant::now());
+    scanned(s, engine, events, effects).await;
+}
+
+/// Runs `effects`, up to the answers to a history scan and a live run scan.
+async fn scanned(
+    s: &mut Session,
+    engine: &Engine,
+    events: &mut Receiver<CoreEvent>,
+    effects: Vec<Effect>,
+) {
+    for effect in effects.into_iter().filter(Effect::is_engine) {
+        engine.execute(effect);
+    }
+    let left = std::cell::Cell::new(2);
+    drive(s, engine, events, |event| {
+        if matches!(event, CoreEvent::HistoryScanned(_) | CoreEvent::LiveRuns(_)) {
+            left.set(left.get() - 1);
+        }
+        left.get() == 0
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pin_set_on_an_adopted_run_is_recorded() {
     let fake = Fake::new(GATED);
@@ -558,6 +584,98 @@ async fn a_pin_the_session_has_not_seen_survives_recording() {
     let meta = history::read_meta(&dir).unwrap().unwrap();
     assert!(meta.pinned, "{meta:?}");
     assert_eq!(meta.exit_code, Some(4), "and the run is recorded");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_shows_a_run_of_another_robotrun_as_in_progress() {
+    let fake = Fake::new(GATED);
+    let mut s = session_for(&fake);
+    let (engine, mut events) = Engine::spawn();
+    let restore = Restore {
+        live_runs: true,
+        ..Restore::default()
+    };
+    let effects = s.restore(restore, Instant::now());
+    scanned(&mut s, &engine, &mut events, effects).await;
+
+    // Another window starts a run; Robot has begun its output.
+    let dir = left_running(&fake).await;
+    let id = dir.file_name().unwrap().to_string_lossy().into_owned();
+    fs::write(dir.join("output.xml"), "<robot>").unwrap();
+    refresh(&mut s, &engine, &mut events).await;
+    let entry = s.history_entry(&id).unwrap();
+    assert!(entry.live);
+    assert!(matches!(entry.results, history::Loaded::NotLoaded));
+    let meta = entry.meta.as_ref().unwrap();
+    assert_eq!(meta.scope, live::Manifest::read(&dir).unwrap().label);
+    let listed: Vec<_> = s.live_runs().iter().map(|run| run.id.as_str()).collect();
+    assert_eq!(listed, [id.as_str()], "it can be attached to");
+    assert!(!s.adopting() && !s.run().active(), "only when asked to");
+    assert!(s.viewed().is_none());
+
+    // It has no results to show yet, and deleting it would break it.
+    let effects = s.apply(Command::ViewRun { id: id.clone() }, Instant::now());
+    assert!(
+        matches!(
+            &effects[..],
+            [Effect::Notify(Notice::RunUnavailable { .. })]
+        ),
+        "{effects:?}"
+    );
+    let ids = vec![id.clone()];
+    s.apply(Command::DeleteRuns { ids }, Instant::now());
+    assert_eq!(s.pending_delete(), None);
+    engine.execute(Effect::DeleteRuns {
+        runs: vec![(id.clone(), dir.clone())],
+        prune: true,
+    });
+    let CoreEvent::RunsDeleted { ids, errors, .. } = next(&mut events).await else {
+        panic!("no answer")
+    };
+    assert!(ids.is_empty() && errors.len() == 1, "{ids:?} {errors:?}");
+    assert!(dir.join("output.xml").exists());
+
+    fs::write(fake.path("go"), "").unwrap();
+    while !dir.join(live::EXIT).exists() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    refresh(&mut s, &engine, &mut events).await;
+    assert!(!s.history_entry(&id).unwrap().live);
+    assert!(s.live_runs().is_empty());
+    assert_eq!(s.viewed().unwrap().id, id);
+    engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_does_not_offer_to_attach_to_the_run_shown_here() {
+    let fake = Fake::new(GATED);
+    let dir = left_running(&fake).await;
+    let mut s = session_for(&fake);
+    let (engine, mut events) = Engine::spawn();
+    let restore = Restore {
+        live_runs: true,
+        ..Restore::default()
+    };
+    for effect in s.restore(restore, Instant::now()) {
+        if effect.is_engine() {
+            engine.execute(effect);
+        }
+    }
+    // Attached, and the history scan answered: `refresh` waits for new answers.
+    let left = std::cell::Cell::new(2);
+    drive(&mut s, &engine, &mut events, |event| {
+        if matches!(event, CoreEvent::Launched | CoreEvent::HistoryScanned(_)) {
+            left.set(left.get() - 1);
+        }
+        left.get() == 0
+    })
+    .await;
+    assert!(s.run().active());
+    refresh(&mut s, &engine, &mut events).await;
+    assert!(s.live_runs().is_empty(), "{:?}", s.live_runs());
+    assert!(dir.exists());
+    fs::write(fake.path("go"), "").unwrap();
+    engine.shutdown().await;
 }
 
 #[test]

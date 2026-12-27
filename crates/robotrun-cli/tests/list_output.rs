@@ -1,6 +1,9 @@
 //! Pin `--list` output for the demo project byte for byte against fixtures.
 mod common;
-use std::{path::Path, process::Command};
+use std::{
+    path::Path,
+    process::{Command, Stdio},
+};
 
 fn manifest() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -108,4 +111,41 @@ fn list_output_on_a_terminal_escapes_control_characters() {
         "{shown:?}"
     );
     assert!(shown.contains("\tt\\u{1b}[2J"), "{shown:?}");
+}
+
+/// `robotrun` on the demo with its output going to a pipe.
+fn piped(args: &[&str], home: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_robotrun"));
+    command
+        .arg(manifest().join("../robotrun-core/tests/fixtures/demo"))
+        .args(args)
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    common::isolate(&mut command, &home.join("home"));
+    command
+}
+
+#[test]
+fn a_reader_that_stops_early_is_no_error() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut child = piped(&["--list"], scratch.path()).spawn().unwrap();
+    // As `robotrun --list | head` does.
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("11 tests in 3 suites"), "{stderr}");
+}
+
+#[test]
+fn without_a_terminal_the_app_says_so_and_writes_nothing_else() {
+    let scratch = tempfile::tempdir().unwrap();
+    let output = piped(&[], scratch.path()).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("needs a terminal"), "{stderr}");
+    assert!(stderr.contains("--list"), "{stderr}");
 }

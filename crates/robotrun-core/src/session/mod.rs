@@ -252,6 +252,11 @@ pub struct Session {
     // Live runs (`live.rs`)
     /// Running runs of the project this session does not watch.
     live_runs: Vec<crate::execution::live::LiveRun>,
+    /// `Restore::live_runs`: this front-end can attach to runs.
+    finds_live_runs: bool,
+    /// The runs found when the project opened were adopted or finalized. A
+    /// later refresh only lists what is in progress.
+    recovered_live_runs: bool,
     /// The run `AdoptRun` was sent for, until `RunAdopted` or `AdoptFailed`.
     adopting: Option<PathBuf>,
     /// `FinalizeRun`s not answered yet, and how many recorded a run.
@@ -324,6 +329,8 @@ impl Session {
             run_overrides: Default::default(),
             chain_overrides: Default::default(),
             live_runs: vec![],
+            finds_live_runs: false,
+            recovered_live_runs: false,
             adopting: None,
             finalizing: 0,
             recovered: 0,
@@ -354,6 +361,7 @@ impl Session {
         let mut effects = self.restore_state(state_path, state, state_warning, notices, now);
         effects.extend(self.restore_environments(discovery, command_warning, now));
         effects.extend(self.restore_history(now));
+        self.finds_live_runs = live_runs;
         if live_runs {
             effects.push(self.discover_live_runs());
         }

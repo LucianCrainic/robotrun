@@ -450,6 +450,13 @@ pub fn classify(dir: &Path, manifest: &Manifest) -> LiveState {
     }
 }
 
+/// The manifest of the run in `dir` while it is in progress, of any project.
+pub(crate) fn running(dir: &Path) -> Option<Manifest> {
+    std::fs::symlink_metadata(dir.join(MANIFEST)).ok()?;
+    let manifest = Manifest::read(dir).ok()?;
+    (classify(dir, &manifest) == LiveState::Running).then_some(manifest)
+}
+
 /// Every live run of `project` under the history directory `dir`, newest
 /// first. A manifest of another project is not listed.
 pub fn scan(dir: &Path, project: &Path) -> Result<Vec<LiveRun>> {

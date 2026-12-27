@@ -237,6 +237,7 @@ export function Explorer() {
                   {group ? (
                     <button
                       className="chev"
+                      aria-label={`${isOpen ? "Collapse" : "Expand"} ${title || node.label}`}
                       onClick={(event) => {
                         event.stopPropagation();
                         command({ kind: "toggleExpanded", key: node.key });
@@ -250,6 +251,7 @@ export function Explorer() {
                   <button
                     className={`check ${check}`}
                     role="checkbox"
+                    aria-label={`Select ${title || node.label}`}
                     aria-checked={check === "all" ? true : check === "partial" ? "mixed" : false}
                     onClick={(event) => {
                       event.stopPropagation();

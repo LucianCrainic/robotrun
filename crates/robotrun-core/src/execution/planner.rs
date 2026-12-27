@@ -140,11 +140,6 @@ pub fn plan(
 ) -> Result<ExecutionPlan> {
     validate_source_stamps(&project.source_stamps)?;
     validate_extra_args(&config.extra_args)?;
-    if std::env::var_os("ROBOT_OPTIONS").is_some_and(|s| !s.is_empty()) {
-        bail!(
-            "ROBOT_OPTIONS is set and can change the confirmed execution plan. Unset it and configure supported options in [robot] of the robotrun configuration instead"
-        );
-    }
     let mut ids = HashSet::new();
     for test in &project.tests {
         if !ids.insert(test.id.as_str()) {
@@ -183,6 +178,21 @@ pub fn plan(
         .collect();
     if tests.is_empty() {
         bail!("Execution scope contains zero tests. No process was started");
+    }
+    // Robot leaves these out of every run.
+    let tests: Vec<_> = tests
+        .into_iter()
+        .filter(|test| {
+            !test
+                .tags
+                .iter()
+                .any(|tag| normalize(tag) == "robot:exclude")
+        })
+        .collect();
+    if tests.is_empty() {
+        bail!(
+            "Every test in the execution scope has the tag robot:exclude, so Robot runs none of them. No process was started"
+        );
     }
     // Include and exclude tags are resolved here, as Robot would, so the plan
     // names exactly the tests that run and results reconcile against it.

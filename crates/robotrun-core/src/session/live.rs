@@ -76,6 +76,10 @@ impl Session {
     /// Adopt the newest running run, else the newest that ended unwatched;
     /// finalize the others that ended; list the other running ones.
     fn live_runs_found(&mut self, runs: Vec<LiveRun>) -> Vec<Effect> {
+        if std::mem::replace(&mut self.recovered_live_runs, true) {
+            self.list_live_runs(runs);
+            return vec![];
+        }
         let mut effects = vec![];
         let idle = !self.run.active() && self.adopting.is_none();
         let adopt = idle
@@ -117,6 +121,19 @@ impl Session {
             effects.insert(0, Effect::AdoptRun { dir });
         }
         effects
+    }
+
+    /// The running ones, but not the run shown here.
+    fn list_live_runs(&mut self, runs: Vec<LiveRun>) {
+        let own = (self.run.active())
+            .then_some(self.run.last_plan.as_ref())
+            .flatten()
+            .map(|plan| plan.output_dir.clone());
+        let adopting = self.adopting.clone();
+        self.live_runs = (runs.into_iter())
+            .filter(|run| run.state == LiveState::Running)
+            .filter(|run| Some(&run.dir) != own.as_ref() && Some(&run.dir) != adopting.as_ref())
+            .collect();
     }
 
     fn run_adopted(&mut self, adopted: Adopted, now: Instant) -> Vec<Effect> {

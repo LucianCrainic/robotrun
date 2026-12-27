@@ -770,10 +770,10 @@ fn a_suite_pattern_never_reaches_an_unselected_test() {
 fn tests_discovery_cannot_see_keep_every_selector() {
     let (directory, _) = on_disk(&[("a.robot", &["One", "Two"]), ("b.robot", &["One"])]);
     let root = directory.path().join("root");
-    // To Robot the second header is a test, and `Hidden` another.
+    // To Robot a line separator starts a new line, and `Hidden` is a test.
     std::fs::write(
         root.join("b.robot"),
-        "*** Test Cases ***\nOne\n    No Operation\n *** Settings ***\nHidden\n    Fail\n",
+        "*** Test Cases ***\nOne\n    No Operation\u{2028}Hidden\n    Fail\n",
     )
     .unwrap();
     let project = robotrun_core::discovery::discover(&root, true).unwrap();
@@ -813,4 +813,55 @@ fn a_test_added_after_planning_stops_a_run_without_selectors() {
         let error = robotrun_core::execution::planner::validate_plan(&plan).unwrap_err();
         assert!(error.to_string().contains("changed since discovery"));
     }
+}
+
+#[test]
+fn tests_robot_always_excludes_are_not_planned() {
+    let (_dir, project) = fixture(&[
+        ("Root.A", "Runs", &["smoke"]),
+        ("Root.A", "Never", &["Robot:Exclude"]),
+    ]);
+    let filter = Filter::default().compile().unwrap();
+    let plan_of = |ids: &[&str], scope| {
+        let selected = ids.iter().map(|id| (*id).to_owned()).collect();
+        plan(&project, &Config::default(), &selected, &filter, scope)
+    };
+    let all = plan_of(&[], Scope::Project).unwrap();
+    assert_eq!(all.test_ids, ["test:0"]);
+    let error = plan_of(&["test:1"], Scope::Selected).unwrap_err();
+    assert!(error.to_string().contains("robot:exclude"), "{error}");
+}
+
+#[test]
+fn a_file_with_an_excluded_test_runs_as_planned() {
+    let (directory, project) = on_disk(&[
+        ("a.robot", &["Runs"]),
+        ("b.robot", &["Too", "Never\n    [Tags]    robot:exclude"]),
+    ]);
+    patterns_without(&directory, &project, &[]);
+}
+
+#[test]
+fn robot_options_of_the_shell_do_not_block_a_run() {
+    // ADR 0003: runs start without the variable, so it cannot change the plan.
+    // Set for a process of its own: the tests here run in parallel.
+    if std::env::var_os("ROBOT_OPTIONS").is_none() {
+        let test = "robot_options_of_the_shell_do_not_block_a_run";
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test])
+            .env("ROBOT_OPTIONS", "--dryrun")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        return;
+    }
+    let (_directory, project) = fixture(&[("Root.Suite", "One", &[])]);
+    let plan = plan(
+        &project,
+        &Config::default(),
+        &HashSet::new(),
+        &Filter::default().compile().unwrap(),
+        Scope::Project,
+    );
+    assert!(plan.is_ok(), "{plan:?}");
 }
