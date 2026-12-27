@@ -149,3 +149,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/release.sh publish gui dist
+
+  # The website names the newest version of each app. It is started here because a
+  # release made with this token starts no workflow, and on develop because only
+  # that branch may publish it.
+  website:
+    needs: [check, publish]
+    if: ${{ !contains(needs.check.outputs.version, '-') }} # it shows no pre-release
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Publish the website with the new version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run website.yml --ref develop
