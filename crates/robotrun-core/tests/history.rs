@@ -618,9 +618,11 @@ fn merge_plans_run_rebot_over_sources_oldest_first() {
     ];
     let sources: Vec<&HistoryEntry> = newest_first.iter().collect();
     let output = PathBuf::from("/results/run-merge");
+    // A path without a drive is not absolute on Windows.
+    let work = if cfg!(windows) { "C:/work" } else { "/work" };
     let config = Config {
         robot: "/x/bin/robot".into(),
-        working_dir: Some("/work".into()),
+        working_dir: Some(work.into()),
         ..Config::default()
     };
     let plan = merge_plan(&config, None, &sources, output.clone()).unwrap();
@@ -652,7 +654,7 @@ fn merge_plans_run_rebot_over_sources_oldest_first() {
             sources: vec!["run-a".into(), "run-b".into(), "run-c".into()]
         }
     );
-    assert_eq!(plan.cwd, Path::new("/work"));
+    assert_eq!(plan.cwd, Path::new(work));
     assert_eq!(plan.output_dir, output);
     assert!(plan.test_ids.is_empty() && plan.expected_tests.is_empty());
     assert!(plan.source_stamps.is_empty() && plan.selection_file.is_none());
