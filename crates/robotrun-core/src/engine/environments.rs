@@ -153,23 +153,19 @@ fn modified(interpreter: &Path) -> Option<SystemTime> {
 mod tests {
     use super::*;
     use crate::environments::DiscoveryInput;
-    use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+    use std::{fs, time::Duration};
 
     /// An interpreter that appends a line to `count` on every run, waits
     /// (at most 30 s) until `gate` exists, and reports Python 3.12.3 with Robot 7.1.1.
     fn counting_interpreter(dir: &Path, name: &str, count: &Path, gate: &Path) -> PathBuf {
-        let path = dir.join(name);
-        fs::write(
-            &path,
-            format!(
-                "#!/bin/sh\necho run >> '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\necho 3.12.3\necho 7.1.1\n",
+        crate::fakes::program(
+            &dir.join(name),
+            &format!(
+                "echo run >> '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\necho 3.12.3\necho 7.1.1",
                 count.display(),
                 gate.display()
             ),
         )
-        .unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path
     }
 
     async fn run(jobs: Vec<Job>) -> Vec<CoreEvent> {

@@ -31,7 +31,9 @@ Fixing what exists comes before adding to it.
 
 You need [Rust](https://rustup.rs) 1.88 or later and Python 3. For the desktop
 app you also need [pnpm](https://pnpm.io/installation) with Node 20 or later, and
-Chrome for its tests. RobotRun builds on Linux and macOS only.
+Chrome for its tests. RobotRun builds on Linux and macOS. On Windows only the engine
+and the desktop app build, with Visual Studio's C++ build tools and
+[Git](https://git-scm.com), whose `bash` runs the scripts and the tests' fake programs.
 
 Fork the repository on GitHub, then:
 
@@ -47,7 +49,9 @@ export ROBOTRUN_TEST_PYTHON="$PWD/.venv/bin/python"
 ```
 
 On Linux, `scripts/desktop.sh deps` installs the system libraries the desktop app
-needs (it uses sudo).
+needs (it uses sudo). On Windows, use `.venv\Scripts\python.exe` where this guide says
+`.venv/bin/python`, and add `-p robotrun-core -p robotrun-desktop` to the `cargo`
+commands in place of `--workspace`.
 
 > [!IMPORTANT]
 > Without `ROBOTRUN_TEST_PYTHON`, every test that runs the real Robot Framework is
@@ -89,8 +93,9 @@ each one should make sense alone. Name the branch after the work: `feature/…`,
 
 ## Check your change
 
-CI runs all of this on Linux and macOS. Run what your change touches before you
-open a pull request, from the root of the repository.
+CI runs all of this on Linux and macOS, and the checks of the engine and the desktop app
+on Windows. Run what your change touches before you open a pull request, from the root
+of the repository.
 
 **Always**
 
@@ -114,6 +119,15 @@ cargo test --workspace --all-features --locked
 (cd crates/robotrun-desktop && pnpm install --frozen-lockfile && pnpm build)
 cargo build --locked -p robotrun-desktop --no-default-features --features web --bin robotrun-web
 (cd crates/robotrun-desktop && pnpm test)
+```
+
+**If you changed how the engine uses the system** (processes, paths, files), check that it
+still compiles for Windows. This needs no Windows:
+
+```sh
+rustup target add x86_64-pc-windows-msvc
+cargo clippy --locked --target x86_64-pc-windows-msvc -p robotrun-core -p robotrun-desktop \
+    --no-default-features --features web --all-targets -- -D warnings
 ```
 
 **If you changed a front-end**, this must print nothing:

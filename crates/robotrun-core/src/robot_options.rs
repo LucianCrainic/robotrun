@@ -242,7 +242,7 @@ impl RobotOption {
             "console-stdout.txt",
             "console-stderr.txt",
         ];
-        if name.is_empty() || value.ends_with('/') {
+        if name.is_empty() || value.ends_with(std::path::is_separator) {
             bail!("{} needs a file name, not {value:?}", self.flag());
         }
         if own.contains(&name.as_str()) || name.starts_with("robotrun-") {

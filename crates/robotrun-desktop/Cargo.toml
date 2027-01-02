@@ -10,7 +10,7 @@ publish = false
 default-run = "robotrun-desktop"
 
 # The desktop app: the server and UI in a native window (Tauri 2), bundled as
-# .app, dmg, rpm, deb and AppImage.
+# .app, dmg, rpm, deb, AppImage and a Windows installer.
 [[bin]]
 name = "robotrun-desktop"
 path = "src/main.rs"

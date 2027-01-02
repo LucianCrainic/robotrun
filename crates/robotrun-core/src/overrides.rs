@@ -12,6 +12,7 @@
 use crate::{
     config::Config,
     robot_options::{self, EXTRA_ARGS, Kind, OPTIONS, OUTPUT_DIR, RobotOption},
+    sys,
 };
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
@@ -233,10 +234,11 @@ fn check_env_name(name: &str) -> Result<()> {
     if name.is_empty() || name.contains(['=', '\0']) || has_control(name) {
         bail!("Invalid environment variable name {name:?}");
     }
-    if MANAGED_ENV.contains(&name) {
+    let managed = sys::env_name(name);
+    if MANAGED_ENV.contains(&managed.as_str()) {
         bail!(
             "{name} is managed by RobotRun and cannot be overridden: {}",
-            match name {
+            match managed.as_str() {
                 "VIRTUAL_ENV" => "pick the Python environment instead",
                 _ => "it would change the confirmed plan; use the Robot settings instead",
             }
@@ -285,16 +287,17 @@ pub fn apply(config: &Config, layers: &[&Overrides], project_dir: &Path) -> Conf
 /// The environment changes of `layers` (lowest first), one per name in name
 /// order: `Some(value)` sets it, `None` removes it.
 pub fn env_changes(layers: &[&Overrides]) -> Vec<(String, Option<String>)> {
-    let mut changes: BTreeMap<String, Option<String>> = BTreeMap::new();
+    // By the name the system tells variables apart by.
+    let mut changes = BTreeMap::new();
     for layer in layers {
         for name in &layer.unset_env {
-            changes.insert(name.clone(), None);
+            changes.insert(sys::env_name(name), (name.clone(), None));
         }
         for (name, value) in &layer.env {
-            changes.insert(name.clone(), Some(value.clone()));
+            changes.insert(sys::env_name(name), (name.clone(), Some(value.clone())));
         }
     }
-    changes.into_iter().collect()
+    changes.into_values().collect()
 }
 
 /// Whether a variable's value should stay out of sight: its name has a word
@@ -435,7 +438,7 @@ pub struct EnvEntry {
 
 /// The environment the next run gets, by name: `inherited` (what the child
 /// would get from RobotRun, see `child_env::vars`), the two layers, then the
-/// managed variables for the environment at `venv` (its `bin` first on `PATH`,
+/// managed variables for the environment at `venv` (its programs first on `PATH`,
 /// after the overrides).
 pub fn environment(
     inherited: impl IntoIterator<Item = (String, String)>,
@@ -443,10 +446,11 @@ pub fn environment(
     run: &Overrides,
     venv: Option<&Path>,
 ) -> Vec<EnvEntry> {
+    // By the name the system tells variables apart by.
     let mut entries: BTreeMap<String, EnvEntry> = BTreeMap::new();
     for (name, value) in inherited {
         entries.insert(
-            name.clone(),
+            sys::env_name(&name),
             EnvEntry {
                 sensitive: is_sensitive(&name),
                 name,
@@ -459,8 +463,10 @@ pub fn environment(
         );
     }
     let change = |layer: &Overrides, name: &str| {
-        (layer.env.get(name).cloned().map(Some))
-            .or_else(|| layer.unset_env.contains(name).then_some(None))
+        let same = |other: &String| sys::env_name(other) == sys::env_name(name);
+        (layer.env.iter().find(|(other, _)| same(other)))
+            .map(|(_, value)| Some(value.clone()))
+            .or_else(|| layer.unset_env.iter().any(same).then_some(None))
     };
     let names: BTreeSet<String> = [persistent, run]
         .iter()
@@ -468,15 +474,18 @@ pub fn environment(
         .cloned()
         .collect();
     for name in names {
-        let entry = entries.entry(name.clone()).or_insert_with(|| EnvEntry {
-            sensitive: is_sensitive(&name),
-            name: name.clone(),
-            value: None,
-            inherited: None,
-            origin: Origin::Inherited,
-            persistent: None,
-            run: None,
-        });
+        let entry = entries
+            .entry(sys::env_name(&name))
+            .or_insert_with(|| EnvEntry {
+                sensitive: is_sensitive(&name),
+                name: name.clone(),
+                value: None,
+                inherited: None,
+                origin: Origin::Inherited,
+                persistent: None,
+                run: None,
+            });
+        entry.sensitive |= is_sensitive(&name);
         entry.persistent = change(persistent, &name);
         entry.run = change(run, &name);
         if let Some(value) = &entry.run {
@@ -832,6 +841,30 @@ mod tests {
     }
 
     #[test]
+    fn variable_names_are_told_apart_as_the_system_does() {
+        let persistent = layer(&[("Proxy", "a")], &[]);
+        let run = layer(&[("PROXY", "b")], &[]);
+        let changes = env_changes(&[&persistent, &run]);
+        let inherited = [("proxy".to_string(), "c".to_string())];
+        let shown = environment(inherited, &persistent, &run, None);
+        if cfg!(windows) {
+            assert_eq!(changes, [("PROXY".into(), Some("b".into()))]);
+            let [only] = &shown[..] else {
+                panic!("one variable: {shown:?}");
+            };
+            assert_eq!(only.value.as_deref(), Some("b"));
+            assert_eq!(only.inherited.as_deref(), Some("c"));
+        } else {
+            assert_eq!(changes.len(), 2);
+            assert_eq!(shown.len(), 3);
+        }
+        assert_eq!(
+            layer(&[("virtual_env", "x")], &[]).validate().is_err(),
+            cfg!(windows)
+        );
+    }
+
+    #[test]
     fn the_environment_shows_each_value_and_where_it_comes_from() {
         let inherited = [
             ("PATH", "/usr/bin"),
@@ -872,7 +905,8 @@ mod tests {
         assert!(entry("API_TOKEN").sensitive);
         assert_eq!(entry("ROBOT_OPTIONS").value, None);
         assert_eq!(entry("ROBOT_OPTIONS").origin, Origin::Managed);
-        assert_eq!(entry("PATH").value.as_deref(), Some("/venv/bin:/usr/bin"));
+        let path = crate::execution::runner::venv_path(Path::new("/venv"), Some("/usr/bin".into()));
+        assert_eq!(entry("PATH").value, path.unwrap().into_string().ok());
         assert_eq!(entry("VIRTUAL_ENV").value.as_deref(), Some("/venv"));
         assert!(
             entries.iter().all(|entry| entry.name != "REBOT_OPTIONS"),

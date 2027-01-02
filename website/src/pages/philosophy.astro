@@ -5,7 +5,7 @@ import Base from "../layouts/Base.astro";
 import { DISCUSSIONS, ISSUES, link } from "../site";
 import { SYSTEMS } from "../systems";
 
-const checks = SYSTEMS.flatMap(({ gui, tui }) => [gui, tui]).sort();
+const checks = SYSTEMS.flatMap(({ gui, tui }) => [gui, tui]).filter((state) => state !== "none").sort();
 const wanted = checks.filter((state) => state === "wanted").length;
 ---
 
@@ -83,7 +83,7 @@ const wanted = checks.filter((state) => state === "wanted").length;
         <li class="now">
           <span class="state">Now</span>
           <h3>Everywhere</h3>
-          <p>Easy to install and use on every platform. One command or a package does it today, on Linux and macOS. Homebrew, dnf and Cargo are planned.</p>
+          <p>Easy to install and use on every platform. One command or a package does it today, on Linux, macOS and, for the desktop app, Windows. Homebrew, dnf and Cargo are planned.</p>
         </li>
         <li>
           <span class="state">Later</span>

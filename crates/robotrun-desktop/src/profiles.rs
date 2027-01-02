@@ -14,7 +14,7 @@
 use anyhow::{Context as _, Result, bail};
 use robotrun_core::{
     config::EnvironmentsConfig,
-    dirs::Dirs,
+    dirs::{self, Dirs},
     environments::{self, DiscoveryInput, EnvSource},
 };
 use serde::{Deserialize, Serialize};
@@ -48,7 +48,8 @@ impl Profile {
     }
 
     pub fn opens(&self, root: &Path) -> bool {
-        let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let canonical =
+            |path: &Path| dirs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         canonical(&self.root) == canonical(root)
     }
 }
@@ -151,7 +152,7 @@ impl Profiles {
 }
 
 /// The interpreter for what the user picked: a Python executable as it is,
-/// a virtual environment's folder as its `bin/python`.
+/// a virtual environment's folder as the interpreter in it.
 pub fn interpreter_for(picked: &Path) -> PathBuf {
     if picked.is_dir() {
         environments::interpreter(picked)
@@ -163,10 +164,7 @@ pub fn interpreter_for(picked: &Path) -> PathBuf {
 /// A short label: the environment's folder (`.venv/bin/python` → `.venv`),
 /// else the file name.
 pub fn interpreter_label(python: &Path) -> String {
-    let env_root = python
-        .parent()
-        .filter(|bin| matches!(bin.file_name().and_then(|n| n.to_str()), Some("bin")))
-        .and_then(Path::parent)
+    let env_root = environments::root_of(python)
         .filter(|root| root.join("pyvenv.cfg").is_file() || root.join("conda-meta").is_dir());
     env_root
         .or(Some(python))

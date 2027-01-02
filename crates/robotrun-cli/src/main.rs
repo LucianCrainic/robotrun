@@ -1,3 +1,7 @@
+// The engine and the desktop app also run on Windows (ADR 0004).
+#[cfg(not(unix))]
+compile_error!("The robotrun terminal app supports Linux and macOS only");
+
 use anyhow::Result;
 use clap::Parser;
 use robotrun::{

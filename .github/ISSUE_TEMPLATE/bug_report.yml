@@ -57,7 +57,7 @@ body:
       label: How did you install it?
       options:
         - Installer script (install.sh)
-        - Download from GitHub Releases (.dmg, .rpm, .deb, .AppImage, .tar.gz)
+        - Download from GitHub Releases (.dmg, .rpm, .deb, .AppImage, .tar.gz, -setup.exe)
         - Built from source
         - Something else (say what below)
     validations:
@@ -67,7 +67,7 @@ body:
     attributes:
       label: Operating system
       description: Name, version and processor. On Linux, say which desktop too if the problem is in the desktop app.
-      placeholder: macOS 26 on Apple silicon, or Fedora 43 x86_64 with GNOME
+      placeholder: macOS 26 on Apple silicon, Fedora 43 x86_64 with GNOME, or Windows 11
     validations:
       required: true
   - type: input

@@ -19,9 +19,10 @@ const GROUPS: { title: string; questions: [string, string][] }[] = [
   {
     title: "Install and set up",
     questions: [
-      ["Which systems does it run on?", `Linux and macOS 11 or later, on Intel/AMD and ARM. The ${a(link("docs/install/"), "install page")} lists the packages.`],
+      ["Which systems does it run on?", `Linux and macOS 11 or later, on Intel/AMD and ARM. The desktop app also runs on Windows 10 and 11, on Intel/AMD. The ${a(link("docs/install/"), "install page")} lists the packages.`],
       ["What do I need to run my tests?", `A virtual environment with Robot Framework 7 and the dependencies of your test suites: the same one you would run ${code("robot")} from today. RobotRun finds it and does not install anything into it.`],
-      ["Is there a Windows version?", `Not today. RobotRun is only built and tested for Linux and macOS. If you need it on Windows, ${a(DISCUSSIONS, "say so in Discussions")}.`],
+      ["Is there a Windows version?", `Yes, of the desktop app. ${a(link("docs/install/#desktop-app"), "Download the installer")}. The terminal app is for Linux and macOS only. If you need it on Windows, ${a(DISCUSSIONS, "say so in Discussions")}.`],
+      ["Windows says it protected my PC. What now?", "The installer is not signed yet. Choose <strong>More info</strong>, then <strong>Run anyway</strong>."],
       ["Which Robot Framework versions work?", "Robot Framework 7. Every change is tested with 7.0.1 and 7.5.1."],
       ["macOS says the app cannot be opened. What now?", `The app is not notarized yet. Open it once, then choose <strong>Open Anyway</strong> in System Settings → Privacy &amp; Security. The ${a(link("docs/install/"), "install command")} avoids this.`],
       ["RobotRun does not find Robot Framework.", `Pick the environment that has it: click the environment in the title bar, or press <kbd>e</kbd> in the terminal app. If yours is not listed, start with ${code("robotrun --python path/to/python")}, or add its folder to ${code("search_paths")} in the ${a(link("docs/configuration/#environments"), "configuration")}.`],

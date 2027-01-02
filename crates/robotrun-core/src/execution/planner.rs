@@ -5,6 +5,7 @@ use crate::{
     filter::CompiledFilter,
     model::{Project, Test, normalize},
     robot_options::{Kind, OPTIONS},
+    sys,
 };
 use anyhow::{Context, Result, bail};
 use std::{
@@ -234,8 +235,7 @@ pub fn plan(
             .context("Suite path has no parent directory")?
     };
     let cwd = resolve(base, config.working_dir.as_deref().unwrap_or(base));
-    let cwd = cwd
-        .canonicalize()
+    let cwd = sys::canonicalize(&cwd)
         .with_context(|| format!("Invalid working directory: {}", cwd.display()))?;
     if !cwd.is_dir() {
         bail!("Working directory is not a directory: {}", cwd.display());
@@ -471,7 +471,8 @@ fn path_argument(path: &Path) -> Result<String> {
             path.display()
         );
     }
-    if path.to_string_lossy().contains('\\') {
+    // Windows separates with it, and Robot turns it into `/` there.
+    if cfg!(unix) && path.to_string_lossy().contains('\\') {
         bail!(
             "Backslashes in paths cannot be represented safely by Robot path patterns: {}",
             path.display()
@@ -574,6 +575,11 @@ fn audit_parseinclude_paths(root: &Path, included: &HashSet<PathBuf>) -> Result<
 }
 
 fn path_fold(path: &str) -> String {
+    let path = if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.to_owned()
+    };
     path.replace(['\u{130}', '\u{131}'], "i")
         .case_fold()
         .collect()
@@ -626,7 +632,8 @@ fn compact_selection(
     args: &mut Vec<String>,
     output_dir: &Path,
 ) -> Result<Option<(PathBuf, String)>> {
-    const DIRECT_LIMIT: usize = 48 * 1024;
+    // Windows refuses a command line of 32 KiB, which also names the run's helper.
+    const DIRECT_LIMIT: usize = if cfg!(windows) { 24 } else { 48 } * 1024;
     if args.iter().map(|arg| arg.len() + 1).sum::<usize>() <= DIRECT_LIMIT {
         return Ok(None);
     }

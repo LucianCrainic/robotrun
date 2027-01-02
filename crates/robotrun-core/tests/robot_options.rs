@@ -20,6 +20,9 @@ use std::{
     time::Duration,
 };
 
+// On Windows this also lets the test program lead the runs it starts.
+mod common;
+
 fn python() -> Option<String> {
     let python = std::env::var("ROBOTRUN_TEST_PYTHON").ok();
     if python.is_none() {

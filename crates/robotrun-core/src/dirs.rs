@@ -1,4 +1,6 @@
-//! Per-user directories: the XDG layout on macOS and Linux (ADR 0002 D1, D3).
+//! Per-user directories: the XDG layout on every system (ADR 0002 D1, D3;
+//! ADR 0004 D6).
+use crate::sys;
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -15,14 +17,15 @@ pub struct Dirs {
 }
 
 impl Dirs {
-    /// Read `HOME`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME`. Empty or relative
+    /// Read `HOME` (`USERPROFILE` on Windows), `XDG_CONFIG_HOME` and
+    /// `XDG_STATE_HOME`. Empty or relative
     /// values are ignored, as the XDG specification asks. Without an absolute
-    /// `HOME` the account's home directory (the password database) is used. When no absolute home
+    /// home there the account's home directory is used. When no absolute home
     /// is known, `home` is empty and so are the directories derived from it:
     /// nothing is ever looked up relative to the current directory (see
     /// `known`).
     pub fn from_env() -> Self {
-        Self::from_lookup(|name| std::env::var_os(name), account_home)
+        Self::from_lookup(|name| std::env::var_os(name), sys::account_home)
     }
 
     /// Whether `path` (one of `config_file`, `projects_dir`) is usable: an
@@ -36,7 +39,7 @@ impl Dirs {
         account_home: impl FnOnce() -> Option<PathBuf>,
     ) -> Self {
         let set = |name: &str| var(name).filter(|value| !value.is_empty());
-        let home = set("HOME")
+        let home = set(sys::HOME)
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
             .or_else(|| account_home().filter(|path| path.is_absolute()))
@@ -72,36 +75,10 @@ impl Dirs {
     }
 }
 
-/// The current user's home directory from the password database.
-fn account_home() -> Option<PathBuf> {
-    use std::{ffi::CStr, os::unix::ffi::OsStrExt};
-    let mut buffer = vec![0 as libc::c_char; 4096];
-    loop {
-        // SAFETY: `getpwuid_r` writes only `passwd`, `buffer` (of the length
-        // given) and `result`; the strings it returns point into `buffer`.
-        let mut passwd: libc::passwd = unsafe { std::mem::zeroed() };
-        let mut result = std::ptr::null_mut();
-        let code = unsafe {
-            libc::getpwuid_r(
-                libc::getuid(),
-                &mut passwd,
-                buffer.as_mut_ptr(),
-                buffer.len(),
-                &mut result,
-            )
-        };
-        if code == libc::ERANGE && buffer.len() < 1 << 20 {
-            buffer.resize(buffer.len() * 2, 0);
-            continue;
-        }
-        if code != 0 || result.is_null() || passwd.pw_dir.is_null() {
-            return None;
-        }
-        // SAFETY: `pw_dir` is a NUL-terminated string inside `buffer`.
-        let dir = unsafe { CStr::from_ptr(passwd.pw_dir) };
-        let dir = std::ffi::OsStr::from_bytes(dir.to_bytes());
-        return (!dir.is_empty()).then(|| PathBuf::from(dir));
-    }
+/// `path`, absolute and without links, in the form people and Robot write it
+/// (`Path::canonicalize` answers `\\?\C:\…` on Windows).
+pub fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
+    sys::canonicalize(path)
 }
 
 /// Replace a leading `~` component with `home` (`~` and `~/…`; `~user` is kept).
@@ -118,6 +95,14 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
+    /// Absolute on the system that runs the tests.
+    const ME: &str = if cfg!(windows) {
+        r"C:\home\me"
+    } else {
+        "/home/me"
+    };
+    const XDG: &str = if cfg!(windows) { r"C:\xdg" } else { "/xdg" };
+
     fn dirs(vars: &[(&str, &str)]) -> Dirs {
         dirs_with(vars, None)
     }
@@ -132,8 +117,8 @@ mod tests {
 
     #[test]
     fn defaults_live_under_home() {
-        let home = Path::new("/home/me");
-        let dirs = dirs(&[("HOME", "/home/me")]);
+        let home = Path::new(ME);
+        let dirs = dirs(&[(sys::HOME, ME)]);
         assert_eq!(dirs.home, home);
         assert_eq!(dirs.config_home, home.join(".config"));
         assert_eq!(dirs.state_home, home.join(".local").join("state"));
@@ -152,11 +137,11 @@ mod tests {
 
     #[test]
     fn absolute_xdg_variables_win_and_empty_or_relative_ones_are_ignored() {
-        let root = "/xdg";
+        let root = XDG;
         let config = Path::new(root).join("config");
         let state = Path::new(root).join("state");
         let set = dirs(&[
-            ("HOME", "/home/me"),
+            (sys::HOME, ME),
             ("XDG_CONFIG_HOME", config.to_str().unwrap()),
             ("XDG_STATE_HOME", state.to_str().unwrap()),
         ]);
@@ -169,14 +154,14 @@ mod tests {
         assert_eq!(set.projects_dir(), state.join("robotrun").join("projects"));
 
         let ignored = dirs(&[
-            ("HOME", "/home/me"),
+            (sys::HOME, ME),
             ("XDG_CONFIG_HOME", ""),
             ("XDG_STATE_HOME", "relative/state"),
         ]);
-        assert_eq!(ignored.config_home, Path::new("/home/me").join(".config"));
+        assert_eq!(ignored.config_home, Path::new(ME).join(".config"));
         assert_eq!(
             ignored.state_home,
-            Path::new("/home/me").join(".local").join("state")
+            Path::new(ME).join(".local").join("state")
         );
     }
 
@@ -184,7 +169,7 @@ mod tests {
     fn a_missing_home_derives_no_relative_paths() {
         // No absolute home at all: nothing is derived from the current
         // directory (an untrusted checkout could hold `.config/robotrun`).
-        for vars in [&[][..], &[("HOME", "relative/home")][..]] {
+        for vars in [&[][..], &[(sys::HOME, "relative/home")][..]] {
             let dirs = dirs(vars);
             assert_eq!(dirs.home, PathBuf::new());
             assert_eq!(dirs.config_home, PathBuf::new());
@@ -193,27 +178,21 @@ mod tests {
             assert!(!Dirs::known(&dirs.projects_dir()));
         }
         // Without `HOME`, the account's home directory.
-        let root = "/home/me";
+        let root = ME;
         let account = dirs_with(&[], Some(root));
         assert_eq!(account.home, Path::new(root));
         assert_eq!(account.config_home, Path::new(root).join(".config"));
         assert!(Dirs::known(&account.config_file()));
         // An absolute XDG directory still counts without a home.
-        let xdg = "/xdg";
+        let xdg = XDG;
         let partial = dirs(&[("XDG_CONFIG_HOME", xdg)]);
         assert!(Dirs::known(&partial.config_file()));
         assert!(!Dirs::known(&partial.projects_dir()));
     }
 
     #[test]
-    fn the_account_home_comes_from_the_password_database() {
-        let home = account_home().expect("the test user has a home directory");
-        assert!(home.is_absolute(), "{}", home.display());
-    }
-
-    #[test]
     fn tilde_expands_only_as_a_leading_component() {
-        let home = Path::new("/home/me");
+        let home = Path::new(ME);
         assert_eq!(expand_tilde(Path::new("~"), home), home);
         assert_eq!(
             expand_tilde(Path::new("~/venvs/a"), home),

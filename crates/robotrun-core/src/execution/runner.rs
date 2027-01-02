@@ -6,6 +6,7 @@ use super::{
     planner::{ExecutionPlan, PlanKind},
     results::{self, RunResults, TestResult},
 };
+use crate::sys;
 use anyhow::{Context, Result, bail};
 use std::{
     collections::{HashMap, HashSet},
@@ -135,7 +136,7 @@ async fn probe_version(program: &str, prefix: Vec<&str>, product: &str) -> Resul
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    cmd.process_group(0);
+    sys::own_tree(cmd.as_std_mut());
     crate::child_env::apply(cmd.as_std_mut());
     // Python cannot start in a deleted directory (os.getcwd() fails): the
     // desktop app's, inside its install, is gone once a package upgrade
@@ -144,7 +145,7 @@ async fn probe_version(program: &str, prefix: Vec<&str>, product: &str) -> Resul
         cmd.current_dir(std::env::temp_dir());
     }
     let mut child = cmd.spawn().with_context(||format!("Cannot launch {program:?}. Activate your virtual environment or configure --robot / --python; RobotRun never installs Robot Framework."))?;
-    let mut guard = ProcessGroupGuard(child.id());
+    let mut tree = sys::Tree::of(&child);
     let stdout = child
         .stdout
         .take()
@@ -160,7 +161,7 @@ async fn probe_version(program: &str, prefix: Vec<&str>, product: &str) -> Resul
                     .wait()
                     .await
                     .with_context(|| format!("Cannot wait for {product} version probe"));
-                guard.cleanup();
+                tree.kill();
                 status
             },
             bounded_probe_output(stdout),
@@ -170,7 +171,7 @@ async fn probe_version(program: &str, prefix: Vec<&str>, product: &str) -> Resul
     .await
     .with_context(|| format!("{product} version check timed out"))
     .and_then(|result| result);
-    guard.cleanup();
+    tree.kill();
     let (status, stdout, stderr) = match probe {
         Ok(output) => output,
         Err(error) => {
@@ -208,40 +209,19 @@ async fn probe_version(program: &str, prefix: Vec<&str>, product: &str) -> Resul
     }
     Ok(version.trim().to_owned())
 }
-/// The wrapper every run executes in (ADR 0003 D3): `sh -c` with
-/// `$1` the exit record and the rest Robot's command line, passed as `"$@"`
-/// and never interpolated. It waits for Robot (a signal interrupts `wait`,
-/// so it waits again until Robot exits), then writes `code=` and
-/// `cancelled=` atomically. Stop requests (`TERM` to the process group)
-/// reach Robot directly; the wrapper only notes them.
-const WRAPPER: &str = r#"exit_file=$1
-shift
-cancelled=0
-trap 'cancelled=1' TERM INT HUP
-"$@" &
-child=$!
-while :; do
-  wait "$child"
-  code=$?
-  kill -0 "$child" 2>/dev/null || break
-done
-printf 'code=%s\ncancelled=%s\n' "$code" "$cancelled" > "$exit_file.tmp" && mv -f "$exit_file.tmp" "$exit_file"
-exit "$code"
-"#;
-
 /// How often a watched run's console files and liveness are polled.
 const POLL: Duration = Duration::from_millis(50);
-/// How long a stop request waits before the process group is killed.
+/// How long a stop request waits before the run is killed.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 /// How long the owner keeps its lease after `Finished` while the session
 /// records the run (which removes the manifest).
 const RECORD_GRACE: Duration = Duration::from_secs(30);
 
-/// Start a run detached from this process (ADR 0003 D3): Robot runs under
-/// the wrapper in its own session, its console goes to files in the run
-/// directory, and the run directory's manifest and lease make it findable
-/// and ownable by a later RobotRun. Dropping the handle leaves it running;
-/// `request_cancel` stops it.
+/// Start a run detached from this process (ADR 0003 D3, ADR 0004 D2): Robot
+/// runs under a wrapper of its own (`sys::run_command`), its console goes to
+/// files in the run directory, and the run directory's manifest and lease make
+/// it findable and ownable by a later RobotRun. Dropping the handle leaves it
+/// running; `request_cancel` stops it.
 pub async fn start(plan: ExecutionPlan) -> Result<RunHandle> {
     let probe = crate::config::Config {
         robot: plan.program.clone(),
@@ -285,17 +265,17 @@ pub async fn start(plan: ExecutionPlan) -> Result<RunHandle> {
     manifest.write(&dir)?;
     let console = |name: &str| {
         std::fs::OpenOptions::new()
-            .append(true)
+            .write(true)
+            // Git's `bash` on Windows, and every Cygwin program, takes a file it
+            // may only append to for one it cannot write.
+            .append(cfg!(unix))
             .create_new(true)
             .open(dir.join(name))
             .with_context(|| format!("Cannot create {}", dir.join(name).display()))
     };
-    let mut command = Command::new("/bin/sh");
+    let wrapper = sys::run_command(&dir).context("Cannot prepare the run's wrapper")?;
+    let mut command = Command::from(wrapper);
     command
-        .arg("-c")
-        .arg(WRAPPER)
-        .arg("robotrun-run")
-        .arg(dir.join(live::EXIT))
         .arg(&plan.program)
         .args(&plan.args)
         .current_dir(&plan.cwd)
@@ -303,41 +283,28 @@ pub async fn start(plan: ExecutionPlan) -> Result<RunHandle> {
         .stdout(console(live::STDOUT)?)
         .stderr(console(live::STDERR)?)
         .kill_on_drop(false);
-    // A session of its own: no terminal's hangup or Ctrl-C reaches the run,
-    // and its process group is the wrapper's pid.
-    // SAFETY: `setsid` is async-signal-safe.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
     child_environment(command.as_std_mut(), &plan)?;
-    let child = command.spawn().with_context(|| {
+    let child = sys::spawn_run(&mut command).with_context(|| {
         format!(
             "Cannot launch {:?}; activate your Robot Framework environment or configure its executable",
             plan.program
         )
     })?;
     let pid = child.id().context("The run's process has no pid")?;
-    manifest.leader = Some(
-        live::ProcessIdentity::of(pid).unwrap_or(live::ProcessIdentity {
-            pid,
-            start: String::new(),
-        }),
-    );
+    let leader = live::ProcessIdentity::of(pid).unwrap_or(live::ProcessIdentity {
+        pid,
+        start: String::new(),
+    });
+    manifest.leader = Some(leader.clone());
     // Without the leader recorded a later RobotRun would think it interrupted.
     if let Err(error) = manifest.write(&dir) {
-        kill_group(Some(pid));
+        sys::kill_run(&leader);
         return Err(error);
     }
     Ok(watch(Watched {
         dir,
         plan,
-        pgid: pid,
-        leader: manifest.leader,
+        leader: Some(leader),
         child: Some(child),
         lease: Some(lease),
         started: Instant::now(),
@@ -367,7 +334,6 @@ pub fn adopt(dir: &Path) -> Result<(RunHandle, Adopted)> {
     let manifest = live::Manifest::read(dir)?;
     let state = live::classify(dir, &manifest);
     let lease = take_released_lease(dir)?;
-    let leader = manifest.leader.clone();
     let started_at = manifest.started();
     let ended_at = (state != live::LiveState::Running).then(|| {
         live::ExitRecord::read(dir)
@@ -389,8 +355,7 @@ pub fn adopt(dir: &Path) -> Result<(RunHandle, Adopted)> {
     let handle = watch(Watched {
         dir: dir.to_owned(),
         plan,
-        pgid: leader.as_ref().map_or(0, |leader| leader.pid),
-        leader,
+        leader: manifest.leader,
         child: None,
         lease,
         // `elapsed` back from now, so the clock goes on from the manifest's start.
@@ -406,8 +371,7 @@ pub fn adopt(dir: &Path) -> Result<(RunHandle, Adopted)> {
 struct Watched {
     dir: PathBuf,
     plan: ExecutionPlan,
-    /// The wrapper's pid, which is its process group's (0: unknown).
-    pgid: u32,
+    /// The wrapper's process (`None`: unknown).
     leader: Option<live::ProcessIdentity>,
     /// Set for a run this process started: its exit is `wait`ed for.
     child: Option<tokio::process::Child>,
@@ -439,7 +403,7 @@ async fn watch_run(mut run: Watched, tx: mpsc::Sender<RunEvent>, cancel: oneshot
     let mut stopping: Option<Instant> = None;
     let mut killed = false;
     let mut status = None;
-    let pgid = (run.pgid > 1).then_some(run.pgid);
+    let leader = run.leader.clone();
     loop {
         if !out.follow(&tx).await || !err.follow(&tx).await || tx.is_closed() {
             return;
@@ -455,10 +419,9 @@ async fn watch_run(mut run: Watched, tx: mpsc::Sender<RunEvent>, cancel: oneshot
             },
             None => {
                 run.dir.join(live::EXIT).exists()
-                    || !run
-                        .leader
+                    || !leader
                         .as_ref()
-                        .is_some_and(|leader| leader.alive() || leader.group_alive())
+                        .is_some_and(|leader| leader.alive() || leader.run_alive())
             }
         };
         if ended {
@@ -468,7 +431,7 @@ async fn watch_run(mut run: Watched, tx: mpsc::Sender<RunEvent>, cancel: oneshot
             && !killed
             && since.elapsed() >= STOP_GRACE
         {
-            kill_group(pgid);
+            leader.as_ref().inspect(|leader| sys::kill_run(leader));
             killed = true;
         }
         tokio::select! {
@@ -477,7 +440,7 @@ async fn watch_run(mut run: Watched, tx: mpsc::Sender<RunEvent>, cancel: oneshot
                 cancel = None;
                 // A dropped handle closes the channel: that is a detach, not a stop.
                 if requested.is_ok() && stopping.is_none() {
-                    terminate_group(pgid);
+                    (leader.as_ref()).inspect(|leader| sys::stop_run(&run.dir, leader));
                     stopping = Some(Instant::now());
                 }
             }
@@ -495,8 +458,8 @@ async fn watch_run(mut run: Watched, tx: mpsc::Sender<RunEvent>, cancel: oneshot
                 .await;
         }
     }
-    if pgid.is_some_and(live::group_alive) {
-        kill_group(pgid);
+    if let Some(leader) = leader.filter(|leader| leader.run_alive()) {
+        sys::kill_run(&leader);
     }
     let record = match live::ExitRecord::read(&run.dir) {
         Some((record, _)) => record,
@@ -683,7 +646,7 @@ impl LineSplitter {
             }
             if *byte == b'\n' || self.line.len() >= 8192 {
                 lines.push(sanitize_output(
-                    String::from_utf8_lossy(&self.line).trim_end_matches('\r'),
+                    sys::console_text(&self.line).trim_end_matches('\r'),
                 ));
                 self.line.clear();
             }
@@ -694,19 +657,19 @@ impl LineSplitter {
         // A read that ends mid-line: show what is there now rather than
         // waiting for the newline (a running test's name).
         let partial = (!self.line.is_empty())
-            .then(|| sanitize_output(String::from_utf8_lossy(&self.line).trim_end_matches('\r')));
+            .then(|| sanitize_output(sys::console_text(&self.line).trim_end_matches('\r')));
         (lines, partial)
     }
     /// The unfinished last line, once nothing more comes.
     pub(crate) fn finish(&mut self) -> Option<String> {
         let line = std::mem::take(&mut self.line);
-        (!line.is_empty()).then(|| sanitize_output(&String::from_utf8_lossy(&line)))
+        (!line.is_empty()).then(|| sanitize_output(&sys::console_text(&line)))
     }
 }
 /// The child's environment, in precedence order: RobotRun's own environment
 /// without the app directory's launcher variables, then the plan's overrides,
 /// then what RobotRun manages (`ROBOT_OPTIONS`/`REBOT_OPTIONS` removed, the
-/// selected environment's `VIRTUAL_ENV` and `bin` first on the resulting `PATH`).
+/// selected environment's `VIRTUAL_ENV` and programs first on the resulting `PATH`).
 pub(crate) fn child_environment(
     command: &mut std::process::Command,
     plan: &ExecutionPlan,
@@ -718,7 +681,7 @@ pub(crate) fn child_environment(
             Some(value) => command.env(name, value),
             None => command.env_remove(name),
         };
-        if name == "PATH" {
+        if sys::env_name(name) == "PATH" {
             path = value.as_ref().map(std::ffi::OsString::from);
         }
     }
@@ -733,19 +696,25 @@ pub(crate) fn child_environment(
     Ok(())
 }
 
-/// `PATH` for a child run in the environment at `root`: its `bin` directory
-/// first, then `path`.
+/// `PATH` for a child run in the environment at `root`: where its programs are
+/// first, then `path`. On Windows conda keeps `python.exe` in the root and the
+/// libraries its modules load in `Library\bin`.
 pub(crate) fn venv_path(
     root: &Path,
     path: Option<std::ffi::OsString>,
 ) -> Result<std::ffi::OsString> {
-    let scripts = root.join("bin");
+    let programs = if cfg!(windows) {
+        let library = root.join("Library").join("bin");
+        vec![root.join("Scripts"), root.to_path_buf(), library]
+    } else {
+        vec![root.join("bin")]
+    };
     let rest = path
         .as_deref()
         .map(std::env::split_paths)
         .into_iter()
         .flatten();
-    std::env::join_paths(std::iter::once(scripts).chain(rest))
+    std::env::join_paths(programs.into_iter().chain(rest))
         .with_context(|| format!("Cannot put {} on PATH", root.display()))
 }
 /// `LineSplitter` over a stream: the console of a test, of a probe.
@@ -821,49 +790,6 @@ fn sanitize_output(input: &str) -> String {
         }
     }
     output
-}
-
-fn terminate_group(pid: Option<u32>) {
-    if let Some(pid) = pid {
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGTERM);
-        }
-    }
-}
-/// SIGKILL a process group, then once more shortly after: on macOS a process
-/// the group forks at that instant can miss the first signal (Linux restarts
-/// such a fork), as a version probe's `sleep` did in CI. The group's id is not
-/// handed to another process that soon: pids are given out in order.
-pub(crate) fn kill_group(pid: Option<u32>) {
-    let Some(pid) = pid else {
-        return;
-    };
-    let group = -(pid as i32);
-    // SAFETY: plain syscalls; the negative pid addresses the group.
-    unsafe {
-        libc::kill(group, libc::SIGKILL);
-    }
-    let _ = std::thread::Builder::new()
-        .name("robotrun-kill-group".into())
-        .spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            unsafe {
-                libc::kill(group, libc::SIGKILL);
-            }
-        });
-}
-
-// Killing on task drop covers panic/runtime shutdown as well as requested cancellation.
-struct ProcessGroupGuard(Option<u32>);
-impl ProcessGroupGuard {
-    fn cleanup(&mut self) {
-        kill_group(self.0.take());
-    }
-}
-impl Drop for ProcessGroupGuard {
-    fn drop(&mut self) {
-        self.cleanup();
-    }
 }
 
 pub fn artifact_paths(output_dir: &Path) -> [std::path::PathBuf; 3] {
@@ -954,14 +880,10 @@ mod tests {
     #[tokio::test]
     async fn a_failed_version_check_names_the_exit_code_plainly() {
         let temp = tempfile::tempdir().unwrap();
-        let engine = temp.path().join("robot");
-        std::fs::write(
-            &engine,
-            "#!/bin/sh\necho 'robot: command not found' >&2\nexit 127\n",
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let engine = crate::fakes::program(
+            &temp.path().join("robot"),
+            "echo 'robot: command not found' >&2\nexit 127",
+        );
         let config = crate::config::Config {
             robot: engine.to_string_lossy().into_owned(),
             ..Default::default()
@@ -990,15 +912,20 @@ mod tests {
     #[test]
     fn a_virtual_env_puts_its_scripts_directory_first_on_path() {
         let root = Path::new("venv");
-        let scripts = root.join("bin");
+        let programs = if cfg!(windows) {
+            let library = root.join("Library").join("bin");
+            vec![root.join("Scripts"), root.to_path_buf(), library]
+        } else {
+            vec![root.join("bin")]
+        };
         let path = std::env::join_paths([Path::new("a"), Path::new("b")]).unwrap();
         let joined = venv_path(root, Some(path)).unwrap();
         assert_eq!(
             std::env::split_paths(&joined).collect::<Vec<_>>(),
-            [scripts.clone(), "a".into(), "b".into()]
+            [&programs[..], &["a".into(), "b".into()]].concat()
         );
         let alone = venv_path(root, None).unwrap();
-        assert_eq!(std::env::split_paths(&alone).collect::<Vec<_>>(), [scripts]);
+        assert_eq!(std::env::split_paths(&alone).collect::<Vec<_>>(), programs);
     }
 
     #[tokio::test]
@@ -1011,12 +938,16 @@ mod tests {
 
     #[tokio::test]
     async fn existing_artifacts_are_never_reused_or_overwritten() {
-        use std::{collections::HashSet, fs, os::unix::fs::PermissionsExt};
+        use std::{collections::HashSet, fs};
         let temp = tempfile::tempdir().unwrap();
-        let engine = temp.path().join("fake-robot");
         let marker = temp.path().join("execution-started");
-        fs::write(&engine, format!("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'Robot Framework 7.5.1'; exit 251; fi\ntouch '{}'\n", marker.display())).unwrap();
-        fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+        let engine = crate::fakes::program(
+            &temp.path().join("fake-robot"),
+            &format!(
+                "if [ \"$1\" = \"--version\" ]; then echo 'Robot Framework 7.5.1'; exit 251; fi\ntouch '{}'",
+                marker.display()
+            ),
+        );
         let suite = temp.path().join("suite.robot");
         fs::write(&suite, "*** Test Cases ***\nOne\n    No Operation\n").unwrap();
         let project = crate::discovery::discover(&suite, true).unwrap();

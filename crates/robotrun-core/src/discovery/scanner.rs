@@ -1,5 +1,8 @@
 use super::parser::{self, ParsedFile, Settings};
-use crate::model::{Project, Suite, normalize};
+use crate::{
+    model::{Project, Suite, normalize},
+    sys,
+};
 use anyhow::{Context, Result, bail};
 use ignore::WalkBuilder;
 use std::{
@@ -50,9 +53,8 @@ impl DiscoveryCache {
 
     pub fn discover(&mut self, path: &Path, respect_gitignore: bool) -> Result<Project> {
         let started = Instant::now();
-        let root = path
-            .canonicalize()
-            .with_context(|| format!("Cannot open {}", path.display()))?;
+        let root =
+            sys::canonicalize(path).with_context(|| format!("Cannot open {}", path.display()))?;
         if !root.is_dir() && !is_robot(&root) {
             bail!("{} is not a .robot suite or directory", root.display());
         }
@@ -379,7 +381,7 @@ fn hides_suites(root: &Path, link: &Path) -> bool {
     /// How far to look into a linked directory: it can be a whole disk.
     const LOOK: usize = 1000;
     let named_out = |name: &std::ffi::OsStr| name.to_string_lossy().starts_with(['_', '.']);
-    let Ok(target) = link.canonicalize() else {
+    let Ok(target) = sys::canonicalize(link) else {
         return false;
     };
     if link.file_name().is_none_or(named_out) || root.starts_with(&target) {

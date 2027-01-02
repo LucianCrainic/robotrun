@@ -25,6 +25,9 @@ use std::{
 };
 use tokio::sync::mpsc::Receiver;
 
+// On Windows this also lets the test program lead the runs it starts.
+mod common;
+
 const SUITE: &str = "*** Test Cases ***
 Flaky
     Should Be Equal    ${FLAKY}    pass
@@ -59,7 +62,7 @@ struct Fixture {
 }
 fn fixture() -> Fixture {
     let temp = tempfile::tempdir().unwrap();
-    let base = temp.path().canonicalize().unwrap();
+    let base = robotrun_core::dirs::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     fs::create_dir(&root).unwrap();
     fs::write(root.join("suite.robot"), SUITE).unwrap();

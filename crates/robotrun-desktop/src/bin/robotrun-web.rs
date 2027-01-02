@@ -35,6 +35,8 @@ struct Cli {
 }
 
 fn main() -> Result<()> {
+    // On Windows this program also leads the runs it starts (ADR 0004 D2).
+    robotrun_core::execution::run_helper();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;

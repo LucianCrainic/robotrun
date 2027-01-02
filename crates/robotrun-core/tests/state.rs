@@ -185,9 +185,11 @@ fn project(root: &Path) -> Project {
 #[test]
 fn startup_restore_reads_the_project_state_and_notices_an_ignored_project_file() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap().join("project");
+    let root = robotrun_core::dirs::canonicalize(temp.path())
+        .unwrap()
+        .join("project");
     std::fs::create_dir(&root).unwrap();
-    let dirs = dirs(&temp.path().canonicalize().unwrap());
+    let dirs = dirs(&robotrun_core::dirs::canonicalize(temp.path()).unwrap());
     let project = project(&root);
     let store = StateStore::for_project(&dirs, &root);
     StateStore::save(store.path(), &sample_state()).unwrap();
@@ -250,7 +252,9 @@ fn startup_restore_reads_the_project_state_and_notices_an_ignored_project_file()
 #[test]
 fn without_a_known_home_the_project_state_is_neither_read_nor_saved() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap().join("project");
+    let root = robotrun_core::dirs::canonicalize(temp.path())
+        .unwrap()
+        .join("project");
     std::fs::create_dir(&root).unwrap();
     let project = project(&root);
     // `HOME` unset and no account home: relative paths would be below the

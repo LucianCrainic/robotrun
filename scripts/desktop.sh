@@ -8,6 +8,7 @@
 # macOS → RobotRun.app and a .dmg      (install: copies RobotRun.app to ~/Applications)
 # Linux → .rpm, .deb and .AppImage     (install: dnf/zypper for the rpm, apt for the deb,
 #                                       else the AppImage into ~/.local/bin with a menu entry)
+# Windows → a setup .exe, in Git's bash (install: runs it, for the current user)
 # BUNDLES=rpm (or deb, appimage, …) builds only those on Linux.
 # TARGET=universal-apple-darwin (or another Rust target) cross-builds for it.
 # Packages land in target/[<TARGET>/]release/bundle/<kind>/.
@@ -51,7 +52,7 @@ Install the released app instead (it brings its own WebKitGTK):
 }
 
 deps() {
-    [ "$os" = Linux ] || die "deps is for Linux; on macOS install Xcode command line tools, Rust and pnpm"
+    [ "$os" = Linux ] || die "deps is for Linux; install Rust, pnpm and Xcode's command line tools (macOS) or Visual Studio's C++ build tools (Windows)"
     el9 && el9_note
     if has dnf; then
         sudo dnf install -y webkit2gtk4.1-devel gtk3-devel libsoup3-devel openssl-devel \
@@ -82,6 +83,7 @@ build() {
     case $os in
         Darwin) bundles=app,dmg ;;
         Linux) bundles=${BUNDLES:-rpm,deb,appimage} ;;
+        MINGW* | MSYS*) bundles=nsis ;;
         *) die "unsupported OS: $os" ;;
     esac
     say "Building the UI"
@@ -104,7 +106,7 @@ build() {
         done
     fi
     say "Packages"
-    find "$bundle" -maxdepth 2 \( -name '*.app' -o -name '*.dmg' -o -name '*.rpm' -o -name '*.deb' -o -name '*.AppImage' \) -print
+    find "$bundle" -maxdepth 2 \( -name '*.app' -o -name '*.dmg' -o -name '*.rpm' -o -name '*.deb' -o -name '*.AppImage' -o -name '*-setup.exe' \) -print
 }
 
 install() {
@@ -151,6 +153,11 @@ DESKTOP
             else
                 die "nothing to install: build first"
             fi
+            ;;
+        MINGW* | MSYS*)
+            setup=$(ls -t "$bundle"/nsis/*-setup.exe 2>/dev/null | head -1 || true)
+            [ -n "$setup" ] || die "nothing to install: build first"
+            "$setup"
             ;;
     esac
 }

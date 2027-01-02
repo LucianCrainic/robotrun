@@ -1,3 +1,5 @@
+mod common;
+
 use robotrun_core::discovery::{DiscoveryCache, discover};
 use std::{fs, path::Path};
 use tempfile::tempdir;
@@ -108,7 +110,7 @@ fn suites_behind_symbolic_links_are_reported_as_left_out() {
     write(dir.path(), "data/common.resource", "*** Keywords ***\n");
     let root = dir.path().join("project");
     let link = |target: &str, name: &str| {
-        std::os::unix::fs::symlink(dir.path().join(target), root.join(name)).unwrap();
+        common::symlink(&dir.path().join(target), &root.join(name));
     };
     link("shared", "shared");
     link("shared/deep/more.robot", "more.robot");
@@ -120,7 +122,7 @@ fn suites_behind_symbolic_links_are_reported_as_left_out() {
     link("nowhere", "broken");
     let project = discover(&root, true).unwrap();
     assert_eq!(project.tests.len(), 2);
-    let root = root.canonicalize().unwrap();
+    let root = robotrun_core::dirs::canonicalize(&root).unwrap();
     let left_out = |name: &str| {
         format!(
             "{} is a symbolic link, which RobotRun does not follow: its tests are left out",
@@ -397,7 +399,7 @@ def visit(suite):
     for child in suite.suites:
         visit(child)
 visit(suite)
-"#]).arg(dir.path()).output().unwrap();
+"#]).arg(dir.path()).env("PYTHONIOENCODING", "utf-8").output().unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -655,7 +657,9 @@ fn templated_data_rows_give_no_warnings() {
 fn robot_starts_at_the_deepest_directory_holding_every_suite_above_no_initializer() {
     const SUITE: &str = "*** Test Cases ***\nT\n    No Operation\n";
     let dir = tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap().join("repo");
+    let root = robotrun_core::dirs::canonicalize(dir.path())
+        .unwrap()
+        .join("repo");
     // Robot would list every file under these before running a test.
     write(&root, "target/debug/build/out.rs", "");
     write(&root, "venv/lib/site.py", "");

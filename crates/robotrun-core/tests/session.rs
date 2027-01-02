@@ -102,7 +102,7 @@ const NAMES: [&str; 3] = ["Test 0", "Test 1", "Test 2"];
 /// so plans resolve a real working directory.
 fn small() -> (TempDir, Session) {
     let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().canonicalize().unwrap();
+    let root = robotrun_core::dirs::canonicalize(directory.path()).unwrap();
     let session = Session::new(small_project(&root, &NAMES), Config::default(), true);
     (directory, session)
 }
@@ -607,7 +607,7 @@ fn the_progress_bar_keeps_a_failure_where_it_happened() {
 #[test]
 fn result_association_requires_a_unique_source_identity() {
     let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().canonicalize().unwrap();
+    let root = robotrun_core::dirs::canonicalize(directory.path()).unwrap();
     let mut project = small_project(&root, &["Test 0", "Test 0", "Test 2"]);
     let other = root.join("other/suite.robot");
     project.tests[1].path = other.clone();

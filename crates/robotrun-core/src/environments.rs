@@ -3,6 +3,7 @@
 use crate::{
     config::EnvironmentsConfig,
     dirs::{Dirs, expand_tilde},
+    sys,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -183,7 +184,10 @@ pub fn discover(input: &DiscoveryInput) -> Vec<Environment> {
                 .strip_prefix(&root)
                 .map(Path::to_path_buf)
                 .unwrap_or_default();
-            let key = (root.canonicalize().unwrap_or_else(|_| root.clone()), inside);
+            let key = (
+                sys::canonicalize(&root).unwrap_or_else(|_| root.clone()),
+                inside,
+            );
             if seen.insert(key) {
                 found.push(Environment {
                     name,
@@ -203,14 +207,18 @@ pub fn discover(input: &DiscoveryInput) -> Vec<Environment> {
 const PROJECT_SKIP: [&str; 4] = [".git", "node_modules", ".robotrun", "__pycache__"];
 /// How many directory levels below hatch's environment root are searched.
 const HATCH_DEPTH: usize = 4;
-/// Conda, mamba and micromamba installations below `home`.
-const CONDA_BASES: [&str; 6] = [
+/// Conda, mamba and micromamba installations below `home`; the installers for
+/// Windows also offer `AppData/Local`.
+const CONDA_BASES: [&str; 9] = [
     "miniconda3",
     "anaconda3",
     "miniforge3",
     "mambaforge",
     "micromamba",
     ".conda",
+    "AppData/Local/miniconda3",
+    "AppData/Local/anaconda3",
+    "AppData/Local/miniforge3",
 ];
 
 /// The `(name, root)` pairs a source offers; the caller drops roots without
@@ -220,7 +228,11 @@ fn candidates(source: EnvSource, input: &DiscoveryInput) -> Vec<(String, PathBuf
     // directory: they are not searched (a variable such as `WORKON_HOME` is).
     let home = |path: &str| {
         (input.home.is_absolute())
-            .then(|| input.home.join(path))
+            // Part by part, so a path has one kind of separator.
+            .then(|| {
+                path.split('/')
+                    .fold(input.home.clone(), |dir, part| dir.join(part))
+            })
             .into_iter()
     };
     let var = |name: &str| {
@@ -238,16 +250,24 @@ fn candidates(source: EnvSource, input: &DiscoveryInput) -> Vec<(String, PathBuf
             .map(|root| (dir_name(&root), root))
             .collect(),
         EnvSource::Virtualenvwrapper => {
+            // virtualenvwrapper-win has a default of its own.
+            let windows = cfg!(windows).then(|| home("Envs")).into_iter().flatten();
             let workon = var("WORKON_HOME").map_or_else(|| home(".virtualenvs").next(), Some);
             (workon
                 .into_iter()
+                .chain(windows)
                 .chain(home(".venvs"))
                 .chain(home("venvs")))
             .flat_map(|dir| children(&dir))
             .collect()
         }
         EnvSource::Pyenv => {
-            let root = var("PYENV_ROOT").map_or_else(|| home(".pyenv").next(), Some);
+            let default = if cfg!(windows) {
+                ".pyenv/pyenv-win"
+            } else {
+                ".pyenv"
+            };
+            let root = var("PYENV_ROOT").map_or_else(|| home(default).next(), Some);
             let mut found = vec![];
             if let Some(versions) = root.map(|root| root.join("versions")) {
                 found.extend(children(&versions));
@@ -261,6 +281,9 @@ fn candidates(source: EnvSource, input: &DiscoveryInput) -> Vec<(String, PathBuf
             let mut dirs: Vec<_> = home(".cache/pypoetry/virtualenvs").collect();
             if cfg!(target_os = "macos") {
                 dirs.extend(home("Library/Caches/pypoetry/virtualenvs"));
+            }
+            if cfg!(windows) {
+                dirs.extend(home("AppData/Local/pypoetry/Cache/virtualenvs"));
             }
             dirs.iter().flat_map(|dir| children(dir)).collect()
         }
@@ -285,6 +308,9 @@ fn candidates(source: EnvSource, input: &DiscoveryInput) -> Vec<(String, PathBuf
             let mut roots: Vec<_> = home(".local/share/hatch/env/virtual").collect();
             if cfg!(target_os = "macos") {
                 roots.extend(home("Library/Application Support/hatch/env/virtual"));
+            }
+            if cfg!(windows) {
+                roots.extend(home("AppData/Local/hatch/env/virtual"));
             }
             let mut found = vec![];
             for root in &roots {
@@ -384,9 +410,31 @@ fn dir_name(path: &Path) -> String {
 }
 
 /// The interpreter of a venv, conda environment or Python installation
-/// rooted at `root`: `bin/python`.
+/// rooted at `root`: `bin/python`. On Windows a venv has it in `Scripts`, and
+/// a conda environment or an installation in `root` itself.
 pub fn interpreter(root: &Path) -> PathBuf {
-    root.join("bin").join("python")
+    if !cfg!(windows) {
+        return root.join("bin").join("python");
+    }
+    let scripts = root.join("Scripts").join("python.exe");
+    let own = root.join("python.exe");
+    if !scripts.is_file() && own.is_file() {
+        own
+    } else {
+        scripts
+    }
+}
+
+/// The root of the environment `interpreter` is in, by where it is: the
+/// inverse of `interpreter`.
+pub fn root_of(interpreter: &Path) -> Option<&Path> {
+    let dir = interpreter.parent()?;
+    let programs = if cfg!(windows) { "Scripts" } else { "bin" };
+    if (dir.file_name()).is_some_and(|name| name.eq_ignore_ascii_case(programs)) {
+        dir.parent()
+    } else {
+        cfg!(windows).then_some(dir)
+    }
 }
 
 /// Prints the Python version, then the Robot Framework version; when
@@ -404,7 +452,7 @@ const PROBE_MAX_BYTES: usize = 32 * 1024;
 /// Ask `interpreter` for its Python and Robot Framework versions.
 ///
 /// No shell, stdin null, `ROBOT_OPTIONS`/`REBOT_OPTIONS` removed, bounded
-/// output; the probe's process group is killed when it exits and when
+/// output; the probe and what it started are killed when it exits and when
 /// `timeout` passes.
 pub async fn probe(interpreter: &Path, timeout: Duration) -> Probe {
     // The probe runs in a neutral directory: the interpreter's own, else the
@@ -429,7 +477,7 @@ pub async fn probe(interpreter: &Path, timeout: Duration) -> Probe {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    command.process_group(0);
+    sys::own_tree(command.as_std_mut());
     crate::child_env::apply(command.as_std_mut());
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -437,7 +485,7 @@ pub async fn probe(interpreter: &Path, timeout: Duration) -> Probe {
             return Probe::Failed(format!("cannot run {}: {error}", interpreter.display()));
         }
     };
-    let mut group = GroupGuard(child.id());
+    let mut tree = sys::Tree::of(&child);
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         return Probe::Failed("the probe has no output pipes".into());
     };
@@ -446,7 +494,7 @@ pub async fn probe(interpreter: &Path, timeout: Duration) -> Probe {
             async {
                 let status = child.wait().await;
                 // Descendants holding the pipes open must not stall the probe.
-                group.kill();
+                tree.kill();
                 status
             },
             bounded(stdout),
@@ -454,7 +502,7 @@ pub async fn probe(interpreter: &Path, timeout: Duration) -> Probe {
         )
     })
     .await;
-    group.kill();
+    tree.kill();
     let (status, stdout, stderr) = match outcome {
         Ok(output) => output,
         Err(_) => {
@@ -529,27 +577,32 @@ async fn bounded(input: impl AsyncRead + Unpin) -> Option<Vec<u8>> {
     (output.len() <= PROBE_MAX_BYTES).then_some(output)
 }
 
-/// Kills the probe's process group (`runner::kill_group`): on exit, on timeout, on drop.
-struct GroupGuard(Option<u32>);
-impl GroupGuard {
-    fn kill(&mut self) {
-        crate::execution::runner::kill_group(self.0.take());
-    }
-}
-impl Drop for GroupGuard {
-    fn drop(&mut self) {
-        self.kill();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn interpreters_live_in_the_bin_directory() {
-        let root = Path::new("venv");
-        assert_eq!(interpreter(root), root.join("bin").join("python"));
+    fn an_interpreter_is_where_the_system_keeps_it_and_names_its_environment() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let venv = if cfg!(windows) {
+            root.join("Scripts").join("python.exe")
+        } else {
+            root.join("bin").join("python")
+        };
+        assert_eq!(interpreter(root), venv);
+        assert_eq!(root_of(&venv), Some(root));
+        // Conda on Windows keeps it in the root, and has a `Scripts` too.
+        let own = root.join("python.exe");
+        std::fs::write(&own, "").unwrap();
+        std::fs::create_dir(root.join("Scripts")).unwrap();
+        if cfg!(windows) {
+            assert_eq!(interpreter(root), own);
+            assert_eq!(root_of(&own), Some(root));
+        } else {
+            assert_eq!(interpreter(root), venv);
+            assert_eq!(root_of(&own), None);
+        }
     }
 
     #[test]
@@ -589,7 +642,11 @@ mod tests {
             config_home: PathBuf::from("/home/me/.config"),
             state_home: PathBuf::from("/home/me/.local/state"),
         };
-        let absolute = "/opt/envs";
+        let absolute = if cfg!(windows) {
+            "C:/opt/envs"
+        } else {
+            "/opt/envs"
+        };
         let config = EnvironmentsConfig {
             search_paths: vec!["envs".into(), "./more/../venvs".into(), absolute.into()],
             ..EnvironmentsConfig::default()
@@ -606,16 +663,18 @@ mod tests {
         );
     }
 
+    // On Windows the two directories can be on different drives.
+    #[cfg(unix)]
     #[test]
     fn home_sources_are_not_searched_without_a_known_home() {
         let temp = tempfile::tempdir().unwrap();
-        let home = temp.path().canonicalize().unwrap();
+        let home = crate::dirs::canonicalize(temp.path()).unwrap();
         let python = home.join(".virtualenvs/one/bin/python");
         std::fs::create_dir_all(python.parent().unwrap()).unwrap();
         std::fs::write(&python, "").unwrap();
         // The same directory as a path relative to the current directory,
         // which is where a relative home would be looked up.
-        let current = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let current = crate::dirs::canonicalize(&std::env::current_dir().unwrap()).unwrap();
         let up = "../".repeat(current.components().count() - 1);
         let relative = PathBuf::from(up).join(home.strip_prefix("/").unwrap());
         assert!(relative.is_relative() && relative.join(".virtualenvs").is_dir());

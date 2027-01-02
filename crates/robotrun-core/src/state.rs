@@ -1,6 +1,6 @@
 //! Per-project state: remembered choices and view state, not configuration
 //! (ADR 0002 D3). `Session` holds it as plain data; the engine writes it.
-use crate::dirs::Dirs;
+use crate::{dirs::Dirs, sys};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -127,7 +127,7 @@ const STATE_VERSION: u32 = 1;
 /// A temporary file next to `path` (`create_new`, so never another writer's),
 /// written, synced, then renamed over `path`; removed again when a step fails.
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    use std::io::Write;
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
@@ -138,12 +138,9 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let (temp, mut file) = loop {
         let temp = parent.join(format!(".{name}.{}-{attempt}.tmp", std::process::id()));
         // Owner-only: overrides can hold secrets (an API token for the tests).
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)
-        {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        match sys::owner_only(&mut options).open(&temp) {
             Ok(file) => break (temp, file),
             Err(error) if error.kind() == ErrorKind::AlreadyExists && attempt < 1000 => {
                 attempt += 1;
@@ -169,7 +166,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// upper 32 bits of the FNV-1a 64 hash of the canonical root's bytes, so two
 /// projects with the same directory name get different keys.
 pub(crate) fn project_key(root: &Path) -> String {
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root = sys::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let hash = fnv1a64(root.as_os_str().as_encoded_bytes());
     format!("{}-{:08x}", project_name(&root), hash >> 32)
 }
@@ -231,7 +228,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("My Project");
         std::fs::create_dir(&root).unwrap();
-        let canonical = root.canonicalize().unwrap();
+        let canonical = crate::dirs::canonicalize(&root).unwrap();
         let store = StateStore::for_project(&dirs(Path::new("/state")), &root);
         let expected = format!(
             "My_Project-{:08x}.toml",

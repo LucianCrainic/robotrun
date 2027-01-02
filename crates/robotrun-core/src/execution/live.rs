@@ -5,19 +5,20 @@
 //! | File | What |
 //! |---|---|
 //! | `robotrun-live.toml` | the manifest: the plan (secrets masked), label, start, leader |
-//! | `robotrun-live.lock` | an `flock` lease: its holder owns the run |
+//! | `robotrun-live.lock` | a file lock, the lease: its holder owns the run |
 //! | `console-stdout.txt`, `console-stderr.txt` | Robot's console, as written |
 //! | `robotrun-exit` | `code=<n>` and `cancelled=<0|1>`, written atomically at the end |
+//! | `robotrun-stop` | Windows: a stop request, for the process that leads the run |
 //!
-//! Once the run is recorded (its sidecar written) the manifest, the lease and
-//! the exit record go; the console files stay as artifacts.
+//! Once the run is recorded (its sidecar written) the manifest, the lease, the
+//! exit record and the stop request go; the console files stay as artifacts.
 use crate::{
     execution::{
         ExecutionPlan, PlanKind, Scope,
         results::{self, RunResults},
     },
     history::{self, Counts, EnvRecord, RunMeta, SIDECAR_FORMAT},
-    overrides,
+    overrides, sys,
 };
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,7 @@ use std::{
 pub const MANIFEST: &str = "robotrun-live.toml";
 pub const LOCK: &str = "robotrun-live.lock";
 pub const EXIT: &str = "robotrun-exit";
+pub const STOP: &str = "robotrun-stop";
 pub const STDOUT: &str = "console-stdout.txt";
 pub const STDERR: &str = "console-stderr.txt";
 /// The manifest format this version writes and reads.
@@ -64,79 +66,18 @@ impl ProcessIdentity {
     pub fn of(pid: u32) -> Option<Self> {
         Some(Self {
             pid,
-            start: start_token(pid)?,
+            start: sys::start_token(pid)?,
         })
     }
     /// The same process is still running.
     pub fn alive(&self) -> bool {
-        start_token(self.pid).as_deref() == Some(self.start.as_str())
+        sys::start_token(self.pid).as_deref() == Some(self.start.as_str())
     }
-    /// Its process group still has a member. A pid cannot be reused while
-    /// it names a living group, so a group found with the leader gone is
-    /// still the run's (Robot, or a process a library left behind).
-    pub fn group_alive(&self) -> bool {
-        group_alive(self.pid)
+    /// Something of the run this process leads is still running: the process,
+    /// Robot, or what a library left behind.
+    pub fn run_alive(&self) -> bool {
+        sys::run_alive(self)
     }
-}
-
-/// Whether the process group `pgid` has a member.
-pub fn group_alive(pgid: u32) -> bool {
-    let Ok(pgid) = i32::try_from(pgid) else {
-        return false;
-    };
-    if pgid <= 1 {
-        return false;
-    }
-    // SAFETY: signal 0 only checks for existence and permission.
-    let result = unsafe { libc::kill(-pgid, 0) };
-    result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
-
-#[cfg(target_os = "linux")]
-fn start_token(pid: u32) -> Option<String> {
-    // Field 22 of /proc/<pid>/stat is the start in clock ticks since boot;
-    // the command name (field 2) may hold spaces and parentheses, so fields
-    // are counted after its closing parenthesis.
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let rest = &stat[stat.rfind(')')? + 1..];
-    let fields: Vec<&str> = rest.split_whitespace().collect();
-    // fields[0] is the state (field 3), so field 22 is fields[19].
-    if fields.first() == Some(&"Z") || fields.first() == Some(&"X") {
-        return None;
-    }
-    let start = fields.get(19)?;
-    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
-    Some(format!("{}:{start}", boot.trim()))
-}
-
-#[cfg(target_os = "macos")]
-fn start_token(pid: u32) -> Option<String> {
-    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-    // SAFETY: `info` is a properly sized, writable `proc_bsdinfo`.
-    let written = unsafe {
-        libc::proc_pidinfo(
-            i32::try_from(pid).ok()?,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            (&raw mut info).cast(),
-            size,
-        )
-    };
-    // SZOMB: a zombie has exited.
-    const SZOMB: u32 = 5;
-    if written != size || info.pbi_status == SZOMB {
-        return None;
-    }
-    Some(format!(
-        "{}.{:06}",
-        info.pbi_start_tvsec, info.pbi_start_tvusec
-    ))
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn start_token(_pid: u32) -> Option<String> {
-    None
 }
 
 /// The plan as the manifest keeps it: sensitive values masked, no source
@@ -378,8 +319,8 @@ impl ExitRecord {
     }
 }
 
-/// An exclusive `flock` on `robotrun-live.lock`: the holder owns the run
-/// (records it, cleans up). The kernel releases it when the holder exits.
+/// An exclusive lock on `robotrun-live.lock`: the holder owns the run
+/// (records it, cleans up). The system releases it when the holder exits.
 #[derive(Debug)]
 pub struct Lease {
     _file: File,
@@ -388,26 +329,15 @@ pub struct Lease {
 impl Lease {
     /// The lease, when nobody holds it; `Ok(None)` when someone does.
     pub fn try_take(dir: &Path) -> Result<Option<Self>> {
-        use std::os::unix::{fs::OpenOptionsExt, io::AsRawFd};
         let path = dir.join(LOCK);
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        let file = sys::owner_only(&mut options)
             .open(&path)
             .with_context(|| format!("Cannot open {}", path.display()))?;
-        // SAFETY: `file` is an open descriptor for the call's duration.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Ok(Some(Self { _file: file }));
-        }
-        let error = std::io::Error::last_os_error();
-        if error.kind() == ErrorKind::WouldBlock {
-            Ok(None)
-        } else {
-            Err(error).with_context(|| format!("Cannot lock {}", path.display()))
-        }
+        let taken =
+            sys::try_lock(&file).with_context(|| format!("Cannot lock {}", path.display()))?;
+        Ok(taken.then_some(Self { _file: file }))
     }
 }
 
@@ -445,7 +375,7 @@ pub fn classify(dir: &Path, manifest: &Manifest) -> LiveState {
         return LiveState::Finished;
     }
     match &manifest.leader {
-        Some(leader) if leader.alive() || leader.group_alive() => LiveState::Running,
+        Some(leader) if leader.alive() || leader.run_alive() => LiveState::Running,
         _ => LiveState::Interrupted,
     }
 }
@@ -505,7 +435,7 @@ pub fn scan(dir: &Path, project: &Path) -> Result<Vec<LiveRun>> {
 
 /// Remove what only a live run has; the console stays as an artifact.
 pub fn remove_live_files(dir: &Path) {
-    for name in [MANIFEST, EXIT, LOCK] {
+    for name in [MANIFEST, EXIT, STOP, LOCK] {
         let _ = std::fs::remove_file(dir.join(name));
     }
 }
@@ -613,17 +543,14 @@ fn dir_id(dir: &Path) -> String {
 
 /// A temporary owner-only file next to `path`, synced, renamed over it.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    use std::io::Write;
     let parent = path.parent().unwrap_or(Path::new("."));
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let temp = parent.join(format!(".{name}.{}.tmp", std::process::id()));
     let result = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&temp)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        let mut file = sys::owner_only(&mut options).open(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
@@ -740,12 +667,15 @@ mod tests {
         assert_eq!(back.args[3], "ENV:prod");
         assert_eq!(back.scope, Scope::Project);
         assert_eq!(back.env[1], ("A".to_string(), None));
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(dir.path().join(MANIFEST))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.path().join(MANIFEST))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 
     #[test]

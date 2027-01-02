@@ -2,7 +2,8 @@
 //! script: detach and adopt with the console replayed once, a run that
 //! finished while nobody watched, stopping an adopted run, the lease, an
 //! interrupted run, and the session's side of discovery and adoption.
-#![cfg(unix)]
+mod common;
+
 use robotrun_core::{
     config::Config,
     discovery,
@@ -21,7 +22,6 @@ use robotrun_core::{
 use std::{
     collections::HashSet,
     fs,
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -44,11 +44,9 @@ impl Fake {
     fn new(body: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let script = format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'Robot Framework 7.5.1'; exit 251; fi\n{body}\n"
+            "if [ \"$1\" = \"--version\" ]; then echo 'Robot Framework 7.5.1'; exit 251; fi\n{body}"
         );
-        let robot = dir.path().join("fake-robot");
-        fs::write(&robot, script).unwrap();
-        fs::set_permissions(&robot, fs::Permissions::from_mode(0o755)).unwrap();
+        common::program(&dir.path().join("fake-robot"), &script);
         fs::write(
             dir.path().join("suite.robot"),
             "*** Test Cases ***\nOne\n    No Operation\n",
@@ -109,10 +107,6 @@ async fn until_finished(events: &mut Receiver<CoreEvent>) -> (Vec<(bool, String)
     }
 }
 
-fn group_alive(pid: i32) -> bool {
-    unsafe { libc::kill(-pid, 0) == 0 }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_detached_run_goes_on_and_is_adopted_with_its_console_once() {
     let fake = Fake::new(GATED);
@@ -158,7 +152,7 @@ async fn a_detached_run_goes_on_and_is_adopted_with_its_console_once() {
         unreachable!()
     };
     assert_eq!((code, cancelled), (Some(4), false));
-    assert!(!leader.alive() && !group_alive(leader.pid as i32));
+    assert!(!leader.alive() && !common::group_alive(leader.pid));
     assert!(
         dir.join(live::STDOUT).exists(),
         "the console is an artifact"
@@ -239,7 +233,7 @@ async fn an_adopted_run_can_be_stopped() {
     );
     let manifest = live::Manifest::read(&dir).unwrap();
     let leader = manifest.leader.unwrap();
-    assert!(!leader.alive() && !group_alive(leader.pid as i32));
+    assert!(!leader.alive() && !common::group_alive(leader.pid));
     let (record, _) = live::ExitRecord::read(&dir).unwrap();
     assert!(record.cancelled);
     engine.shutdown().await;
@@ -707,14 +701,16 @@ fn quitting_leaving_the_run_detaches_instead_of_stopping() {
 #[tokio::test(flavor = "multi_thread")]
 async fn overrides_reach_the_run_and_secrets_stay_out_of_its_manifest() {
     use robotrun_core::overrides::{OverrideScope, Overrides};
-    let fake = Fake::new(
-        "echo \"greeting=$GREETING token=$API_TOKEN home=${HOME:-unset}\"\nfor arg in \"$@\"; do echo \"arg=$arg\"; done",
-    );
+    // A variable every process has. Git's `bash` on Windows sets a `HOME`.
+    let home = if cfg!(windows) { "APPDATA" } else { "HOME" };
+    let fake = Fake::new(&format!(
+        "echo \"greeting=$GREETING token=$API_TOKEN home=${{{home}:-unset}}\"\nfor arg in \"$@\"; do echo \"arg=$arg\"; done",
+    ));
     let mut s = session_for(&fake);
     let mut run = Overrides::default();
     run.env.insert("GREETING".into(), "hello world".into());
     run.env.insert("API_TOKEN".into(), "s3cr3t-value".into());
-    run.unset_env.insert("HOME".into());
+    run.unset_env.insert(home.into());
     run.variables.insert("PASSWORD".into(), "hunter2".into());
     s.apply(
         Command::SetOverrides {
@@ -750,10 +746,14 @@ async fn overrides_reach_the_run_and_secrets_stay_out_of_its_manifest() {
         manifest.contains("hello world"),
         "non-secret values are kept"
     );
-    let mode = fs::metadata(dir.join(live::MANIFEST))
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(dir.join(live::MANIFEST))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
     engine.shutdown().await;
 }

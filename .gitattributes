@@ -1,0 +1,2 @@
+# Windows would check text out with CRLF, which its bash cannot run.
+* text=auto eol=lf

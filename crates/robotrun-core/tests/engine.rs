@@ -1,5 +1,7 @@
 //! `Engine` contracts carried from the old TUI loop (ADR 0001 §3), against fake engine
-//! scripts on Unix; the real-Robot smoke test needs ROBOTRUN_TEST_PYTHON.
+//! scripts; the real-Robot smoke test needs ROBOTRUN_TEST_PYTHON.
+mod common;
+
 use robotrun_core::{
     config::Config,
     discovery,
@@ -132,7 +134,8 @@ async fn real_robot_run_finishes_with_its_results() {
 
 mod fake {
     use super::*;
-    use std::{os::unix::fs::PermissionsExt, path::PathBuf};
+    use crate::common::{alive, group_alive, program};
+    use std::path::PathBuf;
 
     /// Everything delivered until the actor exits.
     async fn drain(mut events: Receiver<CoreEvent>) -> Vec<CoreEvent> {
@@ -153,22 +156,19 @@ mod fake {
             let dir = tempfile::tempdir().unwrap();
             let probe = dir.path().join("probe.pid").display().to_string();
             let slow = if probe_sleep > 0 {
-                format!("echo $$ > '{probe}.tmp'; mv '{probe}.tmp' '{probe}'; sleep {probe_sleep}")
+                format!("pid $$ > '{probe}.tmp'; mv '{probe}.tmp' '{probe}'; sleep {probe_sleep}")
             } else {
                 ":".into()
             };
             let script = format!(
-                "#!/bin/sh\n\
-                 if [ \"$1\" = \"--version\" ]; then\n\
+                "if [ \"$1\" = \"--version\" ]; then\n\
                  \x20 {slow}\n\
                  \x20 echo 'Robot Framework 7.5.1'\n\
                  \x20 exit 251\n\
                  fi\n\
-                 {body}\n"
+                 {body}"
             );
-            let engine = dir.path().join("fake-robot");
-            fs::write(&engine, script).unwrap();
-            fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+            program(&dir.path().join("fake-robot"), &script);
             Self { dir }
         }
         /// A run that records its PID (next to the script) and sleeps in place.
@@ -176,7 +176,7 @@ mod fake {
             Self::new(
                 probe_sleep,
                 "dir=$(dirname \"$0\")\n\
-                 echo $$ > \"$dir/run.pid.tmp\"\n\
+                 pid $$ > \"$dir/run.pid.tmp\"\n\
                  mv \"$dir/run.pid.tmp\" \"$dir/run.pid\"\n\
                  exec sleep 30",
             )
@@ -195,14 +195,8 @@ mod fake {
         }
     }
 
-    fn alive(pid: i32) -> bool {
-        unsafe { libc::kill(pid, 0) == 0 }
-    }
-    fn group_alive(pid: i32) -> bool {
-        unsafe { libc::kill(-pid, 0) == 0 }
-    }
     /// Read a PID file written with an atomic rename; None until it exists.
-    fn read_pid(path: &Path) -> Option<i32> {
+    fn read_pid(path: &Path) -> Option<u32> {
         fs::read_to_string(path).ok()?.trim().parse().ok()
     }
     /// Re-check `ready` every 10 ms; panics after `timeout`.

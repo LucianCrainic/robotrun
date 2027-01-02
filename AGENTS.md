@@ -6,8 +6,9 @@ commit format and the full list of checks: read it before your first change.
 
 ## What RobotRun is
 
-An interface to run and monitor Robot Framework tests, for Linux and macOS: a
-terminal app (`robotrun`) and a desktop app (`robotrun-desktop`) over one engine.
+An interface to run and monitor Robot Framework tests: a terminal app
+(`robotrun`) for Linux and macOS, and a desktop app (`robotrun-desktop`) for Linux,
+macOS and Windows, over one engine.
 
 The design goals, which decide most questions:
 
@@ -60,7 +61,8 @@ screen ← what Session exposes
 7. **No shell strings.** Arguments go to a process as arguments, never pasted into a
    script.
 8. **State, history and run manifests are written atomically** (temporary file, then
-   rename), and those that can hold secrets have mode 0600. Mask a value when `overrides::is_sensitive` says so.
+   rename), and those that can hold secrets have mode 0600 (on Windows, the
+   profile's own protection). Mask a value when `overrides::is_sensitive` says so.
 9. **The desktop server is local only.** Keep it on `127.0.0.1` with its `Host` and
    `Origin` checks, and serve only files of a known run.
 10. **Large projects stay fast.** Draw only what is visible, read no file while
@@ -87,7 +89,10 @@ If only one app gets a feature, say so in the pull request.
 
 ## Limits
 
-- **Linux and macOS only.** Core does not compile elsewhere.
+- **Linux, macOS and Windows.** The terminal app runs on Linux and macOS only. What
+  differs between systems is in `crates/robotrun-core/src/sys`, and nothing else in core
+  calls the system directly ([ADR 0004](docs/adr/0004-windows-desktop.md)). You can check
+  most of it without Windows: see [CONTRIBUTING.md](CONTRIBUTING.md#check-your-change).
 - **Robot Framework 7**: CI tests 7.0.1 and 7.5.1.
 - **Rust 1.88** is the oldest supported version. Use nothing newer.
 - **No new dependency** without the maintainer's agreement. The code writes small

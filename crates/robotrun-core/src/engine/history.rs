@@ -304,7 +304,7 @@ mod tests {
         assert!(deletable("", temp.path()).is_err());
         {
             let link = temp.path().join("run-link");
-            std::os::unix::fs::symlink(&run, &link).unwrap();
+            crate::fakes::symlink(&run, &link);
             assert!(
                 deletable("run-link", &link).is_err(),
                 "links are not followed"

@@ -5,7 +5,10 @@ use std::path::Path;
 async fn discover_finds_the_demo_project() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/demo");
     let project = startup::discover(&root, true).await.unwrap();
-    assert_eq!(project.root, root.canonicalize().unwrap());
+    assert_eq!(
+        project.root,
+        robotrun_core::dirs::canonicalize(&root).unwrap()
+    );
     assert_eq!(project.tests.len(), 11);
 }
 #[tokio::test]
@@ -21,7 +24,9 @@ async fn discover_rejects_a_project_without_executable_tests() {
     assert!(
         error.to_string().starts_with(&format!(
             "No executable Robot Framework tests found in {}.",
-            temp.path().canonicalize().unwrap().display()
+            robotrun_core::dirs::canonicalize(temp.path())
+                .unwrap()
+                .display()
         )),
         "{error:#}"
     );

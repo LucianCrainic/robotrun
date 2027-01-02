@@ -8,6 +8,7 @@ use crate::{
     dirs::{Dirs, expand_tilde},
     environments::EnvSource,
     state::project_key,
+    sys,
 };
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
@@ -299,9 +300,9 @@ fn check_history_dir(
         anyhow::bail!("The history directory must not be empty");
     }
     let resolved = normalize(resolved);
-    let resolved = resolved.canonicalize().unwrap_or(resolved);
+    let resolved = sys::canonicalize(&resolved).unwrap_or(resolved);
     let current = std::env::current_dir()
-        .and_then(|dir| dir.canonicalize())
+        .and_then(|dir| sys::canonicalize(&dir))
         .ok();
     for (directory, what) in [
         (Some(project.to_path_buf()), "the project directory"),
@@ -569,9 +570,8 @@ impl Config {
         dirs: &Dirs,
         overrides: &ConfigOverrides,
     ) -> Result<Self> {
-        let input = input
-            .canonicalize()
-            .with_context(|| format!("Cannot open {}", input.display()))?;
+        let input =
+            sys::canonicalize(input).with_context(|| format!("Cannot open {}", input.display()))?;
         let project_dir = if input.is_dir() {
             input
         } else {
@@ -632,9 +632,9 @@ impl Config {
                 project_dir.to_path_buf()
             } else {
                 anchor(&working_dir)
-            }
-            .canonicalize()
-            .context("Invalid working directory")?;
+            };
+            let working_dir =
+                sys::canonicalize(&working_dir).context("Invalid working directory")?;
             if !working_dir.is_dir() {
                 anyhow::bail!("Working directory must be a directory");
             }

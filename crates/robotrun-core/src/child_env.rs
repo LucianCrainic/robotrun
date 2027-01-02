@@ -16,9 +16,9 @@
 //! directory (`APPDIR` unset: macOS, the TUI, the deb) nothing
 //! changes.
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 /// Set by the AppImage runtime and launcher to describe the bundle itself.
+#[cfg(unix)]
 const LAUNCHER_VARS: [&str; 4] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD"];
 
 /// Give `command` the environment from before the app directory's launcher.
@@ -55,6 +55,8 @@ pub fn vars() -> Vec<(String, String)> {
         };
     }
     vars.into_iter()
+        // Windows keeps each drive's directory in variables such as `=C:`.
+        .filter(|(name, _)| !name.as_encoded_bytes().starts_with(b"="))
         .map(|(name, value)| {
             (
                 name.to_string_lossy().into_owned(),
@@ -66,10 +68,19 @@ pub fn vars() -> Vec<(String, String)> {
 
 /// The variables to change, given the app directory and the environment:
 /// `(name, None)` removes one, `(name, Some(value))` replaces it.
+#[cfg(not(unix))]
+fn changes(
+    _appdir: Option<&OsStr>,
+    _vars: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<(OsString, Option<OsString>)> {
+    Vec::new()
+}
+#[cfg(unix)]
 fn changes(
     appdir: Option<&OsStr>,
     vars: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> Vec<(OsString, Option<OsString>)> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
     // `/` or a relative path would match far too much: not an app directory.
     let Some(root) = appdir
         .map(|dir| dir.as_bytes().trim_ascii_end())
@@ -105,7 +116,7 @@ fn changes(
     changes
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

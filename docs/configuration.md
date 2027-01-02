@@ -18,11 +18,12 @@ describes all three.
 
 ### Location
 
-`$XDG_CONFIG_HOME/robotrun/config.toml`, else `~/.config/robotrun/config.toml`, on Linux
-and macOS alike (macOS uses `~/.config` too, not `~/Library`). `XDG_CONFIG_HOME` counts
+`$XDG_CONFIG_HOME/robotrun/config.toml`, else `~/.config/robotrun/config.toml`, on Linux,
+macOS and Windows alike (macOS uses `~/.config` too, not `~/Library`, and Windows
+`C:\Users\you\.config`, not `AppData`). `XDG_CONFIG_HOME` counts
 only when it is set to an absolute path; an empty or relative value is ignored. When `HOME`
-is unset or relative, RobotRun uses your account's home directory from the password
-database. If no absolute home directory is known at all, RobotRun reads no
+(`USERPROFILE` on Windows) is unset or relative, RobotRun uses your account's home
+directory as the system knows it. If no absolute home directory is known at all, RobotRun reads no
 default configuration file and remembers no project state, and says so when it starts; it
 never looks for them relative to the current directory.
 
@@ -103,15 +104,16 @@ Sources for `include` (the picker always lists them in this order, whatever orde
 |---|---|
 | `project` | `.venv` and any directory with a `pyvenv.cfg` directly inside the project; `<dir>/.venv` one level down. `.git`, `node_modules`, `.robotrun` and `__pycache__` are skipped. |
 | `active` | `$VIRTUAL_ENV` and `$CONDA_PREFIX` |
-| `virtualenvwrapper` | the subdirectories of `$WORKON_HOME` (else `~/.virtualenvs`), `~/.venvs` and `~/venvs` |
-| `pyenv` | `$PYENV_ROOT/versions/*` (else `~/.pyenv/versions/*`) and their `envs/*` |
-| `poetry` | `~/.cache/pypoetry/virtualenvs/*`; on macOS also `~/Library/Caches/pypoetry/virtualenvs/*` |
+| `virtualenvwrapper` | the subdirectories of `$WORKON_HOME` (else `~/.virtualenvs`), `~/.venvs` and `~/venvs`; on Windows also `~/Envs` |
+| `pyenv` | `$PYENV_ROOT/versions/*` (else `~/.pyenv/versions/*`, or `~/.pyenv/pyenv-win/versions/*` on Windows) and their `envs/*` |
+| `poetry` | `~/.cache/pypoetry/virtualenvs/*`; on macOS also `~/Library/Caches/pypoetry/virtualenvs/*`, on Windows `~/AppData/Local/pypoetry/Cache/virtualenvs/*` |
 | `pipenv` | `~/.local/share/virtualenvs/*` |
-| `conda` | `~/miniconda3`, `~/anaconda3`, `~/miniforge3`, `~/mambaforge`, `~/micromamba`, `~/.conda` and their `envs/*` |
-| `hatch` | `~/.local/share/hatch/env/virtual`, up to 4 levels down; on macOS also `~/Library/Application Support/hatch/env/virtual` |
+| `conda` | `~/miniconda3`, `~/anaconda3`, `~/miniforge3`, `~/mambaforge`, `~/micromamba`, `~/.conda` and their `envs/*`; also `miniconda3`, `anaconda3` and `miniforge3` in `~/AppData/Local` |
+| `hatch` | `~/.local/share/hatch/env/virtual`, up to 4 levels down; on macOS also `~/Library/Application Support/hatch/env/virtual`, on Windows `~/AppData/Local/hatch/env/virtual` |
 | `configured` | `search_paths`; accepted in `include`, and added automatically when `search_paths` is not empty |
 
-An environment is listed only when its interpreter exists (`bin/python`). The
+An environment is listed only when its interpreter exists (`bin/python`; on Windows
+`Scripts\python.exe`, or `python.exe` in the environment's own folder). The
 same environment found by two sources is listed once, under the first. Each interpreter is
 then checked in the background, at most 8 at a time with a 3 s limit each, for its Python
 and Robot Framework versions.
