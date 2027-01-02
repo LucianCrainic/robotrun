@@ -32,31 +32,44 @@ wait_for() {
 "$setup" //S
 [ -f "$app" ] || fail "the installer left no $app"
 
-# Windows gives the folder a short name too (RUNNER~1); the app shows the long one.
-work=$(cygpath -u "$(cygpath -wl "$(mktemp -d)")")
+work=$(mktemp -d)
 cp -R "$here/../../crates/robotrun-core/tests/fixtures/demo" "$work/demo"
 python -m venv "$work/demo/.venv"
 python=$work/demo/.venv/Scripts/python.exe
 "$python" -m pip install --quiet --disable-pip-version-check robotframework
 
 "$app" "$(cygpath -w "$work/demo")" &
-pid=$(cat "/proc/$!/winpid")
-trap 'taskkill //F //PID "$pid" >/dev/null 2>&1 || true' EXIT
+# By name: what bash knows is the process that became the app.
+trap 'taskkill //F //IM robotrun-desktop.exe >/dev/null 2>&1 || true' EXIT
+pid=
+find_app() {
+    pid=$(tasklist //FI "IMAGENAME eq robotrun-desktop.exe" //FO CSV //NH |
+        awk -F '","' '/^"/ && !pid { pid = $2 } END { print pid }')
+    [ -n "$pid" ]
+}
 
 # The app's server, and the window's connection to it.
 port=
 find_port() {
     port=$(netstat -ano -p TCP | tr -d '\r' |
-        awk -v pid="$pid" '$4 == "LISTENING" && $5 == pid { sub(/.*:/, "", $2); print $2; exit }')
+        awk -v pid="$pid" '$4 == "LISTENING" && $5 == pid && !port { port = $2 }
+            END { sub(/.*:/, "", port); print port }')
     [ -n "$port" ]
 }
 connected() {
-    netstat -ano -p TCP | grep -q "127\.0\.0\.1:$port .*ESTABLISHED"
+    # Not grep -q: it stops reading early, and netstat then fails.
+    netstat -ano -p TCP | grep "127\.0\.0\.1:$port .*ESTABLISHED" >/dev/null
 }
-wait_for find_port || fail "the app never started its server"
+wait_for find_app || fail "the app did not start, or ended at once"
+if ! wait_for find_port; then
+    tasklist //FI "IMAGENAME eq robotrun-desktop.exe"
+    netstat -ano -p TCP
+    fail "the app never started its server"
+fi
 wait_for connected || fail "the window never loaded the UI"
 echo "OK: the window loaded the UI from 127.0.0.1:$port"
-python "$here/drive-run.py" "$port" "$(cygpath -w "$python")"
+# Windows gives the folder a short name too (RUNNER~1); the app shows the long one.
+python "$here/drive-run.py" "$port" "$(cygpath -wl "$python")"
 
 taskkill //F //PID "$pid" >/dev/null
 # The uninstaller goes on in a copy of itself.
