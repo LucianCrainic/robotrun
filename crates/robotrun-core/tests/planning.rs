@@ -11,7 +11,7 @@ use std::collections::HashSet;
 fn fixture(names: &[(&str, &str, &[&str])]) -> (tempfile::TempDir, Project) {
     let directory = tempfile::tempdir().unwrap();
     let project = Project {
-        root: directory.path().canonicalize().unwrap(),
+        root: robotrun_core::dirs::canonicalize(directory.path()).unwrap(),
         tests: names
             .iter()
             .enumerate()

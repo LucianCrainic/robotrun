@@ -13,7 +13,6 @@ use robotrun_core::{
 };
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
@@ -22,7 +21,7 @@ use tempfile::TempDir;
 /// `Project.Suite` in `sub/suite.robot`.
 fn session() -> (TempDir, Session) {
     let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().canonicalize().unwrap();
+    let root = robotrun_core::dirs::canonicalize(directory.path()).unwrap();
     let path = root.join("sub/suite.robot");
     let tests: Vec<Test> = [
         ("Smoke", &["smoke"][..]),
@@ -206,7 +205,9 @@ fn persistent_and_run_layers_merge_in_precedence_order() {
     );
     assert_eq!(option_values(&plan, "--loglevel"), ["DEBUG"]);
     assert_eq!(option_values(&plan, "--listener"), ["Listener.py:arg"]);
-    let libs = directory.path().canonicalize().unwrap().join("libs");
+    let libs = robotrun_core::dirs::canonicalize(directory.path())
+        .unwrap()
+        .join("libs");
     assert_eq!(
         option_values(&plan, "--pythonpath"),
         [libs.to_str().unwrap()]
@@ -419,7 +420,7 @@ fn the_environment_view_shows_overrides_over_the_inherited_values() {
 fn the_state_file_is_private_to_its_owner() {
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();
-    let path: PathBuf = directory.path().join("state.toml");
+    let path = directory.path().join("state.toml");
     let mut state = robotrun_core::state::ProjectState::default();
     state
         .overrides

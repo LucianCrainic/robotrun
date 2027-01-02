@@ -1,7 +1,7 @@
 //! Project opening shared by every front-end.
 use crate::{
     config::Config, dirs::Dirs, discovery, environments::DiscoveryInput, execution::runner,
-    model::Project, protocol::Notice, session::Restore, state::StateStore,
+    model::Project, protocol::Notice, session::Restore, state::StateStore, sys,
 };
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
@@ -101,7 +101,7 @@ pub fn ignored_project_config(root: &Path, config: &Config) -> Option<Notice> {
     if !path.is_file() {
         return None;
     }
-    let canonical = |path: &Path| path.canonicalize().ok();
+    let canonical = |path: &Path| sys::canonicalize(path).ok();
     let loaded = (config.file.as_ref()).is_some_and(|file| {
         canonical(&file.path).is_some() && canonical(&file.path) == canonical(&path)
     });

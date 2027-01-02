@@ -38,7 +38,7 @@ fn project(temp: &Path) -> PathBuf {
 }
 /// The canonical project directory, as `Config::load` resolves against it.
 fn canonical(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap()
+    robotrun_core::dirs::canonicalize(path).unwrap()
 }
 /// `<name>-<hash>` of `project`: its state file's name without `.toml`.
 fn project_key(dirs: &Dirs, project: &Path) -> String {

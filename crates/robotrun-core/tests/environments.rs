@@ -1,6 +1,8 @@
 //! Environment discovery, probing, selection and runs in an environment
-//! (ADR 0002 D4), against fake home trees. Probes and runs use `/bin/sh`
-//! interpreters on Unix; the real probe needs ROBOTRUN_TEST_PYTHON.
+//! (ADR 0002 D4), against fake home trees. Probes and runs use shell
+//! scripts as interpreters; the real probe needs ROBOTRUN_TEST_PYTHON.
+mod common;
+
 use robotrun_core::engine::Engine;
 use robotrun_core::{
     config::Config,
@@ -34,6 +36,13 @@ const ALL: [EnvSource; 9] = [
 
 // ---- fixtures ----
 
+/// Where pyenv is below the home directory.
+const PYENV: &str = if cfg!(windows) {
+    ".pyenv/pyenv-win"
+} else {
+    ".pyenv"
+};
+
 /// A temporary directory with `project/suite.robot` and an empty `home/`.
 struct Fixture {
     _temp: TempDir,
@@ -43,7 +52,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = robotrun_core::dirs::canonicalize(temp.path()).unwrap();
         let project = root.join("project");
         let home = root.join("home");
         fs::create_dir_all(&project).unwrap();
@@ -73,31 +82,27 @@ impl Fixture {
     }
 }
 
-/// A file at `path` (parents created) holding `content`, executable on Unix.
-fn write_executable(path: &Path, content: &str) {
+/// An empty file at `path` (parents created): an interpreter nobody runs.
+fn file(path: &Path) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, content).unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    fs::write(path, "").unwrap();
 }
 /// A venv: `pyvenv.cfg` and an interpreter.
 fn venv(root: &Path) -> PathBuf {
     fs::create_dir_all(root).unwrap();
     fs::write(root.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
     let interpreter = environments::interpreter(root);
-    write_executable(&interpreter, "");
+    file(&interpreter);
     interpreter
 }
 /// A conda environment: `conda-meta/` and an interpreter.
 fn conda(root: &Path) {
     fs::create_dir_all(root.join("conda-meta")).unwrap();
-    write_executable(&environments::interpreter(root), "");
+    file(&environments::interpreter(root));
 }
 /// A Python installation: only an interpreter.
 fn installation(root: &Path) {
-    write_executable(&environments::interpreter(root), "");
+    file(&environments::interpreter(root));
 }
 
 fn names(found: &[Environment]) -> Vec<(EnvSource, &str)> {
@@ -123,8 +128,8 @@ fn every_source(fixture: &Fixture) -> Vec<PathBuf> {
     venv(&home.join(".virtualenvs/wrap1"));
     venv(&home.join(".venvs/wrap2"));
     venv(&home.join("venvs/wrap3"));
-    installation(&home.join(".pyenv/versions/3.12.3"));
-    venv(&home.join(".pyenv/versions/3.12.3/envs/tools-3.12"));
+    installation(&home.join(PYENV).join("versions/3.12.3"));
+    venv(&home.join(PYENV).join("versions/3.12.3/envs/tools-3.12"));
     venv(&home.join(".cache/pypoetry/virtualenvs/proj-a1b2-py3.12"));
     venv(&home.join(".local/share/virtualenvs/pipenv-x9y8"));
     conda(&home.join("miniconda3"));
@@ -278,23 +283,22 @@ fn the_same_environment_reached_twice_is_listed_once_by_its_first_source() {
 
 #[test]
 fn venvs_sharing_a_base_interpreter_stay_distinct_and_symlinked_roots_merge() {
-    use std::os::unix::fs::symlink;
     let fixture = Fixture::new();
-    let base = fixture.home.join(".pyenv/versions/3.12.3");
+    let pyenv = fixture.home.join(PYENV);
+    let base = pyenv.join("versions/3.12.3");
     installation(&base);
     let real = base.join("envs/api");
     venv(&real);
     // pyenv-virtualenv links `versions/<env>` to `versions/<base>/envs/<env>`.
-    symlink(&real, fixture.home.join(".pyenv/versions/api")).unwrap();
+    common::symlink(&real, &pyenv.join("versions/api"));
     for name in ["one", "two"] {
         let root = fixture.home.join(".virtualenvs").join(name);
-        fs::create_dir_all(root.join("bin")).unwrap();
-        fs::write(root.join("pyvenv.cfg"), "").unwrap();
-        symlink(
-            environments::interpreter(&base),
-            environments::interpreter(&root),
-        )
-        .unwrap();
+        venv(&root);
+        fs::remove_file(environments::interpreter(&root)).unwrap();
+        common::symlink(
+            &environments::interpreter(&base),
+            &environments::interpreter(&root),
+        );
     }
     let found = environments::discover(&fixture.input(&[], &ALL));
     assert_eq!(
@@ -315,18 +319,16 @@ mod probing {
     use super::*;
 
     fn interpreter(dir: &Path, script: &str) -> PathBuf {
-        let path = dir.join("python");
-        write_executable(&path, &format!("#!/bin/sh\n{script}\n"));
-        path
+        common::program(&dir.join("python"), script)
     }
 
     #[tokio::test]
     async fn the_probe_runs_in_the_interpreters_directory() {
         let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().canonicalize().unwrap();
+        let dir = robotrun_core::dirs::canonicalize(temp.path()).unwrap();
         let python = interpreter(
             &dir,
-            "pwd -P > \"$(dirname \"$0\")/cwd\"\necho 3.12.3\necho 7.1.1",
+            "(pwd -W 2>/dev/null || pwd -P) > \"$(dirname \"$0\")/cwd\"\necho 3.12.3\necho 7.1.1",
         );
         assert!(matches!(
             environments::probe(&python, environments::PROBE_TIMEOUT).await,
@@ -407,7 +409,7 @@ mod probing {
         let pid_file = temp.path().join("pid");
         let python = interpreter(
             temp.path(),
-            &format!("echo $$ > '{}'\nexec sleep 30", pid_file.display()),
+            &format!("pid $$ > '{}'\nexec sleep 30", pid_file.display()),
         );
         let started = Instant::now();
         let probe = environments::probe(&python, std::time::Duration::from_millis(1500)).await;
@@ -417,13 +419,14 @@ mod probing {
         // there is no process left to check.
         let Some(pid) = fs::read_to_string(&pid_file)
             .ok()
-            .and_then(|pid| pid.trim().parse::<i32>().ok())
+            .and_then(|pid| pid.trim().parse::<u32>().ok())
         else {
             return;
         };
-        // SAFETY: signal 0 only checks that the process exists.
-        let alive = unsafe { libc::kill(pid, 0) } == 0;
-        assert!(!alive, "the probe process {pid} was not killed");
+        assert!(
+            !common::alive(pid),
+            "the probe process {pid} was not killed"
+        );
     }
 
     #[tokio::test]
@@ -437,10 +440,7 @@ mod probing {
         ] {
             fs::create_dir_all(root).unwrap();
             fs::write(root.join("pyvenv.cfg"), "").unwrap();
-            write_executable(
-                &environments::interpreter(root),
-                &format!("#!/bin/sh\n{script}\n"),
-            );
+            common::program(&environments::interpreter(root), script);
         }
         let (engine, mut events) = Engine::spawn();
         engine.execute(Effect::DiscoverEnvironments(Box::new(
@@ -1119,11 +1119,11 @@ async fn a_run_in_an_environment_sees_its_virtual_env_and_scripts_first_on_path(
     fs::write(root.join("pyvenv.cfg"), "").unwrap();
     let seen = fixture.home.join("seen");
     let interpreter = environments::interpreter(&root);
-    write_executable(
+    common::program(
         &interpreter,
         &format!(
-            "#!/bin/sh\nfor arg; do [ \"$arg\" = --version ] && echo 'Robot Framework 7.5.1' && exit 251; done\n\
-             echo \"$VIRTUAL_ENV\" > '{seen}'\necho \"$PATH\" >> '{seen}'\n",
+            "for arg; do [ \"$arg\" = --version ] && echo 'Robot Framework 7.5.1' && exit 251; done\n\
+             echo \"$VIRTUAL_ENV\" > '{seen}'\necho \"${{FAKE_PATH-$PATH}}\" >> '{seen}'",
             seen = seen.display()
         ),
     );
@@ -1162,10 +1162,19 @@ async fn a_run_in_an_environment_sees_its_virtual_env_and_scripts_first_on_path(
     let mut lines = seen.lines();
     assert_eq!(lines.next(), Some(&*root.to_string_lossy()));
     let path: Vec<_> = std::env::split_paths(lines.next().unwrap()).collect();
-    assert_eq!(path[0], root.join("bin"));
+    let programs = if cfg!(windows) {
+        vec![
+            root.join("Scripts"),
+            root.clone(),
+            root.join("Library").join("bin"),
+        ]
+    } else {
+        vec![root.join("bin")]
+    };
+    assert_eq!(path[..programs.len()], programs);
     if let Some(parent) = std::env::var_os("PATH") {
         assert_eq!(
-            path[1..],
+            path[programs.len()..],
             std::env::split_paths(&parent).collect::<Vec<_>>()[..]
         );
     }

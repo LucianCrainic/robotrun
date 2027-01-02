@@ -3,6 +3,7 @@ use crate::{
     config::Config,
     environments::{Environment, Probe},
     execution::{ExecutionPlan, PlanKind, Scope, live, results::RunResults},
+    sys,
 };
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -314,10 +315,7 @@ fn read_sidecar(dir: &Path) -> Result<Option<String>> {
     options.read(true);
     // Replaced by a link or a FIFO since the check: fail rather than follow
     // the link or block on the FIFO.
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
+    sys::no_follow(&mut options);
     let read = || -> Result<String> {
         let file = options.open(&path)?;
         if !file.metadata()?.is_file() {
@@ -391,11 +389,9 @@ fn local_time(seconds: i64) -> (i64, u32, u32, u32, u32, u32) {
     let Ok(time) = libc::time_t::try_from(seconds) else {
         return utc_time(seconds);
     };
-    // SAFETY: `localtime_r` only writes the `tm` it is given; a zeroed `tm` is valid.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&time, &mut tm) }.is_null() {
+    let Some(tm) = sys::local_time(time) else {
         return utc_time(seconds);
-    }
+    };
     let field = |value: libc::c_int| u32::try_from(value).unwrap_or_default();
     (
         i64::from(tm.tm_year) + 1900,

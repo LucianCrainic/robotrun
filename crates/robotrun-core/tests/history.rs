@@ -1,6 +1,8 @@
 //! Run history (ADR 0002 D5, D6, §5): the `history` module on temporary
 //! directories, the `Session`'s viewed run, reset, pin, delete, merge reviews
 //! and retention through its public API, and the engine's history jobs.
+mod common;
+
 use robotrun_core::{
     config::Config,
     engine::Engine,
@@ -114,7 +116,7 @@ fn project(root: &Path) -> Project {
 /// A session over `project` without `restore` (ADR 0001 behaviour).
 fn plain(config: Config) -> (TempDir, Session) {
     let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().canonicalize().unwrap();
+    let root = robotrun_core::dirs::canonicalize(directory.path()).unwrap();
     (directory, Session::new(project(&root), config, true))
 }
 
@@ -572,18 +574,21 @@ fn sidecars_that_are_not_small_regular_files_are_not_read() {
     let error = format!("{:#}", read_meta(&too_large).unwrap_err());
     assert!(error.contains("larger than 16 MiB"), "{error}");
     {
-        // A link to a valid sidecar elsewhere, and a FIFO no one writes to.
+        // A link to a valid sidecar elsewhere, and a FIFO no one writes to
+        // (Windows has none).
         let linked = dir.join("run-20261201-120000-0003");
         let fifo = dir.join("run-20261201-120000-0004");
         write_run(&linked, None, true);
         write_run(&fifo, None, true);
         write_meta(temp.path(), &RunMeta::default()).unwrap();
-        std::os::unix::fs::symlink(temp.path().join(SIDECAR), linked.join(SIDECAR)).unwrap();
-        let status = std::process::Command::new("mkfifo")
-            .arg(fifo.join(SIDECAR))
-            .status()
-            .unwrap();
-        assert!(status.success());
+        common::symlink(&temp.path().join(SIDECAR), &linked.join(SIDECAR));
+        if cfg!(unix) {
+            let status = std::process::Command::new("mkfifo")
+                .arg(fifo.join(SIDECAR))
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
         let error = format!("{:#}", read_meta(&linked).unwrap_err());
         assert!(error.contains("not a regular file"), "{error}");
     }
@@ -598,7 +603,7 @@ fn sidecars_that_are_not_small_regular_files_are_not_read() {
         .filter(|e| e.broken.is_some())
         .map(|e| e.id.as_str())
         .collect();
-    let expected = if cfg!(unix) { 3 } else { 1 };
+    let expected = if cfg!(unix) { 3 } else { 2 };
     assert_eq!(broken.len(), expected, "{broken:?}");
     assert!(!broken.contains(&"run-20261201-120000-0001"));
     assert_eq!(prune_candidates(&entries, 1), ["run-20261201-120000-0001"]);
@@ -1716,7 +1721,7 @@ async fn engine_jobs_scan_load_record_pin_and_delete_runs() {
 async fn history_round_trips_through_session_and_engine() {
     // ScanHistory → HistoryScanned → LoadRun → RunLoaded, then ViewRun.
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = robotrun_core::dirs::canonicalize(temp.path()).unwrap();
     let results = root.join(".robotrun/results");
     for (name, status) in [
         ("run-20260101-000000-0001", "FAIL"),

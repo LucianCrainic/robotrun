@@ -25,6 +25,7 @@ tempfile = "3"
 tokio = "1.54"
 toml = "1.2"
 unicode-casefold = "0.2"
+windows-sys = "0.61"
 
 [profile.release]
 lto = "thin"

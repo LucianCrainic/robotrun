@@ -59,7 +59,7 @@ struct Fixture {
 }
 fn fixture() -> Fixture {
     let temp = tempfile::tempdir().unwrap();
-    let base = temp.path().canonicalize().unwrap();
+    let base = robotrun_core::dirs::canonicalize(temp.path()).unwrap();
     let root = base.join("project");
     fs::create_dir(&root).unwrap();
     fs::write(root.join("suite.robot"), SUITE).unwrap();

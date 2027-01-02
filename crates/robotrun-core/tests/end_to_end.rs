@@ -145,7 +145,9 @@ async fn a_project_opened_above_its_suites_runs_from_them_and_keeps_every_identi
         return;
     };
     let scratch = tempfile::tempdir().unwrap();
-    let root = scratch.path().canonicalize().unwrap().join("repo");
+    let root = robotrun_core::dirs::canonicalize(scratch.path())
+        .unwrap()
+        .join("repo");
     let suites = root.join("examples/demo");
     std::fs::create_dir_all(&suites).unwrap();
     for entry in std::fs::read_dir(demo()).unwrap() {
@@ -222,7 +224,9 @@ async fn resolved_and_repeated_names_run_and_find_their_results() {
         return;
     };
     let scratch = tempfile::tempdir().unwrap();
-    let root = scratch.path().canonicalize().unwrap().join("project");
+    let root = robotrun_core::dirs::canonicalize(scratch.path())
+        .unwrap()
+        .join("project");
     std::fs::create_dir_all(&root).unwrap();
     let tests = [
         ("Ordinary", Status::Pass),
@@ -296,7 +300,9 @@ async fn every_test_of_a_large_suite_is_marked_live() {
         return;
     };
     let scratch = tempfile::tempdir().unwrap();
-    let root = scratch.path().canonicalize().unwrap().join("project");
+    let root = robotrun_core::dirs::canonicalize(scratch.path())
+        .unwrap()
+        .join("project");
     std::fs::create_dir_all(&root).unwrap();
     let mut suite =
         String::from("*** Settings ***\nDocumentation    Thirty tests.\n\n*** Test Cases ***\n");

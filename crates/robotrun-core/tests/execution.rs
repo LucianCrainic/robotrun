@@ -1,4 +1,6 @@
 //! Real-engine contracts are enabled with ROBOTRUN_TEST_PYTHON (CI always sets it).
+mod common;
+
 use robotrun_core::{
     config::Config,
     discovery,
@@ -181,12 +183,16 @@ async fn missing_engine_is_actionable() {
 }
 #[tokio::test]
 async fn cancellation_terminates_process_group_and_reports_user_cancellation() {
-    use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();
-    let engine = temp.path().join("fake-robot");
     let pidfile = temp.path().join("child.pid");
-    fs::write(&engine,format!("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'Robot Framework 7.5.1'; exit 251; fi\ntrap '' TERM\nsleep 60 &\necho $! > '{}'\nwait\n",pidfile.display())).unwrap();
-    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+    // It ignores the stop request: `TERM`, and Ctrl-C on Windows.
+    let engine = common::program(
+        &temp.path().join("fake-robot"),
+        &format!(
+            "if [ \"$1\" = \"--version\" ]; then echo 'Robot Framework 7.5.1'; exit 251; fi\ntrap '' TERM INT\nsleep 60 &\npid $! > '{0}.tmp'; mv '{0}.tmp' '{0}'\nwait",
+            pidfile.display()
+        ),
+    );
     let root = temp.path().join("test.robot");
     fs::write(&root, "*** Test Cases ***\nA\n    No Operation\n").unwrap();
     let project = discovery::discover(&root, true).unwrap();
@@ -211,7 +217,7 @@ async fn cancellation_terminates_process_group_and_reports_user_cancellation() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let pid: i32 = fs::read_to_string(&pidfile)
+    let pid: u32 = fs::read_to_string(&pidfile)
         .unwrap()
         .trim()
         .parse()
@@ -230,7 +236,7 @@ async fn cancellation_terminates_process_group_and_reports_user_cancellation() {
     }
     // Allow init a short interval to reap the terminated descendant.
     for _ in 0..100 {
-        if unsafe { libc::kill(pid, 0) } != 0 {
+        if !common::alive(pid) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -244,6 +250,51 @@ async fn cancellation_terminates_process_group_and_reports_user_cancellation() {
         return;
     }
     panic!("descendant {pid} survived cancellation");
+}
+
+#[tokio::test]
+async fn a_stopped_robot_still_writes_its_results() {
+    let Some(python) = python() else {
+        eprintln!("Set ROBOTRUN_TEST_PYTHON to run engine integration tests");
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("suite.robot");
+    // The console line is also how the test knows that Robot has started, and
+    // it has a letter outside ASCII, which Windows writes in its code page.
+    fs::write(
+        &root,
+        "*** Test Cases ***\nSleeps\n    Log To Console    début\n    Sleep    60s\nNever Starts\n    No Operation\n",
+    )
+    .unwrap();
+    let project = discovery::discover(&root, true).unwrap();
+    let config = Config {
+        python: Some(python),
+        output_dir: temp.path().join("results"),
+        ..Default::default()
+    };
+    let filter = Filter::default().compile().unwrap();
+    let plan = plan(&project, &config, &HashSet::new(), &filter, Scope::Project).unwrap();
+    let mut handle = runner::start(plan).await.unwrap();
+    let (cancelled, results) = loop {
+        let event = tokio::time::timeout(Duration::from_secs(30), handle.events.recv())
+            .await
+            .expect("timed out")
+            .expect("an event");
+        match event {
+            RunEvent::Output { line, .. } if line.contains("début") => {
+                handle.request_cancel().unwrap();
+            }
+            RunEvent::Finished {
+                cancelled, results, ..
+            } => break (cancelled, results),
+            _ => {}
+        }
+    };
+    assert!(cancelled);
+    let results = results.expect("Robot had the time to write output.xml");
+    assert_eq!(results.total(), 2);
+    assert_eq!(results.passed(), 0);
 }
 
 #[tokio::test]
