@@ -53,14 +53,15 @@ It comes as two apps that share the same engine, run history and environments:
 | Command | `robotrun` | `robotrun-desktop` |
 | What it is | A terminal app in a single binary | A desktop app with a native window |
 | Good for | Terminals, SSH sessions, servers | Everyday work on a desktop |
-| Runs on | Linux, macOS | Linux, macOS |
+| Runs on | Linux, macOS | Linux, macOS, Windows |
 
 ## 📦 Packaging status
 
 | Where | Systems | 💻 TUI | 🪟 GUI |
 | --- | --- | --- | --- |
-| Source code | Linux, macOS | ✅ Available | ✅ Available |
-| GitHub Releases and the installer script | Linux, macOS | ✅ [![TUI release](https://img.shields.io/github/v/release/LucianCrainic/robotrun?filter=tui-v*&label=release&color=355F80)](https://github.com/LucianCrainic/robotrun/releases?q=%22RobotRun+TUI%22) | ✅ [![GUI release](https://img.shields.io/github/v/release/LucianCrainic/robotrun?filter=gui-v*&label=release&color=355F80)](https://github.com/LucianCrainic/robotrun/releases?q=%22RobotRun+Desktop%22) |
+| Source code | Linux, macOS, Windows (GUI only) | ✅ Available | ✅ Available |
+| GitHub Releases | Linux, macOS, Windows (GUI only) | ✅ [![TUI release](https://img.shields.io/github/v/release/LucianCrainic/robotrun?filter=tui-v*&label=release&color=355F80)](https://github.com/LucianCrainic/robotrun/releases?q=%22RobotRun+TUI%22) | ✅ [![GUI release](https://img.shields.io/github/v/release/LucianCrainic/robotrun?filter=gui-v*&label=release&color=355F80)](https://github.com/LucianCrainic/robotrun/releases?q=%22RobotRun+Desktop%22) |
+| Installer script | Linux, macOS | ✅ Available | ✅ Available |
 | Homebrew | macOS, Linux (TUI only) | 🚧 Planned | 🚧 Planned |
 | dnf, from COPR | Fedora, RHEL / Rocky / Alma 9 and 10 | 🚧 Planned | 🚧 Planned |
 | Cargo, from crates.io | Any system with Rust | 🚧 Planned | – |
@@ -203,6 +204,10 @@ curl -fsSL https://raw.githubusercontent.com/LucianCrainic/robotrun/develop/inst
 | Fedora, RHEL / Rocky / Alma 9 and 10, openSUSE | `robotrun-desktop-*.rpm` |
 | Debian 12+, Ubuntu 22.04+ | `robotrun-desktop_*.deb` |
 | Any other Linux with glibc 2.34+ | `robotrun-desktop-*.AppImage` |
+| Windows 10 and 11 (`x86_64`) | `robotrun-desktop-*-setup.exe` |
+
+The Windows installer needs no administrator. It is not signed yet: if Windows says it
+protected your PC, choose **More info → Run anyway**.
 
 **Homebrew** (macOS)
 
@@ -227,6 +232,7 @@ sudo dnf install robotrun-desktop
 | dnf | `sudo dnf upgrade robotrun-desktop` | `sudo dnf remove robotrun-desktop` |
 | Installer script | Run it again | Run it with `sh -s -- --uninstall --desktop` |
 | `.rpm` or `.deb` | Install the new one | `sudo dnf remove robotrun-desktop` or `sudo apt remove robotrun-desktop` |
+| Windows installer | Run the new one | **Settings → Apps → Installed apps** |
 
 </details>
 
@@ -269,7 +275,8 @@ its features and the browser version, `robotrun-web`.
 # Linux, once: WebKitGTK 4.1, GTK and the packaging tools (uses sudo)
 scripts/desktop.sh deps
 
-# Build the packages: .app and .dmg on macOS; .rpm, .deb and .AppImage on Linux
+# Build the packages: .app and .dmg on macOS; .rpm, .deb and .AppImage on Linux;
+# a setup .exe on Windows (in Git's bash)
 ROBOTRUN_CHANNEL=release scripts/desktop.sh build
 
 # Or build them and install the one for this system

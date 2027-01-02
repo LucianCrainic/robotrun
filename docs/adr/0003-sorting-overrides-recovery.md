@@ -2,6 +2,7 @@
 
 Status: accepted. Builds on [ADR 0001](0001-core-engine.md) and
 [ADR 0002](0002-tui-v2.md); every rule there still holds unless this record changes it.
+[ADR 0004](0004-windows-desktop.md) says how D3 to D6 work on Windows.
 
 ## 1. Context
 

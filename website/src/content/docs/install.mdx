@@ -1,5 +1,5 @@
 ---
-description: Install the RobotRun desktop app or terminal app on Linux and macOS, update it, and remove it.
+description: Install the RobotRun desktop app or terminal app on Linux, macOS and Windows, update it, and remove it.
 ---
 
 import Install from "../../components/Install.astro";
@@ -10,7 +10,7 @@ RobotRun is two apps that share one engine, one run history and one set of envir
 | --- | --- | --- |
 | Command | `robotrun-desktop` | `robotrun` |
 | Good for | Everyday work, a monitor on a spare screen | Terminals, SSH sessions, servers |
-| Runs on | Linux, macOS 11 or later | Linux, macOS 11 or later |
+| Runs on | Linux, macOS 11 or later, Windows 10 or 11 | Linux, macOS 11 or later |
 
 ## Before you start
 
@@ -23,11 +23,21 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt   # your suite's dependencies, if you list them in a file
 ```
 
+On Windows, in PowerShell:
+
+```powershell
+py -m venv .venv
+.venv\Scripts\pip install robotframework
+.venv\Scripts\pip install -r requirements.txt
+```
+
 If your project already has an environment that runs your tests, you are ready. RobotRun finds it, and does not install anything into it.
 
 ## Install with one command
 
-The installer downloads the newest release, checks it against the release's checksums and needs no sudo.
+On Linux and macOS. On Windows, [download the installer](#desktop-app).
+
+The script downloads the newest release, checks it against the release's checksums and needs no sudo.
 
 <Install />
 
@@ -47,7 +57,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ## Download a package
 
-Packages are on GitHub for `x86_64` and `aarch64`: [desktop app releases](https://github.com/LucianCrainic/robotrun/releases?q=%22RobotRun+Desktop%22) and [terminal app releases](https://github.com/LucianCrainic/robotrun/releases?q=%22RobotRun+TUI%22).
+Packages are on GitHub for `x86_64` and `aarch64` (Windows: `x86_64` only): [desktop app releases](https://github.com/LucianCrainic/robotrun/releases?q=%22RobotRun+Desktop%22) and [terminal app releases](https://github.com/LucianCrainic/robotrun/releases?q=%22RobotRun+TUI%22).
 
 ### Desktop app
 
@@ -57,6 +67,7 @@ Packages are on GitHub for `x86_64` and `aarch64`: [desktop app releases](https:
 | Fedora, RHEL / Rocky / Alma 9 and 10, openSUSE | `robotrun-desktop-*.rpm` |
 | Debian 12 or later, Ubuntu 22.04 or later | `robotrun-desktop_*.deb` |
 | Any other Linux with glibc 2.34 or later | `robotrun-desktop-*.AppImage` |
+| Windows 10 and 11 | `robotrun-desktop-*-setup.exe` |
 
 ### Terminal app
 
@@ -71,13 +82,17 @@ Packages are on GitHub for `x86_64` and `aarch64`: [desktop app releases](https:
 
 The macOS app is not notarized yet, so macOS stops a copy you downloaded with a browser. Open it once, then go to **System Settings → Privacy & Security** and choose **Open Anyway**. The install command above avoids this.
 
+### Windows protected your PC
+
+The Windows installer is not signed yet, so Windows warns about it. Choose **More info**, then **Run anyway**. It installs RobotRun for you only, and needs no administrator.
+
 ## Homebrew, dnf and Cargo
 
 These are planned. Nothing is published there yet, so the commands in the repository's README do not work today. They are part of the [roadmap](../../philosophy/#roadmap).
 
 ## Update
 
-Run the install command again. It replaces the app and keeps your configuration and run history. If you installed a package, install the new one over it.
+Run the install command again. It replaces the app and keeps your configuration and run history. If you installed a package, install the new one over it. On Windows, a run that is in progress stops when you update; the installer asks first.
 
 ## Remove
 
@@ -91,6 +106,7 @@ This removes both apps. Add `--desktop` or `--tui` to remove only one. Your conf
 | --- | --- | --- |
 | `.rpm` | `sudo dnf remove robotrun-desktop` | `sudo dnf remove robotrun` |
 | `.deb` | `sudo apt remove robotrun-desktop` | `sudo apt remove robotrun` |
+| Windows installer | **Settings → Apps → Installed apps** | – |
 
 ## Build from source
 
@@ -102,7 +118,7 @@ cd robotrun
 ROBOTRUN_CHANNEL=release cargo install --path crates/robotrun-cli --locked
 ```
 
-The desktop app also needs [pnpm](https://pnpm.io/installation) with Node 20 or later, and WebKitGTK 4.1 on Linux:
+The desktop app also needs [pnpm](https://pnpm.io/installation) with Node 20 or later, WebKitGTK 4.1 on Linux, and Visual Studio's C++ build tools and Git's `bash` on Windows:
 
 ```sh
 scripts/desktop.sh deps      # Linux only, once: installs the system libraries with sudo

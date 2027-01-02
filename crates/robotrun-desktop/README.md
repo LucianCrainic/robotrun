@@ -9,7 +9,7 @@ The crate builds two binaries around one library (`robotrun_desktop::start`):
 
 | Binary | What it is |
 | --- | --- |
-| `robotrun-desktop` | The installable desktop app: the server in-process on a free port and a native window showing it ([Tauri 2](https://v2.tauri.app): WKWebView on macOS, WebKitGTK on Linux). Needs the `desktop` feature (on by default). |
+| `robotrun-desktop` | The installable desktop app: the server in-process on a free port and a native window showing it ([Tauri 2](https://v2.tauri.app): WKWebView on macOS, WebKitGTK on Linux, WebView2 on Windows). Needs the `desktop` feature (on by default). |
 | `robotrun-web` | The same server and UI for a browser. Needs the `web` feature; with `--no-default-features --features web` it needs no WebKitGTK: handy on a headless Linux machine, reached through an SSH tunnel. |
 
 ```text
@@ -56,12 +56,12 @@ Alma 9**, which lack the WebKitGTK 4.1 Tauri 2 needs (how:
 
 The [GUI releases](https://github.com/LucianCrainic/robotrun/releases?q=%22RobotRun+Desktop%22)
 also have an `.rpm` (the same app in `/opt/robotrun-desktop`, system-wide), a
-`.deb`, an `.AppImage` and a `.dmg`: see
+`.deb`, an `.AppImage`, a `.dmg` and, for Windows, a `-setup.exe`: see
 [the README](../../README.md#install-the-gui).
 
 ## Build from source
 
-One script does it on either OS:
+One script does it on every system:
 [`scripts/desktop.sh`](../../scripts/desktop.sh). You need
 [Rust](https://rustup.rs) and [pnpm](https://pnpm.io/installation) with
 Node 20+.
@@ -114,6 +114,21 @@ TARGET=universal-apple-darwin scripts/desktop.sh build     # Apple silicon + Int
 The `.dmg` is in `target/[<TARGET>/]release/bundle/dmg/`. Builds are signed
 ad hoc; the release workflow signs and notarizes with a Developer ID when its
 Apple secrets are set.
+
+### Windows (setup .exe)
+
+You need Visual Studio's C++ build tools, and [Git](https://git-scm.com) for its `bash`:
+
+```bash
+scripts/desktop.sh install   # RobotRun Dev, for the current user
+```
+
+The installer is in `target/release/bundle/nsis/`. The app is installed in
+`%LOCALAPPDATA%\RobotRun`; remove it in **Settings → Apps**.
+
+During a run a second `robotrun-desktop.exe` is in the Task Manager, also after you close
+the window: it leads the run ([ADR 0004](../../docs/adr/0004-windows-desktop.md)). Installing
+an update then asks first, and stops the run if you go on.
 
 ## Develop
 
@@ -225,7 +240,7 @@ changed right there. A setting that differs from its default carries a
   32 px), typed or stepped; the interface and code fonts, from those
   installed; zoom, 70 % to 200 %, which grows text, icons and spacing
   together; animations (as the system, on or reduced); a 24- or 12-hour
-  clock. In the desktop app `⌘=` / `⌘-` (`Ctrl` on Linux) change the zoom
+  clock. In the desktop app `⌘=` / `⌘-` (`Ctrl` on Linux and Windows) change the zoom
   and `⌘0` resets it; in a browser it adds to the browser's own zoom.
 - **Layout.** The explorer, dashboard and failures feed each dock left,
   right, above or below the tabs, or hide. Move them by dragging the grip
@@ -321,7 +336,7 @@ dmg without changes.
 ## Not done yet
 
 - A Developer ID for signing and notarizing on macOS (the workflow is ready
-  for the secrets).
+  for the secrets), and a signed installer on Windows.
 - A dnf/apt repository, so `dnf upgrade` picks up new releases.
 
 ## Icons

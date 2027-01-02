@@ -1,6 +1,6 @@
 # Releasing
 
-RobotRun ships for **Linux and macOS** only. The two products are released
+RobotRun ships for **Linux and macOS**, and its desktop app for **Windows** too. The two products are released
 apart, each from its own tag and with its own GitHub release:
 
 | Product | Tag | Release | Workflow |
@@ -33,6 +33,7 @@ the FUSE an AppImage needs.
 | `robotrun-desktop-X.Y.Z-1.<arch>.rpm` | Fedora, RHEL / Rocky / Alma 9 and 10, openSUSE: the same app under `/opt/robotrun-desktop` |
 | `robotrun-desktop_X.Y.Z_<arch>.deb` | Debian 12+ and Ubuntu 22.04+ (uses the system's WebKitGTK 4.1) |
 | `robotrun-desktop-X.Y.Z-macos-universal.dmg` | macOS 11+, Apple silicon and Intel (what `install.sh --desktop` installs) |
+| `robotrun-desktop-X.Y.Z-windows-x86_64-setup.exe` | Windows 10 and 11: installs for the current user, and WebView2 where it is missing |
 
 ### How the desktop app runs on every Linux
 
@@ -70,11 +71,12 @@ starts (your Python, Robot, your login shell) the environment from before it
 
 `.github/workflows/ci.yml` runs on every push to `develop`, `main` and
 `release/**` and every pull request: fmt, clippy and the tests on Linux and macOS
-against Robot Framework 7.0 and 7.5, a build of `robotrun-web` without Tauri, the
+against Robot Framework 7.0 and 7.5, the same for the engine and the desktop app on
+Windows, a build of `robotrun-web` without Tauri, the
 UI build, the crate boundaries, ShellCheck, actionlint and a check that every
 version number agrees (`scripts/check-versions.sh`).
 
-`release-tui.yml` and `release-gui.yml` have the same five jobs:
+`release-tui.yml` and `release-gui.yml` have the same jobs, but for **windows**:
 
 1. **check** (`scripts/release.sh check`): the versions agree. For a tag, it must
    name that version, and CI must have passed on its commit (it waits for a run
@@ -91,12 +93,15 @@ version number agrees (`scripts/check-versions.sh`).
    (`desktop-linux.sh`, `drive-run.py`).
 3. **macos**: builds one universal binary or app, installs it with `install.sh`
    and starts it (`desktop-macos.sh`).
-4. **publish** (tags only, `scripts/release.sh publish`): the GitHub release with
+4. **windows** (desktop app only): builds the installer, installs it, opens the app, runs
+   the demo project with it and removes it (`desktop-windows.sh`). The runner is Windows
+   Server: try the file on Windows 10 or 11 by hand.
+5. **publish** (tags only, `scripts/release.sh publish`): the GitHub release with
    every file, `SHA256SUMS` and the install commands
    (`packaging/release-notes-{tui,gui}.md`). A tag with a `-` after the version
    (`gui-v0.4.0-rc.1`) is a pre-release, which `install.sh` skips unless asked
    for with `--version`. The TUI's also publishes the crates, when enabled.
-5. **website** (after **publish**, but not for a pre-release): starts `website.yml`
+6. **website** (after **publish**, but not for a pre-release): starts `website.yml`
    on `develop`, which publishes the website with the new version.
 
 The workflows set `ROBOTRUN_CHANNEL=release`: without it a build of a checkout is
@@ -193,3 +198,9 @@ sudo dnf install https://github.com/LucianCrainic/robotrun/releases/download/gui
 Without the Apple secrets the macOS app is signed ad hoc: `install.sh`
 installs it without a prompt; an app from a `.dmg` downloaded with a browser
 needs **System Settings → Privacy & Security → Open Anyway** once.
+
+The Windows installer is not signed, so Windows shows *Windows protected your PC* until
+many people have installed that file: **More info → Run anyway**. To sign it, get a
+code-signing certificate and add its sign command to `bundle.windows` in
+`tauri.conf.json` ([Tauri's guide](https://v2.tauri.app/distribute/sign/windows/));
+ADR 0004 D7 says why the workflow does not have this yet.
