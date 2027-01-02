@@ -399,7 +399,7 @@ def visit(suite):
     for child in suite.suites:
         visit(child)
 visit(suite)
-"#]).arg(dir.path()).output().unwrap();
+"#]).arg(dir.path()).env("PYTHONIOENCODING", "utf-8").output().unwrap();
     assert!(
         output.status.success(),
         "{}",

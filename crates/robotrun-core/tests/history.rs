@@ -624,6 +624,10 @@ fn merge_plans_run_rebot_over_sources_oldest_first() {
         ..Config::default()
     };
     let plan = merge_plan(&config, None, &sources, output.clone()).unwrap();
+    let input = |run: &str| {
+        let path = Path::new("/results").join(run).join("output.xml");
+        path.to_str().unwrap().to_owned()
+    };
     assert_eq!(plan.program, "/x/bin/rebot");
     assert_eq!(
         plan.args,
@@ -637,9 +641,9 @@ fn merge_plans_run_rebot_over_sources_oldest_first() {
             "log.html",
             "--report",
             "report.html",
-            "/results/run-a/output.xml",
-            "/results/run-b/output.xml",
-            "/results/run-c/output.xml",
+            &input("run-a"),
+            &input("run-b"),
+            &input("run-c"),
         ]
     );
     assert_eq!(

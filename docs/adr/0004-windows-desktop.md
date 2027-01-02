@@ -91,8 +91,10 @@ is bought.
 - The `.exe` is in use while a run goes on, also with the window closed. Installing or
   removing RobotRun then asks first, and stops the run if you go on. The next RobotRun
   shows that run as interrupted.
-- A program that a test starts and that leaves the job (`CREATE_BREAKAWAY_FROM_JOB`)
-  outlives the run, as one that calls `setsid` does on Linux.
+- Nothing a test starts outlives the run. On Linux a program can, with `setsid`. The job
+  could allow it too, but then every program that Git's `bash` starts would leave the job
+  unasked and go on after a stop. So Windows refuses to start a program that asks to
+  leave (`CREATE_BREAKAWAY_FROM_JOB`), with "access denied".
 - If RobotRun itself was started in a job that allows no breakaway (some terminals and
   remote tools do this), a run ends when that job does.
 - A command line on Windows holds 32,767 characters, so large selections move to an

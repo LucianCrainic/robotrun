@@ -735,7 +735,8 @@ mod tests {
     fn a_new_sort_keeps_expansion_and_the_same_sort_rebuilds_nothing() {
         let project = sortable();
         let mut tree = tree(&project);
-        tree.set_expanded("dir:/p/a", false);
+        let folder = Path::new("/p").join("a");
+        tree.set_expanded(&format!("dir:{}", folder.display()), false);
         tree.set_expanded("suite:/p/T2.robot", false);
         let expanded = tree.expanded().clone();
         let generation = tree.generation();

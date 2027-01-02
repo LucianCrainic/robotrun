@@ -34,9 +34,9 @@ use windows_sys::Win32::{
         },
         IO::OVERLAPPED,
         JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JobObjectExtendedLimitInformation, SetInformationJobObject,
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
         },
         Threading::{
             CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, GetCurrentProcess, GetProcessTimes,
@@ -140,8 +140,9 @@ pub(crate) fn local_time(time: libc::time_t) -> Option<libc::tm> {
     (unsafe { libc::localtime_s(&mut tm, &time) } == 0).then_some(tm)
 }
 
-/// A job that ends its processes when its last handle closes. A program that
-/// asks to leave it can, as `setsid` leaves a process group.
+/// A job that ends its processes when its last handle closes. It lets none
+/// leave: what Git's `bash` and every other Cygwin program start would, unasked,
+/// and outlive a stopped run.
 fn job() -> io::Result<OwnedHandle> {
     // SAFETY: no name and default security; the handle is checked, then owned.
     let job = unsafe {
@@ -152,8 +153,7 @@ fn job() -> io::Result<OwnedHandle> {
         OwnedHandle::from_raw_handle(job)
     };
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags =
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     // SAFETY: `limits` is the structure this class takes, with its size.
     let set = unsafe {
         SetInformationJobObject(

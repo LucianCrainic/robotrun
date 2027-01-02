@@ -89,6 +89,8 @@ fn file(path: &Path) {
 }
 /// A venv: `pyvenv.cfg` and an interpreter.
 fn venv(root: &Path) -> PathBuf {
+    // With one kind of separator, as RobotRun finds it.
+    let root = &root.components().collect::<PathBuf>();
     fs::create_dir_all(root).unwrap();
     fs::write(root.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
     let interpreter = environments::interpreter(root);
@@ -423,10 +425,14 @@ mod probing {
         else {
             return;
         };
-        assert!(
-            !common::alive(pid),
-            "the probe process {pid} was not killed"
-        );
+        // The system takes a moment to end a killed process.
+        for _ in 0..100 {
+            if !common::alive(pid) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the probe process {pid} was not killed");
     }
 
     #[tokio::test]

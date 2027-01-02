@@ -265,7 +265,10 @@ pub async fn start(plan: ExecutionPlan) -> Result<RunHandle> {
     manifest.write(&dir)?;
     let console = |name: &str| {
         std::fs::OpenOptions::new()
-            .append(true)
+            .write(true)
+            // Git's `bash` on Windows, and every Cygwin program, takes a file it
+            // may only append to for one it cannot write.
+            .append(cfg!(unix))
             .create_new(true)
             .open(dir.join(name))
             .with_context(|| format!("Cannot create {}", dir.join(name).display()))

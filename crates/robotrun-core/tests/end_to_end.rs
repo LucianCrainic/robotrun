@@ -15,6 +15,9 @@ use std::{
 };
 use tokio::sync::mpsc::Receiver;
 
+// On Windows this also lets the test program lead the runs it starts.
+mod common;
+
 fn demo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/demo")
 }
@@ -190,7 +193,7 @@ async fn a_project_opened_above_its_suites_runs_from_them_and_keeps_every_identi
         "--name".into(),
         "Repo.Examples.Demo".into(),
         "--".into(),
-        root.join("examples/demo").to_str().unwrap().into(),
+        root.join("examples").join("demo").to_str().unwrap().into(),
     ]));
     let live: std::collections::HashSet<_> = (seen.iter())
         .filter_map(|effect| match effect {

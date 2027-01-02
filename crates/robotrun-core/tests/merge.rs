@@ -25,6 +25,9 @@ use std::{
 };
 use tokio::sync::mpsc::Receiver;
 
+// On Windows this also lets the test program lead the runs it starts.
+mod common;
+
 const SUITE: &str = "*** Test Cases ***
 Flaky
     Should Be Equal    ${FLAKY}    pass
