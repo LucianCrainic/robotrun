@@ -95,6 +95,7 @@ refused with a notice and the layer is kept.
    is the selected environment and its `bin` goes first on `PATH` (after the
    overrides), and the options that select tests or place output (`--outputdir`,
    `--test`, `--parseinclude`, `--name`, …) cannot be overridden.
+   `core::robot_options` lists every option of `robot` and which of them these are.
 
 How each kind merges follows Robot's own rules, not one generic layer:
 
@@ -126,8 +127,8 @@ project, not RobotRun's own environment, not a shell file.
 sidecar's `command` and in the live run manifest. Persistent override values have to
 be stored to be applied; the state file is written with mode `0600`.
 
-Both front ends edit both layers with the same commands: the GUI in Settings → Run
-environment, the TUI in its run environment editor (`E`, `app/overrides.rs` and
+Both front ends edit both layers with the same commands: the GUI in Settings → Robot
+options and Environment variables, the TUI in its run environment editor (`E`, `app/overrides.rs` and
 `ui/overrides.rs`). The TUI sends a whole layer per change, as the GUI does, and checks
 it with `Overrides::validate` first, so a refused value keeps its text field open with
 the reason. It never draws a sensitive value: the field is masked while typing, and an

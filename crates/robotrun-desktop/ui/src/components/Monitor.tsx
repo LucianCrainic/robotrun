@@ -4,18 +4,18 @@
 // now, the failures as they land, and the pace of the run over time.
 //
 // Open it with the title bar's monitor button, `M`, or `#monitor` in the URL
-// (a second browser window on a wall screen). Esc leaves, F goes full screen.
-// It keeps the screen awake while open, where the browser allows it.
+// (a second browser window on a wall screen). Esc leaves. It fills the window,
+// which the title bar's button or F makes full screen. It keeps the screen awake while open, where the browser allows it.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Expand, Minimize, Settings, X } from "lucide-react";
+import { Settings, X } from "lucide-react";
 import { Logo } from "./Logo";
 import type { ProjectView, Sections } from "../protocol";
-import { elapsedMs, estimate, familiesOf, finishes, phase, type Finish, useNow, useTiles } from "../derive";
-import { clock, coarse, frontDialog, plural, setView, toast, useStore } from "../store";
+import { elapsedMs, familiesOf, finishes, phase, type Finish, useNow, useTiles } from "../derive";
+import { clock, coarse, frontDialog, plural, setView, useStore } from "../store";
 import { MONITOR_STRIP, setPrefs, usePrefs } from "../prefs";
-import { errorText, fullscreenState, onFullscreenChange, setFullscreen as setWindowFullscreen } from "../desktop";
-import { perMinuteLabel, Slowest, Stats, Suites, Trend } from "./MonitorInsights";
+import { perMinuteNumber, Slowest, Stats, Suites, Trend } from "./MonitorInsights";
 import { type HeatGroup, HeatMap } from "./HeatMap";
+import { ProgressBar } from "./ProgressBar";
 import { TestTip } from "./TestTip";
 
 export function Monitor() {
@@ -27,7 +27,6 @@ export function Monitor() {
   const now = useNow(true, 1000);
   const run = s.run;
   const elapsed = elapsedMs(s, now);
-  const eta = estimate(s, elapsed, now);
   const { role, text } = phase(s);
   const done = run.passed + run.failed + run.skipped;
   const total = run.planned;
@@ -41,36 +40,8 @@ export function Monitor() {
   const strip = MONITOR_STRIP.some((card) => cards[card]);
   const decided = run.passed + run.failed;
   const timeline = useMemo(() => finishes(s), [s.timeline, s.results, s.run.viewedId, s.run.active, s.run.viewingActive]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [fullscreen, setFullscreen] = useState(false);
   const idleCursor = useIdleCursor();
   useWakeLock(wakeLock);
-
-  const changeFullscreen = (next: boolean) => {
-    setWindowFullscreen(next)
-      .then(() => setFullscreen(next))
-      .catch((error: unknown) => toast(`Could not ${next ? "enter" : "leave"} full screen: ${errorText(error)}`, true));
-  };
-  const closeMonitor = () => {
-    if (fullscreen) changeFullscreen(false);
-    setView({ monitor: false });
-  };
-
-  // Follow full screen entered or left outside the monitor (the browser's
-  // Escape, the window manager).
-  useEffect(() => {
-    let active = true;
-    const sync = () => {
-      fullscreenState()
-        .then((value) => active && setFullscreen(value))
-        .catch(() => {});
-    };
-    const stop = onFullscreenChange(sync);
-    sync();
-    return () => {
-      active = false;
-      stop();
-    };
-  }, []);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -78,15 +49,13 @@ export function Monitor() {
       if (event.defaultPrevented || useStore.getState().settings || frontDialog(useStore.getState())) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key === "Escape") {
-        // The desktop app's window leaves full screen first, as a browser does.
         event.preventDefault();
-        if (fullscreen) changeFullscreen(false);
-        else closeMonitor();
-      } else if (event.key.toLowerCase() === "f") changeFullscreen(!fullscreen);
+        setView({ monitor: false });
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [fullscreen]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []);
 
   const runningTest = run.active ? s.statuses.running : null;
   const title = (() => {
@@ -131,13 +100,10 @@ export function Monitor() {
         </div>
         <div className="spacer" />
         <div className="mon-clock">{clock(now, true)}</div>
-        <button className="icon-btn" title={fullscreen ? "Leave full screen (F)" : "Full screen (F)"} onClick={() => changeFullscreen(!fullscreen)}>
-          {fullscreen ? <Minimize size={16} /> : <Expand size={16} />}
-        </button>
         <button className="icon-btn" title="Monitor settings" aria-label="Monitor settings" onClick={() => setView({ settings: true, settingsSection: "monitor" })}>
           <Settings size={16} />
         </button>
-        <button className="icon-btn" title="Close monitor (Esc)" onClick={closeMonitor}>
+        <button className="icon-btn" title="Close monitor (Esc)" onClick={() => setView({ monitor: false })}>
           <X size={16} />
         </button>
       </header>
@@ -163,23 +129,9 @@ export function Monitor() {
           <Big role="skip" label="Skipped" value={run.skipped} />
           <Big role="idle" label="Remaining" value={Math.max(0, total - done)} />
           <Big role="running" label={run.active ? "Elapsed" : "Duration"} value={coarse(elapsed)} />
-          <Big
-            role="running"
-            label={eta ? `Ends ≈ ${clock(eta.at)}` : "Pace"}
-            value={eta ? coarse(eta.left) : rate(timeline, elapsed)}
-            caption={eta ? `${perMinuteLabel(eta.perMinute)}` : undefined}
-          />
+          <Big role="running" label="Pace /min" value={rate(timeline, elapsed)} />
         </div>
-        <div className="mon-progress">
-          {total > 0 && (
-            <>
-              <div className="role-pass role-dot" style={{ width: `${(run.passed / total) * 100}%` }} />
-              <div className="role-fail role-dot" style={{ width: `${(run.failed / total) * 100}%` }} />
-              <div className="role-skip role-dot" style={{ width: `${(run.skipped / total) * 100}%` }} />
-              {run.active && <div className="edge" />}
-            </>
-          )}
-        </div>
+        <ProgressBar run={run} className="mon-progress" />
       </section>
 
       <main className={`mon-body ${side ? "" : "solo"}`}>
@@ -233,10 +185,10 @@ export function Monitor() {
 
 function rate(timeline: Finish[], elapsed: number) {
   if (timeline.length < 2 || elapsed <= 0) return "—";
-  return perMinuteLabel((timeline.length / elapsed) * 60_000);
+  return perMinuteNumber((timeline.length / elapsed) * 60_000);
 }
 
-function Big(props: { role: string; label: string; value: number | string; caption?: string; loud?: boolean }) {
+function Big(props: { role: string; label: string; value: number | string; loud?: boolean }) {
   return (
     <div className={`mon-kpi role-${props.role} ${props.loud ? "loud" : ""} ${props.value === 0 ? "zero" : ""}`}>
       <div className="mon-kpi-label">
@@ -244,7 +196,6 @@ function Big(props: { role: string; label: string; value: number | string; capti
         {props.label}
       </div>
       <div className="mon-kpi-value">{props.value}</div>
-      {props.caption && <div className="mon-kpi-caption">{props.caption}</div>}
     </div>
   );
 }

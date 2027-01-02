@@ -9,7 +9,8 @@ import { keyLabel } from "../../keys";
 import { usePrefs } from "../../prefs";
 import { setView, useStore } from "../../store";
 import { ErrorBoundary } from "../ErrorBoundary";
-import { Section } from "./controls";
+import { optionId, optionMatches } from "../RobotOptions";
+import { Row, Section } from "./controls";
 import { Page, SettingRow } from "./pages";
 import { NAV, searchSettings, type SectionId, SECTIONS, sectionOf } from "./registry";
 import { discardDraft, draftUnsaved, useThemeDraft } from "./Themes";
@@ -174,7 +175,10 @@ function Results({ query, onShow }: { query: string; onShow: (section: SectionId
   const prefs = usePrefs();
   const configured = useStore((s) => s.configured);
   const found = searchSettings(query).filter(([, s]) => !s.when || s.when({ prefs, configured }));
-  if (found.length === 0) {
+  // Robot's options are the host's: found by name, changed on their page.
+  const options = useStore((s) => s.s?.overrides.settings);
+  const foundOptions = configured ? (options ?? []).filter((row) => optionMatches(row, query.trim(), false)) : [];
+  if (found.length + foundOptions.length === 0) {
     return (
       <div className="empty" role="status">
         <SearchX size={26} />
@@ -202,6 +206,17 @@ function Results({ query, onShow }: { query: string; onShow: (section: SectionId
           ))}
         </Section>
       ))}
+      {foundOptions.length > 0 && (
+        <Section title={SECTIONS.robot.title}>
+          {foundOptions.map((row) => (
+            <Row key={row.key} label={row.label} tag={row.option} hint={row.help}>
+              <button className="btn sm" aria-label={`Open ${row.label}`} onClick={() => onShow("robot", optionId(row.key))}>
+                Open <ArrowRight size={13} />
+              </button>
+            </Row>
+          ))}
+        </Section>
+      )}
     </div>
   );
 }

@@ -21,6 +21,7 @@ import {
   SlidersHorizontal,
   Sun,
   Type,
+  Variable,
   Volume2,
   Wrench,
 } from "lucide-react";
@@ -41,8 +42,10 @@ import {
 import { playRunSound } from "../../sound";
 import { command, setView, useStore } from "../../store";
 import type { ThemeKind } from "../../themes/themes";
+import { Select } from "../Menu";
+import { ResultsFolder } from "../ResultsFolder";
 import { attemptsLabel } from "../Toolbar";
-import { FontField, NumberField, type Options, Segmented, Select, Switch } from "./controls";
+import { FontField, NumberField, type Options, Segmented, Switch } from "./controls";
 
 export type SectionId =
   | "appearance"
@@ -51,6 +54,7 @@ export type SectionId =
   | "explorer"
   | "runs"
   | "environment"
+  | "robot"
   | "monitor"
   | "notifications"
   | "shortcuts"
@@ -68,7 +72,8 @@ export const SECTIONS: Record<SectionId, SectionInfo> = {
   layout: { title: "Layout", about: "Which panes show around the tabs, and where.", Icon: LayoutDashboard },
   explorer: { title: "Explorer & map", about: "How tests are listed, and how the test map draws them.", Icon: FolderTree },
   runs: { title: "Runs & console", about: "What happens before, during and after a run.", Icon: Play },
-  environment: { title: "Run environment", about: "Environment variables and Robot Framework options for your runs.", Icon: SlidersHorizontal },
+  environment: { title: "Environment variables", about: "What the environment of your runs has, on top of your own.", Icon: Variable },
+  robot: { title: "Robot options", about: "Every option of the robot command, and what it does. Set the ones you need.", Icon: SlidersHorizontal },
   monitor: { title: "Monitor", about: "The full-window live dashboard for long runs.", Icon: MonitorPlay },
   notifications: { title: "Notifications", about: "How RobotRun tells you what happened.", Icon: Bell },
   shortcuts: { title: "Shortcuts", about: "What the keyboard does.", Icon: Keyboard },
@@ -77,7 +82,7 @@ export const SECTIONS: Record<SectionId, SectionInfo> = {
 
 export const NAV: { title: string; sections: SectionId[] }[] = [
   { title: "Interface", sections: ["appearance", "text", "layout"] },
-  { title: "Tests", sections: ["explorer", "runs", "environment", "monitor", "notifications"] },
+  { title: "Tests", sections: ["explorer", "runs", "robot", "environment", "monitor", "notifications"] },
   { title: "RobotRun", sections: ["shortcuts", "advanced"] },
 ];
 
@@ -515,9 +520,18 @@ export const SETTINGS: Record<string, Setting> = {
     when: ({ configured }) => configured,
     Control: PythonControl,
   },
+  resultsFolder: {
+    section: "runs",
+    group: "This test suite",
+    label: "Results folder",
+    hint: "Each run gets its own folder here, with output.xml, log.html and report.html. History shows the runs of this folder. Kept with the suite and shared with the terminal UI.",
+    keywords: "output directory path outputdir history save where location robotrun",
+    when: ({ configured }) => configured,
+    Control: ResultsFolder,
+  },
 
   envVariables: { section: "environment", label: "Environment variables", hint: "Set, change or unset variables for the next run or every run.", keywords: "env path secret override", custom: true },
-  robotOptions: { section: "environment", label: "Robot Framework options", hint: "Variables, log level, titles, tags, Python path, listeners.", keywords: "loglevel include exclude pythonpath listener arguments splitlog report override", custom: true },
+  robotOptions: { section: "robot", label: "Robot Framework options", hint: "Every option of the robot command, for the next run or every run.", keywords: "loglevel include exclude pythonpath listener arguments splitlog report override", custom: true },
 
   wakeLock: {
     section: "monitor",

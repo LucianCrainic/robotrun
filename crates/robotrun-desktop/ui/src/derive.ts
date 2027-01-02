@@ -174,12 +174,3 @@ export function finishes(s: Sections): Finish[] {
   }
   return out.sort((a, b) => a.at - b.at);
 }
-
-/** Wall-clock time the run is expected to end, from its pace so far. */
-export function estimate(s: Sections, elapsed: number, now: number) {
-  const done = s.run.passed + s.run.failed + s.run.skipped;
-  const remaining = Math.max(0, s.run.planned - done);
-  if (!s.run.active || done === 0 || remaining === 0 || elapsed <= 0) return null;
-  const left = (elapsed / done) * remaining;
-  return { left, at: now + left, perMinute: (done / elapsed) * 60_000 };
-}

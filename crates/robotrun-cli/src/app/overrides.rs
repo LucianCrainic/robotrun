@@ -10,8 +10,11 @@ use super::App;
 use crate::ui::keymap::Action;
 use crossterm::event::{KeyCode, KeyEvent};
 use robotrun_core::{
-    overrides::{EnvEntry, MASK, Origin, OverrideScope, Overrides, SettingRow, is_sensitive},
+    overrides::{
+        EnvEntry, MASK, OFF, ON, Origin, OverrideScope, Overrides, SettingRow, is_sensitive,
+    },
     protocol::Command,
+    robot_options::{self, Kind, OUTPUT_DIR},
 };
 
 /// The editor's view state.
@@ -23,7 +26,8 @@ pub struct OverridesView {
     pub cursor: usize,
     /// First row drawn; the renderer keeps the cursor in view.
     pub offset: usize,
-    /// Narrows the variables (Robot and environment) by name or value.
+    /// Narrows the options by name or description, and the variables by name
+    /// or value.
     pub query: String,
     /// Only rows an override layer changes.
     pub only_overridden: bool,
@@ -45,10 +49,12 @@ pub struct OverrideInput {
 /// What a text field sets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
-    /// The variable filter (`/`): changes as it is typed.
+    /// The filter (`/`): changes as it is typed.
     Search,
     /// A Robot setting of `settings`, by key; a list is shell words.
     Setting(&'static str),
+    /// Where the project's runs are kept, whichever layer is edited.
+    ResultsDir,
     Variable(String),
     /// `NAME=value` (or `NAME:value`).
     NewVariable,
@@ -66,7 +72,7 @@ impl OverrideInput {
             Target::NewVariable | Target::NewEnv => {
                 split_assignment(&self.text).is_some_and(|(name, _)| is_sensitive(name))
             }
-            Target::Search | Target::Setting(_) => false,
+            Target::Search | Target::Setting(_) | Target::ResultsDir => false,
         }
     }
     /// The field as drawn: a secret's value as bullets, its name kept.
@@ -87,7 +93,10 @@ impl OverrideInput {
     pub fn prompt(&self) -> String {
         match &self.target {
             Target::Search => "filter".into(),
-            Target::Setting(key) => setting_label(key).into(),
+            Target::Setting(key) => robot_options::by_key(key)
+                .map_or("Setting", |option| option.label)
+                .into(),
+            Target::ResultsDir => "Results folder".into(),
             Target::Variable(name) => format!("Robot variable {name}"),
             Target::NewVariable => "Robot variable".into(),
             Target::Env(name) => format!("${name}"),
@@ -158,22 +167,6 @@ impl Row {
             Row::Variable(row) => row.persistent.is_some() || row.run.is_some(),
             Row::Env(entry) => entry.persistent.is_some() || entry.run.is_some(),
         }
-    }
-}
-
-/// The label of a setting key, as `overrides::settings` names it.
-fn setting_label(key: &str) -> &'static str {
-    match key {
-        "loglevel" => "Log level",
-        "logTitle" => "Log title",
-        "reportTitle" => "Report title",
-        "splitLog" => "Split log",
-        "include" => "Include tags",
-        "exclude" => "Exclude tags",
-        "pythonpath" => "Python paths",
-        "listeners" => "Listeners",
-        "extraArgs" => "Other Robot options",
-        _ => "Setting",
     }
 }
 
@@ -260,29 +253,7 @@ pub fn split_words(line: &str) -> Result<Vec<String>, String> {
     Ok(words)
 }
 
-/// A scalar setting of `layer`, by key.
-fn scalar<'a>(layer: &'a mut Overrides, key: &str) -> Option<&'a mut Option<String>> {
-    match key {
-        "loglevel" => Some(&mut layer.loglevel),
-        "logTitle" => Some(&mut layer.log_title),
-        "reportTitle" => Some(&mut layer.report_title),
-        _ => None,
-    }
-}
-/// A list setting of `layer`, by key.
-fn list<'a>(layer: &'a mut Overrides, key: &str) -> Option<&'a mut Vec<String>> {
-    match key {
-        "include" => Some(&mut layer.include),
-        "exclude" => Some(&mut layer.exclude),
-        "pythonpath" => Some(&mut layer.pythonpath),
-        "listeners" => Some(&mut layer.listeners),
-        "extraArgs" => Some(&mut layer.extra_args),
-        _ => None,
-    }
-}
-
-/// Every row, by section, narrowed by `query` (variables only) and
-/// `only_overridden`.
+/// Every row, by section, narrowed by `query` and `only_overridden`.
 pub fn rows(
     settings: Vec<SettingRow>,
     persistent: &Overrides,
@@ -304,7 +275,13 @@ pub fn rows(
             base_variables = row.base;
             continue;
         }
-        rows.push(Row::Setting(row));
+        if query.is_empty()
+            || [row.label, &row.option, row.help]
+                .iter()
+                .any(|text| text.to_lowercase().contains(&query))
+        {
+            rows.push(Row::Setting(row));
+        }
     }
     // Robot variables by name: the configuration's (masked), then the layers'.
     let mut variables: Vec<VariableRow> = vec![];
@@ -483,16 +460,28 @@ impl App {
                 self.start_input(target, String::new());
             }
             Action::OverridesEdit => match &row {
-                // A switch: this layer's value cycles unset → on → off.
-                Some(Row::Setting(setting)) if setting.key == "splitLog" => {
-                    let mut layer = self.session.overrides(scope).clone();
-                    layer.split_log = match layer.split_log {
-                        None => Some(true),
-                        Some(true) => Some(false),
-                        Some(false) => None,
-                    };
-                    commands.push(set(scope, layer));
+                Some(Row::Setting(setting)) if setting.key == OUTPUT_DIR => {
+                    let text = setting.effective.first().cloned().unwrap_or_default();
+                    self.start_input(Target::ResultsDir, text);
                 }
+                // A switch: this layer's value cycles unset → on → off.
+                Some(Row::Setting(setting)) if setting.kind == Kind::Flag => {
+                    let layer = match scope {
+                        OverrideScope::Run => &setting.run,
+                        OverrideScope::Persistent => &setting.persistent,
+                    };
+                    let next = match layer.first().map(String::as_str) {
+                        None => Some(ON),
+                        Some(ON) => Some(OFF),
+                        Some(_) => None,
+                    };
+                    commands.extend(self.set_option(setting.key, next.map(str::to_owned)));
+                }
+                Some(Row::Setting(SettingRow {
+                    option,
+                    kind: Kind::Managed(why),
+                    ..
+                })) => self.toast_error(format!("RobotRun manages {option}. {why}")),
                 Some(Row::Setting(setting)) => {
                     let layer = match scope {
                         OverrideScope::Run => &setting.run,
@@ -543,14 +532,11 @@ impl App {
             Action::OverridesReset => {
                 let mut layer = self.session.overrides(scope).clone();
                 match &row {
+                    Some(Row::Setting(setting)) if setting.key == OUTPUT_DIR => {
+                        commands.push(Command::SetResultsDir { dir: None });
+                    }
                     Some(Row::Setting(setting)) => {
-                        if setting.key == "splitLog" {
-                            layer.split_log = None;
-                        } else if let Some(value) = scalar(&mut layer, setting.key) {
-                            *value = None;
-                        } else if let Some(items) = list(&mut layer, setting.key) {
-                            items.clear();
-                        }
+                        commands.extend(self.set_option(setting.key, None));
                     }
                     Some(Row::Variable(variable)) => {
                         layer.variables.remove(&variable.name);
@@ -573,6 +559,15 @@ impl App {
             view.cursor = cursor;
         }
         commands
+    }
+
+    /// Put `values` in the edited layer for the option `key`.
+    fn set_option(&self, key: &str, values: impl IntoIterator<Item = String>) -> Option<Command> {
+        let scope = self.overrides.as_ref()?.scope;
+        let mut layer = self.session.overrides(scope).clone();
+        let values = values.into_iter().collect();
+        layer.set_values(robot_options::by_key(key)?, values);
+        (&layer != self.session.overrides(scope)).then(|| set(scope, layer))
     }
 
     fn start_input(&mut self, target: Target, text: String) {
@@ -625,6 +620,11 @@ impl App {
                     view.input = None;
                     return vec![];
                 }
+                if input.target == Target::ResultsDir {
+                    view.input = None;
+                    let dir = Some(input.text.trim().to_owned()).filter(|dir| !dir.is_empty());
+                    return vec![Command::SetResultsDir { dir }];
+                }
                 match self.applied(&input, scope) {
                     Ok(layer) => {
                         if let Some(view) = &mut self.overrides {
@@ -655,14 +655,21 @@ impl App {
         let mut layer = self.session.overrides(scope).clone();
         let text = input.text.as_str();
         match &input.target {
-            Target::Search => {}
+            Target::Search | Target::ResultsDir => {}
             Target::Setting(key) => {
-                if let Some(value) = scalar(&mut layer, key) {
-                    let text = text.trim();
-                    *value = (!text.is_empty()).then(|| text.to_owned());
-                } else if let Some(items) = list(&mut layer, key) {
-                    *items = split_words(text)?;
-                }
+                let Some(option) = robot_options::by_key(key) else {
+                    return Ok(layer);
+                };
+                let text = text.trim();
+                let values = if option.kind == Kind::List {
+                    split_words(text)?
+                } else {
+                    (!text.is_empty())
+                        .then(|| text.to_owned())
+                        .into_iter()
+                        .collect()
+                };
+                layer.set_values(option, values);
             }
             // An empty value removes this layer's override.
             Target::Variable(name) => {
@@ -931,17 +938,71 @@ mod tests {
     }
 
     #[test]
-    fn the_filter_narrows_the_variables_only() {
+    fn the_filter_narrows_the_options_and_the_variables() {
         let (_directory, mut app) = small();
         press(&mut app, KeyCode::Char('E'));
         press(&mut app, KeyCode::Char('/'));
         typing(&mut app, "zz-no-such-variable");
-        let rows = app.override_rows();
-        assert!(rows.iter().all(|row| row.section() == Section::Settings));
-        assert_eq!(rows.len(), 9);
+        assert!(app.override_rows().is_empty());
         // Esc clears it.
         press(&mut app, KeyCode::Esc);
-        assert!(app.override_rows().len() > 9);
+        assert!(app.override_rows().len() > 50);
+        // An option is found by the name Robot gives it too.
+        press(&mut app, KeyCode::Char('/'));
+        typing(&mut app, "--dryrun");
+        let rows = app.override_rows();
+        assert!(matches!(&rows[..], [Row::Setting(row)] if row.label == "Dry run"));
+    }
+
+    #[test]
+    fn every_robot_option_is_listed_with_what_it_does() {
+        let (_directory, mut app) = small();
+        press(&mut app, KeyCode::Char('E'));
+        to_setting(&mut app, "Dry run");
+        let drawn = screen(&mut app, 120, 35);
+        assert!(drawn.contains("--dryrun"), "{drawn}");
+        assert!(
+            drawn.contains("without running library keywords"),
+            "{drawn}"
+        );
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(run_layer(&app).options["dryrun"], ["on"]);
+        press(&mut app, KeyCode::Char('x'));
+        assert!(run_layer(&app).is_empty());
+        // One that RobotRun manages says why, and opens no field.
+        to_setting(&mut app, "Pre-run modifiers");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.notice.contains("--prerunmodifier"), "{}", app.notice);
+        assert!(app.overrides.as_ref().unwrap().input.is_none());
+        assert!(run_layer(&app).is_empty());
+    }
+
+    #[test]
+    fn the_results_folder_is_changed_for_the_project() {
+        let (_directory, mut app) = small();
+        press(&mut app, KeyCode::Char('E'));
+        to_setting(&mut app, "Results folder");
+        press(&mut app, KeyCode::Enter);
+        for _ in 0..500 {
+            press(&mut app, KeyCode::Backspace);
+        }
+        typing(&mut app, "results");
+        let effects = app.key(KeyEvent::from(KeyCode::Enter), Instant::now());
+        assert!(
+            matches!(&effects[..], [Effect::ResolveResultsDir { dir, .. }] if dir == "results"),
+            "{effects:?}"
+        );
+        app.handle(
+            CoreEvent::ResultsDirResolved {
+                dir: "results".into(),
+                result: Ok("/work/results".into()),
+            },
+            Instant::now(),
+        );
+        assert!(screen(&mut app, 120, 35).contains("/work/results"));
+        // `x` goes back to the configuration's.
+        press(&mut app, KeyCode::Char('x'));
+        assert_eq!(app.session.results_dir().1, None);
     }
 
     #[test]

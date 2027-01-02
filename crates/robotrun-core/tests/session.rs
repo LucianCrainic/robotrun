@@ -569,6 +569,42 @@ fn console_progress_marks_live_status_and_running_test_then_flashes() {
 }
 
 #[test]
+fn the_progress_bar_keeps_a_failure_where_it_happened() {
+    use Status::{Fail as F, Pass as P, Skip as S};
+    let (_directory, mut s) = small();
+    start_node(&mut s, "sub/");
+    assert_eq!(s.progress_cells(6), []);
+    let line = |test: &str, status: &str| format!("{test} | {status} |");
+    console(&mut s, false, &SUITE_HEADER);
+    console(&mut s, false, &[&line("Test 0", "PASS")]);
+    console(&mut s, false, &[&line("Test 1", "FAIL")]);
+    assert_eq!(s.progress_cells(6), [P, P, F, F]);
+    // Three tests in two cells: the failure shows, and the bar is not full.
+    assert_eq!(s.progress_cells(2), [P]);
+    console(&mut s, false, &[&line("Test 2", "PASS")]);
+    assert_eq!(s.progress_cells(6), [P, P, F, F, P, P]);
+    assert_eq!(s.progress_cells(2), [P, F]);
+    assert_eq!(s.progress_cells(0), []);
+    // As in output.xml once the run ended.
+    let tests = [("Test 0", S), ("Test 1", F), ("Test 2", P)];
+    ev(
+        &mut s,
+        CoreEvent::Finished {
+            code: Some(1),
+            cancelled: false,
+            elapsed: Duration::from_secs(1),
+            results: Ok(RunResults {
+                tests: (tests.iter())
+                    .map(|(name, status)| result(&format!("Project.Suite.{name}"), *status))
+                    .collect(),
+                ..Default::default()
+            }),
+        },
+    );
+    assert_eq!(s.progress_cells(3), [S, F, P]);
+}
+
+#[test]
 fn result_association_requires_a_unique_source_identity() {
     let directory = tempfile::tempdir().unwrap();
     let root = robotrun_core::dirs::canonicalize(directory.path()).unwrap();

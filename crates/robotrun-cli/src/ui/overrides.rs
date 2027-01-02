@@ -11,7 +11,10 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Clear, Paragraph, Wrap},
 };
-use robotrun_core::overrides::{Origin, OverrideScope};
+use robotrun_core::{
+    overrides::{OFF, Origin, OverrideScope},
+    robot_options::Kind,
+};
 use std::time::{Duration, UNIX_EPOCH};
 
 /// Where a value comes from, as a short label and its color.
@@ -47,9 +50,9 @@ fn cells(row: &Row, scope: OverrideScope) -> Cells {
             } else {
                 Some(setting.effective.join(" "))
             };
-            // Robot's own default (split log off) is not the configuration's.
+            // Robot's own default (a flag that is off) is not the configuration's.
             let default =
-                setting.base.is_empty() || (setting.key == "splitLog" && setting.base == ["off"]);
+                setting.base.is_empty() || (setting.kind == Kind::Flag && setting.base == [OFF]);
             let from = if !setting.run.is_empty() {
                 Some(origin(Origin::Run))
             } else if !setting.persistent.is_empty() {
@@ -59,9 +62,10 @@ fn cells(row: &Row, scope: OverrideScope) -> Cells {
             } else {
                 None
             };
+            let managed = matches!(setting.kind, Kind::Managed(_)) && value.is_none();
             Cells {
                 name: setting.label.to_owned(),
-                value,
+                value: value.or_else(|| managed.then(|| "set by RobotRun".to_owned())),
                 from,
                 mine: mine_of(!setting.persistent.is_empty(), !setting.run.is_empty()),
             }
@@ -86,6 +90,23 @@ fn cells(row: &Row, scope: OverrideScope) -> Cells {
             mine: mine_of(entry.persistent.is_some(), entry.run.is_some()),
         },
     }
+}
+
+/// What an option does, for the lines above `layers`.
+fn help(row: &Row) -> Option<String> {
+    let Row::Setting(setting) = row else {
+        return None;
+    };
+    let more = match setting.kind {
+        Kind::Managed(why) => format!(" {why}"),
+        Kind::Choice(choices) => format!(" One of {}.", choices.join(", ")),
+        _ => String::new(),
+    };
+    Some(
+        format!("{} {}{more}", setting.option, setting.help)
+            .trim()
+            .to_owned(),
+    )
 }
 
 /// What each layer says about the cursor's row, for the line below the list.
@@ -150,6 +171,9 @@ fn layers(row: &Row) -> String {
     }
     parts.join(" · ")
 }
+
+/// Lines kept for an option's description.
+const HELP_LINES: usize = 3;
 
 /// Columns `text` takes.
 fn columns(text: &str) -> usize {
@@ -244,6 +268,16 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let mut bottom: Vec<Line<'static>> = vec![];
     let cursor = view.cursor.min(rows.len().saturating_sub(1));
     if let Some(row) = rows.get(cursor) {
+        // As many lines for a short description as for a long one: the list
+        // above stays where it is as the cursor moves.
+        let height = if roomy { HELP_LINES } else { 1 };
+        let mut lines = super::source::wrap(&help(row).unwrap_or_default(), width);
+        lines.resize(height, String::new());
+        bottom.extend(
+            lines
+                .into_iter()
+                .map(|line| Line::styled(line, theme::text())),
+        );
         bottom.push(Line::styled(
             chrome::truncate(&layers(row), width),
             theme::dim(),
@@ -264,7 +298,7 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     let value_width = width.saturating_sub(name_width + origin_width + 6);
     let heading = |of: Section| {
         let mut spans = vec![Span::styled(of.title(), theme::bold(theme::MUTED))];
-        if of != Section::Settings && !view.query.is_empty() {
+        if !view.query.is_empty() {
             spans.push(Span::styled(
                 format!("  filter: {}", view.query),
                 theme::dim(),
@@ -282,12 +316,19 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         }
         items.push((None, heading(of)));
         let mut any = false;
+        let mut group = "";
         for (index, row) in rows
             .iter()
             .enumerate()
             .filter(|(_, row)| row.section() == of)
         {
             any = true;
+            if let Row::Setting(setting) = row
+                && setting.group != group
+            {
+                group = setting.group;
+                items.push((None, Line::styled(format!("  {group}"), theme::muted())));
+            }
             let cells = cells(row, scope);
             let marker = if cells.mine {
                 Span::styled(" ●", theme::fg(theme::accent_color()))
@@ -401,8 +442,9 @@ fn input_lines(input: &OverrideInput, width: usize) -> Vec<Line<'static>> {
                 crate::app::overrides::Target::Setting(_) => {
                     "Empty clears this layer's value · lists are words: quote one with spaces"
                 }
-                crate::app::overrides::Target::Search => {
-                    "Narrows the Robot and environment variables"
+                crate::app::overrides::Target::Search => "Narrows the options and the variables",
+                crate::app::overrides::Target::ResultsDir => {
+                    "Every run of the project gets a new folder in it · empty: the configuration's"
                 }
                 crate::app::overrides::Target::NewVariable
                 | crate::app::overrides::Target::NewEnv => {

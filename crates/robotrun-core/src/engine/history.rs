@@ -1,4 +1,4 @@
-//! History effects: `ScanHistory`, `LoadRun`, `RecordRun`, `UpdateRunMeta`,
+//! History effects: `ScanHistory`, `ResolveResultsDir`, `LoadRun`, `RecordRun`, `UpdateRunMeta`,
 //! `DeleteRuns` (ADR 0002 D5). The engine stamps the wall-clock start of
 //! `RecordRun`; `Session` never reads the clock.
 //!
@@ -10,6 +10,8 @@
 //! back what that later write left).
 use super::Job;
 use crate::{
+    config::resolve_history_dir,
+    dirs::Dirs,
     execution::{live, results},
     history::{self, HistoryEntry, RunMeta, SIDECAR_FORMAT},
     protocol::{CoreEvent, Effect},
@@ -64,6 +66,23 @@ impl History {
                 move || CoreEvent::HistoryScanned(history::scan(&dir).map_err(text)),
                 |error| CoreEvent::HistoryScanned(Err(error)),
             ),
+            Effect::ResolveResultsDir {
+                dir,
+                project_dir,
+                working_dir,
+            } => {
+                let failed_dir = dir.clone();
+                blocking(
+                    move || CoreEvent::ResultsDirResolved {
+                        result: results_dir(&dir, &project_dir, &working_dir).map_err(text),
+                        dir,
+                    },
+                    move |error| CoreEvent::ResultsDirResolved {
+                        dir: failed_dir,
+                        result: Err(error),
+                    },
+                )
+            }
             Effect::LoadRun { id, output } => {
                 let failed_id = id.clone();
                 blocking(
@@ -131,6 +150,17 @@ impl History {
             written: self.sidecars.entry(dir.to_owned()).or_default().clone(),
         }
     }
+}
+
+/// Where the results folder `dir` is. It need not exist yet, but a file in
+/// its place would only fail once a run starts.
+fn results_dir(dir: &str, project_dir: &Path, working_dir: &Path) -> Result<PathBuf> {
+    let resolved =
+        resolve_history_dir(Path::new(dir), project_dir, working_dir, &Dirs::from_env())?;
+    if let Some(file) = (resolved.ancestors()).find(|path| path.exists() && !path.is_dir()) {
+        bail!("{} is a file, not a folder", file.display());
+    }
+    Ok(resolved)
 }
 
 /// One blocking job whose panic is reported through `failed`.

@@ -9,6 +9,7 @@ use robotrun_core::{
     model::{Project, Suite, Test},
     overrides::{MASK, OverrideScope, Overrides},
     protocol::{Command, CoreEvent, Effect, Notice},
+    robot_options,
     session::{Restore, Session},
 };
 use std::{
@@ -333,6 +334,94 @@ fn invalid_overrides_change_nothing() {
         notices(&effects).as_slice(),
         [Notice::OverridesInvalid { .. }]
     ));
+}
+
+fn options(pairs: &[(&str, &[&str])]) -> Overrides {
+    let mut layer = Overrides::default();
+    for (key, values) in pairs {
+        let option = robot_options::by_key(key).unwrap();
+        layer.set_values(option, values.iter().map(|v| v.to_string()).collect());
+    }
+    layer
+}
+
+#[test]
+fn any_robot_option_reaches_the_command() {
+    let (_directory, mut s) = session();
+    let every = options(&[
+        ("dryrun", &["on"]),
+        ("exitonfailure", &["on"]),
+        ("consolewidth", &["100"]),
+        ("tagdoc", &["smoke:Fast ones"]),
+    ]);
+    let next = options(&[
+        ("dryrun", &["off"]),
+        ("consolewidth", &["120"]),
+        ("tagdoc", &["api:The API"]),
+    ]);
+    assert_eq!(saves(&set(&mut s, OverrideScope::Persistent, every)), 1);
+    set(&mut s, OverrideScope::Run, next);
+    let plan = review(&mut s);
+    let has = |flag: &str| plan.args.iter().any(|arg| arg == flag);
+    assert!(
+        has("--exitonfailure") && !has("--dryrun"),
+        "{:?}",
+        plan.args
+    );
+    // The next run's single value wins; its lists add up.
+    assert_eq!(option_values(&plan, "--consolewidth").last(), Some(&"120"));
+    assert_eq!(
+        option_values(&plan, "--tagdoc"),
+        ["smoke:Fast ones", "api:The API"]
+    );
+    let rows = s.override_settings();
+    let dryrun = rows.iter().find(|row| row.key == "dryrun").unwrap();
+    assert_eq!(
+        (&dryrun.persistent[..], &dryrun.run[..]),
+        (&["on".into()][..], &["off".into()][..])
+    );
+    assert_eq!(dryrun.effective, ["off"]);
+}
+
+#[test]
+fn values_that_would_break_the_plan_or_the_results_are_refused() {
+    let (_directory, mut s) = session();
+    for (key, value) in [
+        ("console", "MyConsole.py"),
+        ("consolewidth", "wide"),
+        ("randomize", "sometimes"),
+        ("maxerrorlines", "3"),
+        ("xunit", "output.xml"),
+        ("xunit", "LOG.HTML"),
+        ("debugfile", "../sub/suite.robot"),
+        ("debugfile", "robotrun-run"),
+        ("dryrun", "maybe"),
+    ] {
+        let effects = set(&mut s, OverrideScope::Run, options(&[(key, &[value])]));
+        assert!(
+            matches!(
+                notices(&effects).as_slice(),
+                [Notice::OverridesInvalid { .. }]
+            ),
+            "{key}={value}: {effects:?}"
+        );
+    }
+    // What RobotRun manages cannot come from an edited state file either.
+    for key in ["prerunmodifier", "outputdir", "test", "no-such-option"] {
+        let layer = Overrides {
+            options: BTreeMap::from([(key.into(), vec!["x".into()])]),
+            ..Overrides::default()
+        };
+        let effects = set(&mut s, OverrideScope::Run, layer);
+        assert!(
+            matches!(
+                notices(&effects).as_slice(),
+                [Notice::OverridesInvalid { .. }]
+            ),
+            "{key}: {effects:?}"
+        );
+    }
+    assert!(s.overrides(OverrideScope::Run).is_empty());
 }
 
 #[test]

@@ -53,3 +53,34 @@ test("the monitor's side panels keep their content in a short window", async ({ 
   );
   expect(spilling).toEqual([]);
 });
+
+test("the progress bar keeps a failure where it happened", async ({ app, page }) => {
+  app.reports({ First: "PASS", Second: "FAIL", Third: "PASS" });
+  await runAll(page);
+  await expect(page.getByText("3 of 3 tests finished")).toBeVisible();
+  const order = (bar: string) =>
+    page.locator(`${bar} > .role-dot`).evaluateAll((parts) => parts.map((part) => /role-(pass|fail|skip)/.exec(part.className)?.[1]));
+  expect(await order(".progress")).toEqual(["pass", "fail", "pass"]);
+  await page.getByTitle(/^Monitor mode/).click();
+  await expect(page.locator(".mon-progress")).toBeVisible();
+  expect(await order(".mon-progress")).toEqual(["pass", "fail", "pass"]);
+});
+
+test("the whole window goes full screen, and the monitor stays so", async ({ page }) => {
+  const isFull = () => page.evaluate(() => !!document.fullscreenElement);
+  await page.getByRole("button", { name: "Full screen", exact: true }).click();
+  await expect.poll(isFull).toBe(true);
+  await page.getByTitle(/^Monitor mode/).click();
+  await expect(page.locator(".monitor")).toBeVisible();
+  await expect(page.locator(".mon-head").getByTitle(/full screen/i)).toHaveCount(0);
+  await page.getByTitle(/^Close monitor/).click();
+  await expect(page.getByRole("button", { name: "Leave full screen" })).toBeVisible();
+  expect(await isFull()).toBe(true);
+  // A letter typed in a field is text.
+  await page.getByPlaceholder("Search tests").fill("");
+  await page.getByPlaceholder("Search tests").press("f");
+  expect(await isFull()).toBe(true);
+  await page.getByPlaceholder("Search tests").blur();
+  await page.keyboard.press("f");
+  await expect.poll(isFull).toBe(false);
+});

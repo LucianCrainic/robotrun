@@ -112,6 +112,8 @@ pub struct RunState {
     pub last_plan: Option<ExecutionPlan>,
     /// Provisional statuses read from the console during the active run.
     pub live: HashMap<String, Status>,
+    /// The statuses in `live`, in the order the tests finished.
+    finished: Vec<Status>,
     /// Test ids of the active or most recent plan.
     pub planned: HashSet<String>,
     /// Results shown before this run for tests it does not run, by test id:
@@ -162,6 +164,7 @@ impl RunState {
             result_error: None,
             last_plan: None,
             live: HashMap::new(),
+            finished: vec![],
             planned: HashSet::new(),
             carried: HashMap::new(),
             merges_reruns: false,
@@ -186,6 +189,9 @@ pub struct Restore {
     pub state_warning: Option<String>,
     /// Environment discovery to start; `None` discovers nothing.
     pub discovery: Option<DiscoveryInput>,
+    /// The project's own results folder (`ProjectState::results_dir`),
+    /// resolved; `None`: the configuration's.
+    pub results_dir: Option<PathBuf>,
     /// Startup notices to show (e.g. `ProjectConfigIgnored`).
     pub notices: Vec<Notice>,
     /// Why the configured `robot.command` may not run, when discovery picks
@@ -275,6 +281,9 @@ pub struct Session {
     environment: ActiveEnvironment,
     environment_warning: Option<String>,
     environment_selection: environments::Selection,
+    /// Where the configuration keeps runs, for when the project's own results
+    /// folder is taken back.
+    configured_output_dir: PathBuf,
     // State (`state.rs`)
     state: ProjectState,
     state_path: Option<PathBuf>,
@@ -303,6 +312,7 @@ impl Session {
         let matching = compiled.matching(&project);
         let tree = TestTree::new(&project, &matching);
         let environment = environments::initial_environment(&config);
+        let configured_output_dir = config.output_dir.clone();
         Self {
             project,
             config,
@@ -341,6 +351,7 @@ impl Session {
             environment,
             environment_warning: None,
             environment_selection: Default::default(),
+            configured_output_dir,
             state: ProjectState::default(),
             state_path: None,
         }
@@ -354,10 +365,14 @@ impl Session {
             state,
             state_warning,
             discovery,
+            results_dir,
             notices,
             command_warning,
             live_runs,
         } = restore;
+        if let Some(dir) = results_dir {
+            self.config.output_dir = dir;
+        }
         let mut effects = self.restore_state(state_path, state, state_warning, notices, now);
         effects.extend(self.restore_environments(discovery, command_warning, now));
         effects.extend(self.restore_history(now));
@@ -478,6 +493,7 @@ impl Session {
                 effects.extend(self.save_state());
                 return effects;
             }
+            Command::SetResultsDir { dir } => return self.set_results_dir(dir),
             Command::SetOverrides { scope, overrides } => {
                 return self.set_overrides(scope, *overrides);
             }
@@ -596,6 +612,7 @@ impl Session {
                 notify(Notice::RefreshFailed { error })
             }
             event @ (CoreEvent::HistoryScanned(_)
+            | CoreEvent::ResultsDirResolved { .. }
             | CoreEvent::RunLoaded { .. }
             | CoreEvent::RunRecorded { .. }
             | CoreEvent::RunsDeleted { .. }
@@ -736,58 +753,81 @@ impl Session {
                 && !self.run.live.contains_key(&test.id)
         })
     }
-    /// Progress of the viewed run: (passed, failed, skipped, planned).
-    pub fn progress(&self) -> (usize, usize, usize, usize) {
+    /// The viewed run's finished tests, in the order they ran.
+    fn outcomes(&self) -> Vec<Status> {
+        let statuses = |results: &[TestResult]| results.iter().map(|r| r.status).collect();
         // Without readable results, the session's run still has what the
         // console reported of it.
-        let unread = self.run.result_error.is_some() && self.shows_own_run();
-        if !self.view_live && !unread {
-            let Some(viewed) = &self.viewed else {
-                return (0, 0, 0, 0);
-            };
-            let results = &viewed.results;
-            let planned = if results.tests.is_empty() {
-                self.history_entry(&viewed.id)
+        if self.unread() {
+            return (self.project.tests.iter())
+                .filter(|test| self.run.planned.contains(&test.id))
+                .filter_map(|test| Some(self.run.carried.get(&test.id)?.status))
+                .collect();
+        }
+        if !self.view_live {
+            return (self.viewed.as_ref())
+                .map_or_else(Vec::new, |viewed| statuses(&viewed.results.tests));
+        }
+        if self.run.active() {
+            return self.run.finished.clone();
+        }
+        statuses(&self.run.results)
+    }
+    /// The viewed run is the session's own, which left no readable results.
+    fn unread(&self) -> bool {
+        self.run.result_error.is_some() && self.shows_own_run()
+    }
+    /// Progress of the viewed run: (passed, failed, skipped, planned).
+    pub fn progress(&self) -> (usize, usize, usize, usize) {
+        let outcomes = self.outcomes();
+        let count = |status| outcomes.iter().filter(|&&of| of == status).count();
+        let planned = if !self.view_live && !self.unread() {
+            match &self.viewed {
+                Some(viewed) if outcomes.is_empty() => (self.history_entry(&viewed.id))
                     .and_then(|entry| entry.meta.as_ref())
-                    .map_or(0, |meta| meta.planned.len())
-            } else {
-                results.total()
-            };
-            return (
-                results.passed(),
-                results.failed(),
-                results.skipped(),
-                planned,
-            );
-        }
-        let mut counts = [0; 3];
-        let mut count = |status: Status| {
-            counts[match status {
-                Status::Pass => 0,
-                Status::Fail => 1,
-                Status::Skip => 2,
-            }] += 1
-        };
-        let active = self.run.active();
-        if active {
-            self.run.live.values().copied().for_each(&mut count);
-        } else if unread {
-            (self.run.carried.iter())
-                .filter(|(id, _)| self.run.planned.contains(*id))
-                .for_each(|(_, result)| count(result.status));
-        } else {
-            self.run
-                .results
-                .iter()
-                .map(|r| r.status)
-                .for_each(&mut count);
-        }
-        let planned = if active || self.run.results.is_empty() {
+                    .map_or(0, |meta| meta.planned.len()),
+                _ => outcomes.len(),
+            }
+        } else if self.run.active() || self.run.results.is_empty() {
             self.run.planned.len()
         } else {
             self.run.results.len()
         };
-        (counts[0], counts[1], counts[2], planned)
+        (
+            count(Status::Pass),
+            count(Status::Fail),
+            count(Status::Skip),
+            planned,
+        )
+    }
+    /// The viewed run as a progress bar of `width` cells: the filled ones, each
+    /// with the status of the tests at that point of the run. A failure shows
+    /// even where a cell stands for many tests, and the bar is full only once
+    /// every test is done.
+    pub fn progress_cells(&self, width: usize) -> Vec<Status> {
+        let outcomes = self.outcomes();
+        let done = outcomes.len();
+        let total = self.progress().3.max(done).max(1);
+        let most = if done < total {
+            width.saturating_sub(1)
+        } else {
+            width
+        };
+        (0..(done * width).div_ceil(total).min(most))
+            .map(|cell| {
+                let from = cell * total / width;
+                let to = ((cell + 1) * total / width).clamp(from + 1, done.max(from + 1));
+                let tests = &outcomes[from..to];
+                let count = |status| tests.iter().filter(|&&of| of == status).count();
+                if count(Status::Fail) > 0 {
+                    Status::Fail
+                } else if count(Status::Skip) > count(Status::Pass) {
+                    Status::Skip
+                } else {
+                    Status::Pass
+                }
+            })
+            .collect()
     }
     /// Time spent by the active run up to `now`, else the last run's duration.
     pub fn elapsed(&self, now: Instant) -> Duration {
@@ -1066,7 +1106,7 @@ impl Session {
                 PlanKind::Merge { .. } => return notify(Notice::NoPreviousRun),
             }
         } else {
-            previous.fresh_run()
+            previous.fresh_run_in(&self.history_dir())
         };
         match next {
             Ok(next) => {
@@ -1147,6 +1187,7 @@ impl Session {
         run.carried = carried;
         run.merges_reruns = false;
         run.live.clear();
+        run.finished.clear();
         run.tracker = ProgressTracker::default();
         run.phase = RunPhase::Launching;
         run.started = Some(now);
@@ -1207,6 +1248,7 @@ impl Session {
             .id
             .clone();
         self.run.live.insert(id.clone(), event.status);
+        self.run.finished.push(event.status);
         Some((id, event.status))
     }
     fn finish(

@@ -31,9 +31,9 @@ function quantile(sorted: number[], q: number) {
 }
 
 /** Tests per minute, short: 0.8/min, 42/min, 6.3k/min. */
-export function perMinuteLabel(perMinute: number) {
-  if (perMinute >= 1000) return `${(perMinute / 1000).toFixed(1)}k/min`;
-  return `${perMinute.toFixed(perMinute < 10 ? 1 : 0)}/min`;
+export function perMinuteNumber(perMinute: number) {
+  if (perMinute >= 1000) return `${(perMinute / 1000).toFixed(1)}k`;
+  return perMinute.toFixed(perMinute < 10 ? 1 : 0);
 }
 
 /** A duration short enough for a stat tile: 840 ms, 4.2 s, 3m 10s. */
@@ -86,7 +86,7 @@ export function Stats({ s, shown, elapsed }: { s: Sections; shown: number[]; ela
       <div className="mon-label">Statistics</div>
       <div className="mon-stats">
         <Stat label="Pass rate" value={passRate === null ? "—" : `${passRate}%`} role={passRate === null ? "" : passRate === 100 ? "pass" : "fail"} />
-        <Stat label="Throughput" value={perMinute === null ? "—" : perMinuteLabel(perMinute)} />
+        <Stat label="Throughput" value={perMinute === null ? "—" : `${perMinuteNumber(perMinute)}/min`} />
         <Stat label="Median test" value={data.count ? short(data.median) : "—"} />
         <Stat label="90th percentile" value={data.count ? short(data.p90) : "—"} />
         <Stat label="Longest test" value={data.count ? short(data.max) : "—"} />

@@ -16,6 +16,7 @@ pub mod history;
 pub mod model;
 pub mod overrides;
 pub mod protocol;
+pub mod robot_options;
 pub mod session;
 pub mod startup;
 pub mod state;

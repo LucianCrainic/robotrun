@@ -348,6 +348,16 @@ fn verdict_name(verdict: Verdict) -> &'static str {
     }
 }
 
+/// The progress bar as `[status, cells]` parts: small however many tests run.
+fn bar(session: &Session) -> Value {
+    const CELLS: usize = 400;
+    let cells = session.progress_cells(CELLS);
+    let parts: Vec<Value> = (cells.chunk_by(|a, b| a == b))
+        .map(|part| json!([status_char(Some(part[0])), part.len()]))
+        .collect();
+    json!({ "cells": CELLS, "parts": parts })
+}
+
 fn run(session: &Session, extra: &Extra, now: Instant) -> Value {
     let run = session.run();
     let (passed, failed, skipped, planned) = session.progress();
@@ -367,6 +377,7 @@ fn run(session: &Session, extra: &Extra, now: Instant) -> Value {
         "failed": failed,
         "skipped": skipped,
         "planned": planned,
+        "bar": bar(session),
         // While active the browser ticks from `startedAtMs`.
         "elapsedMs": session.elapsed(now).as_millis() as u64,
         "startedAtMs": run.active().then_some(extra.run_started_ms).flatten(),
@@ -583,9 +594,12 @@ fn history(session: &Session) -> Value {
             })
         })
         .collect();
+    let (dir, setting) = session.results_dir();
     json!({
         "entries": session.history().iter().map(history_entry).collect::<Vec<_>>(),
         "live": live,
+        // Where each run gets its folder, and what the project sets for it.
+        "folder": { "dir": dir, "setting": setting },
     })
 }
 

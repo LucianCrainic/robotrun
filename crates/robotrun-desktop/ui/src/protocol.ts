@@ -87,6 +87,8 @@ export interface Sections {
     rerunFailed: number;
     rerunAttempt: number;
     viewingActive: boolean;
+    /** The progress bar: `parts` of the `cells` wide bar, in run order. */
+    bar: { cells: number; parts: ["P" | "F" | "S", number][] };
     viewedId: string | null;
     resultsReset: boolean;
     refreshing: boolean;
@@ -106,6 +108,8 @@ export interface Sections {
     entries: HistoryEntry[];
     /** Other runs of the project still in progress, which `attachRun` watches. */
     live: LiveRunView[];
+    /** Where each run gets its folder, and what the project sets for it (`null`: the configuration's). */
+    folder: { dir: string; setting: string | null };
   };
   environments: {
     list: EnvironmentView[];
@@ -143,14 +147,28 @@ export interface Overrides {
   pythonpath?: string[];
   listeners?: string[];
   extraArgs?: string[];
+  /** The other options of `robot`, by `SettingRow.key`; flags are `["on"]` or `["off"]`. */
+  options?: Record<string, string[]>;
 }
 
 /** How the host shows a hidden value. */
 export const MASK = "••••••";
 
+/** What a Robot option takes (core `robot_options::Kind`). */
+export type OptionKind =
+  | { type: "flag" | "text" | "number" | "list" }
+  | { type: "choice"; detail: string[] }
+  /** RobotRun sets it: why it cannot be changed. */
+  | { type: "managed"; detail: string };
+
 export interface SettingRow {
   key: string;
   label: string;
+  /** `--loglevel`; empty for arguments typed as they are. */
+  option: string;
+  help: string;
+  group: string;
+  kind: OptionKind;
   base: string[];
   persistent: string[];
   run: string[];
@@ -342,6 +360,8 @@ export type Command =
   | { kind: "closeReview" }
   | { kind: "confirmRun" }
   | { kind: "setRerunFailed"; attempts: number }
+  /** `null`: the folder of the configuration. */
+  | { kind: "setResultsDir"; dir: string | null }
   | { kind: "setOverrides"; scope: OverrideScope; overrides: Overrides }
   | { kind: "resetOverrides"; scope: OverrideScope | null }
   | { kind: "attachRun"; id: string }

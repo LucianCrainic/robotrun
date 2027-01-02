@@ -81,12 +81,6 @@ impl Data {
     fn elapsed(&self) -> Duration {
         self.elapsed.unwrap_or_default()
     }
-    /// The estimate of the time left, from the pace so far.
-    fn eta(&self) -> Option<Duration> {
-        let (done, left) = (self.done(), self.total().saturating_sub(self.done()));
-        (self.active && done > 0 && left > 0 && self.elapsed() >= Duration::from_secs(1))
-            .then(|| self.elapsed().mul_f64(left as f64 / done as f64))
-    }
     /// Tests finished per minute, e.g. `4.5/min`, `276/min`.
     fn pace(&self) -> Option<String> {
         let elapsed = self.elapsed().as_secs_f64();

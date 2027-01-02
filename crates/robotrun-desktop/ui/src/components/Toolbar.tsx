@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, ListChecks, Play, PlayCircle, RefreshCw, RotateCcw, Search, Square, Tag, TriangleAlert, Undo2, X } from "lucide-react";
 import { command, reviewRun, useStore } from "../store";
-import { Menu } from "./Workspace";
+import { Menu } from "./Menu";
 import { keyLabel } from "../keys";
 import { canResetResults } from "../derive";
 

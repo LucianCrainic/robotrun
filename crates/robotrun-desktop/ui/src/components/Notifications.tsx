@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { Bell, BellDot, CircleAlert, Info, TriangleAlert } from "lucide-react";
 import { ago, clearNotifications, clock, markNotificationsSeen, plural, useStore } from "../store";
-import { Menu } from "./Workspace";
+import { Menu } from "./Menu";
 
 /** The title bar's bell: every message this window showed (run notices,
  * errors) and the warnings from reading the test files, in one scrolling

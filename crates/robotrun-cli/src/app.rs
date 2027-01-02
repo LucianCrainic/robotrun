@@ -1302,6 +1302,7 @@ pub fn is_error(notice: &Notice) -> bool {
         | Notice::StateUnreadable { .. }
         | Notice::StateSaveFailed { .. }
         | Notice::OverridesInvalid { .. }
+        | Notice::ResultsDirInvalid { .. }
         | Notice::AdoptFailed { .. }
         | Notice::LiveRunUnreadable { .. } => true,
         Notice::RunsDeleted { errors, .. } => !errors.is_empty(),
@@ -1352,6 +1353,11 @@ pub fn notice_text(notice: &Notice) -> String {
             None => "Overrides cleared: runs use the configuration as it is".into(),
         },
         Notice::OverridesInvalid { error } => format!("Overrides not applied: {error}"),
+        Notice::ResultsDirSet { dir } => format!("Runs are kept in {}", dir.display()),
+        Notice::ResultsDirInvalid { error } => format!("Results folder not used: {error}"),
+        Notice::ResultsDirLocked => {
+            "Wait for the active run before changing the results folder".into()
+        }
         Notice::RunAdopted {
             label,
             running,

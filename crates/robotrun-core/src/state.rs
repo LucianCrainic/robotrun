@@ -24,6 +24,10 @@ pub struct ProjectState {
     /// finishes (0: never). Shared by every front-end.
     #[serde(skip_serializing_if = "is_zero")]
     pub rerun_failed: u32,
+    /// Where the project's runs are kept, as typed; `None`: `history.dir`.
+    /// Shared by every front-end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub results_dir: Option<String>,
     /// Persistent execution overrides (ADR 0003 D2): applied to every run of
     /// the project, by every front-end, until changed or reset.
     #[serde(skip_serializing_if = "crate::overrides::Overrides::is_empty")]
@@ -269,6 +273,7 @@ mod tests {
             results_reset: true,
             collapsed: vec!["dir:tests/api".into()],
             rerun_failed: 2,
+            results_dir: Some("results/{project}".into()),
             overrides: crate::overrides::Overrides {
                 env: BTreeMap::from([("API_TOKEN".into(), "s3cret".into())]),
                 unset_env: ["HTTP_PROXY".to_string()].into(),
@@ -277,6 +282,7 @@ mod tests {
                 split_log: Some(false),
                 include: vec!["smoke".into()],
                 listeners: vec!["Listener.py:arg".into()],
+                options: BTreeMap::from([("dryrun".into(), vec!["on".into()])]),
                 ..Default::default()
             },
             frontends: BTreeMap::from([("tui".into(), tui)]),

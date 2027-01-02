@@ -5,6 +5,7 @@ use super::{Review, Session};
 use crate::{
     overrides::{self, EnvEntry, OverrideScope, Overrides, SettingRow},
     protocol::{Effect, Notice},
+    robot_options::OUTPUT_DIR,
 };
 
 impl Session {
@@ -52,7 +53,7 @@ impl Session {
     }
 
     /// An open review shows the plan with the overrides it would run with.
-    fn replan_review(&mut self) -> Vec<Effect> {
+    pub(super) fn replan_review(&mut self) -> Vec<Effect> {
         match self.review.take() {
             Some(Review { target, plan }) if !self.is_merge_review(&plan) => {
                 // The review's notice is dropped: the overrides' notice says why.
@@ -66,7 +67,7 @@ impl Session {
         }
     }
 
-    fn is_merge_review(
+    pub(super) fn is_merge_review(
         &self,
         plan: &Result<crate::execution::ExecutionPlan, super::ReviewBlocked>,
     ) -> bool {
@@ -86,9 +87,16 @@ impl Session {
         &self.chain_overrides
     }
 
-    /// Every overridable Robot setting with its value per layer.
+    /// Every Robot option with its value per layer. The results folder is the
+    /// project's own setting (`SetResultsDir`): it is for every run.
     pub fn override_settings(&self) -> Vec<SettingRow> {
-        overrides::settings(&self.config, &self.state.overrides, &self.run_overrides)
+        let mut rows =
+            overrides::settings(&self.config, &self.state.overrides, &self.run_overrides);
+        if let Some(row) = rows.iter_mut().find(|row| row.key == OUTPUT_DIR) {
+            row.base = vec![self.configured_output_dir.display().to_string()];
+            row.persistent = self.state.results_dir.iter().cloned().collect();
+        }
+        rows
     }
 
     /// The environment the next run's process gets, by name. Reads RobotRun's
@@ -113,16 +121,10 @@ impl Session {
         if self.state.overrides.is_empty() && run.is_empty() {
             return config;
         }
-        let root = &self.project.root;
-        let project_dir = if root.is_dir() {
-            root.as_path()
-        } else {
-            root.parent().unwrap_or(root)
-        };
         std::borrow::Cow::Owned(overrides::apply(
             &config,
             &[&self.state.overrides, run],
-            project_dir,
+            &self.project_dir(),
         ))
     }
 

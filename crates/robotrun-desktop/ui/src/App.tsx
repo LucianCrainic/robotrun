@@ -3,7 +3,7 @@ import { Loader2 } from "lucide-react";
 import { Logo } from "./components/Logo";
 import { command, frontDialog, reviewRun, setView, useStore } from "./store";
 import { applyDisplay, applyTheme, findTheme, nextScale, setPrefs, usePrefs, useSystemDark } from "./prefs";
-import { inDesktopApp, setInterfaceScale } from "./desktop";
+import { inDesktopApp, setInterfaceScale, toggleFullscreen } from "./desktop";
 import { TitleBar } from "./components/TitleBar";
 import { Toolbar } from "./components/Toolbar";
 import { StatusBar } from "./components/StatusBar";
@@ -150,6 +150,8 @@ function useShortcuts() {
         if (!s.run.active && !s.run.refreshing) command({ kind: "refresh" });
       } else if (!mod && !event.altKey && event.key.toLowerCase() === "m" && !typing(event)) {
         setView({ monitor: !useStore.getState().monitor });
+      } else if (!mod && !event.altKey && event.key.toLowerCase() === "f" && !typing(event) && !event.defaultPrevented && !event.repeat) {
+        void toggleFullscreen();
       } else if (mod && event.key.toLowerCase() === "k") {
         event.preventDefault();
         document.getElementById("search-input")?.focus();

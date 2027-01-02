@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { CircleCheck, FolderOpen, Package, Plus, RefreshCw, RotateCcw, TriangleAlert } from "lucide-react";
+import { Select } from "./Menu";
 import { attemptsLabel } from "./Toolbar";
 import type { ProfileView } from "../protocol";
 import { SuiteForm, SuiteList } from "./Suites";
@@ -81,20 +82,17 @@ function ReviewSheet() {
                   </span>
                   {!review.target && <span className="chip">Scope: {review.scopeLabel}</span>}
                   {review.filterExpression && <span className="chip">Tags: {review.filterExpression}</span>}
-                  <label className="chip rerun-chip" title="Rerun the failed tests automatically when the run ends">
+                  <span className="chip" title="Rerun the failed tests automatically when the run ends">
                     <RotateCcw size={11} />
                     Rerun failures
-                    <select
-                      value={s.run.rerunFailed}
-                      onChange={(event) => command({ kind: "setRerunFailed", attempts: Number(event.target.value) })}
-                    >
-                      {[0, 1, 2, 3].map((n) => (
-                        <option key={n} value={n}>
-                          {attemptsLabel(n).toLowerCase()}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                    <Select
+                      inline
+                      label="Rerun failures"
+                      value={String(s.run.rerunFailed)}
+                      onChange={(value) => command({ kind: "setRerunFailed", attempts: Number(value) })}
+                      options={[0, 1, 2, 3].map((n) => [String(n), attemptsLabel(n).toLowerCase()] as const)}
+                    />
+                  </span>
                 </>
               )}
               <span className="chip">
