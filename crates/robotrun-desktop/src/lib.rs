@@ -9,7 +9,7 @@
 //! `desktop` feature) shows it in a native window; `robotrun-web`
 //! (`src/bin/robotrun-web.rs`) serves it to a browser.
 use anyhow::{Context, Result};
-use robotrun_core::dirs::Dirs;
+use robotrun_core::dirs::{self, Dirs};
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -40,7 +40,9 @@ pub fn expand_home(path: &str) -> String {
     let home = Dirs::from_env().home;
     match path.strip_prefix('~') {
         Some("") => home.display().to_string(),
-        Some(rest) if rest.starts_with('/') => format!("{}{rest}", home.display()),
+        Some(rest) if rest.starts_with(std::path::is_separator) => {
+            format!("{}{rest}", home.display())
+        }
         _ => path.to_string(),
     }
 }
@@ -169,6 +171,5 @@ pub async fn start(initial: Initial, port: u16, options: OpenOptions) -> Result<
 }
 
 fn canonical(path: &Path) -> Result<PathBuf> {
-    path.canonicalize()
-        .with_context(|| format!("Cannot open {}", path.display()))
+    dirs::canonicalize(path).with_context(|| format!("Cannot open {}", path.display()))
 }

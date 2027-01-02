@@ -18,9 +18,9 @@ apart from a release at a glance: the head in amber, over a pixel "DEV".
 
 With `--icons` it also renders the desktop app's bitmap icons from
 robotrun-icon.svg and robotrun-icon-dev.svg (needs rsvg-convert; the .icns
-needs macOS's iconutil):
+needs macOS's iconutil, and the .ico the desktop app's `pnpm install`):
 
-  crates/robotrun-desktop/icons/       32x32, 128x128, 128x128@2x, icon.png, icon.icns
+  crates/robotrun-desktop/icons/       32x32, 128x128, 128x128@2x, icon.png, icon.icns, icon.ico
   crates/robotrun-desktop/icons/dev/   the same for development builds
 
 Each size is rendered from the SVG rather than scaled down from a large
@@ -180,6 +180,11 @@ def render_icons(svg, desktop):
             render(size * 2, iconset / f"icon_{size}x{size}@2x.png")
         subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(tmp / "icon.icns")], check=True)
         shutil.copy(tmp / "icon.icns", desktop / "icon.icns")
+        # Windows: Tauri's own tool knows which sizes an .ico needs, and how.
+        render(1024, tmp / "icon.png")
+        tauri = ["pnpm", "tauri", "icon", str(tmp / "icon.png"), "-o", str(tmp / "tauri")]
+        subprocess.run(tauri, cwd=ROOT / "crates/robotrun-desktop", check=True)
+        shutil.copy(tmp / "tauri/icon.ico", desktop / "icon.ico")
     for size, name in ((32, "32x32.png"), (128, "128x128.png"), (256, "128x128@2x.png"), (512, "icon.png")):
         render(size, desktop / name)
     print(f"wrote the desktop icons in {desktop.relative_to(ROOT)}")

@@ -19,7 +19,8 @@
       "dmg",
       "rpm",
       "deb",
-      "appimage"
+      "appimage",
+      "nsis"
     ],
     "category": "DeveloperTool",
     "shortDescription": "Explore, filter and run Robot Framework tests",
@@ -29,7 +30,8 @@
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
-      "icons/icon.icns"
+      "icons/icon.icns",
+      "icons/icon.ico"
     ],
     "linux": {
       "deb": {
@@ -47,6 +49,16 @@
       },
       "appimage": {
         "bundleMediaFramework": false
+      }
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico"
       }
     },
     "macOS": {

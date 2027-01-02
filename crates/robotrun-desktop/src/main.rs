@@ -1,11 +1,15 @@
 //! RobotRun as a desktop app: the server (`robotrun_desktop::start`) runs
 //! inside this process on a free loopback port, and a native window
-//! (WKWebView on macOS, WebKitGTK on Linux) shows its UI. Tauri's bundler turns it into a `.app`
-//! and `.dmg`, or an `.rpm`, `.deb` and AppImage.
+//! (WKWebView on macOS, WebKitGTK on Linux, WebView2 on Windows) shows its UI.
+//! Tauri's bundler turns it into a `.app` and `.dmg`, an `.rpm`, `.deb` and
+//! AppImage, or a Windows installer.
 //!
 //! The project comes from the command line, else the test suite opened last;
 //! without either the window opens on a welcome page where a test suite is
 //! added (no dialog at launch).
+// Without this, Windows opens a console window behind the app's.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use robotrun_desktop::{Initial, OpenOptions, PickRequest, Picker, Running};
 use std::{
     path::PathBuf,
@@ -24,6 +28,9 @@ use tauri_plugin_dialog::{
 struct Server(Arc<Mutex<Option<Running>>>);
 
 fn main() {
+    // On Windows this program also leads the runs it starts (ADR 0004 D2).
+    robotrun_core::execution::run_helper();
+    #[cfg(unix)]
     if let Some(path) = login_shell_path() {
         // Started from Finder, the Dock or a desktop launcher, the app gets a
         // minimal PATH without pyenv, Homebrew or ~/.local/bin: take the
@@ -248,6 +255,7 @@ fn native_picker(handle: tauri::AppHandle) -> Picker {
 
 /// The `PATH` of the user's login shell, when the app was not started from a
 /// terminal (which already has it).
+#[cfg(unix)]
 fn login_shell_path() -> Option<String> {
     use std::io::IsTerminal;
     use std::process::{Command, Stdio};
@@ -276,6 +284,7 @@ fn login_shell_path() -> Option<String> {
 
 /// The `PATH=` line `env` printed after `marker`; shell startup noise before
 /// the marker is ignored.
+#[cfg(unix)]
 fn path_from_env_dump(dump: &str, marker: &str) -> Option<String> {
     let (_, env) = dump.split_once(marker)?;
     env.lines()
@@ -302,6 +311,7 @@ mod tests {
         assert!(artifact_path("../report.html", "report.html").is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn login_shell_path_skips_startup_noise() {
         let dump = "PATH=/noise\nwelcome!\nMARK\nHOME=/h\nPATH=/opt/homebrew/bin:/usr/bin\n";
