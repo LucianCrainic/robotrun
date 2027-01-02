@@ -104,6 +104,12 @@ pub enum Command {
     SetRerunFailed {
         attempts: u32,
     },
+    /// Keep this project's runs in another folder (`None`: `history.dir`
+    /// again); refused during a run. Runs stay where they are, and History
+    /// lists the ones in the new folder.
+    SetResultsDir {
+        dir: Option<String>,
+    },
     /// Replace a layer of execution overrides (ADR 0003 D2); refused with
     /// `OverridesInvalid` when it does not validate.
     SetOverrides {
@@ -224,6 +230,11 @@ pub enum CoreEvent {
     },
     // History
     HistoryScanned(Result<Vec<HistoryEntry>, String>),
+    /// Where the results folder `dir` is, or why it cannot be used.
+    ResultsDirResolved {
+        dir: String,
+        result: Result<PathBuf, String>,
+    },
     RunLoaded {
         id: String,
         results: Result<RunResults, String>,
@@ -287,6 +298,12 @@ pub enum Effect {
     /// Answered by `HistoryScanned`.
     ScanHistory {
         dir: PathBuf,
+    },
+    /// Check a results folder; answered by `ResultsDirResolved`.
+    ResolveResultsDir {
+        dir: String,
+        project_dir: PathBuf,
+        working_dir: PathBuf,
     },
     /// Parse a run's `output.xml`; answered by `RunLoaded`.
     LoadRun {
@@ -356,6 +373,7 @@ impl Effect {
                 | Self::FinalizeRun { .. }
                 | Self::Refresh { .. }
                 | Self::ScanHistory { .. }
+                | Self::ResolveResultsDir { .. }
                 | Self::LoadRun { .. }
                 | Self::RecordRun { .. }
                 | Self::UpdateRunMeta { .. }
@@ -442,6 +460,16 @@ pub enum Notice {
     OtherRunsInProgress {
         count: usize,
     },
+    /// `SetResultsDir` took effect: runs are kept in `dir` from now on.
+    ResultsDirSet {
+        dir: PathBuf,
+    },
+    /// The results folder cannot be used; runs go where they went before.
+    ResultsDirInvalid {
+        error: String,
+    },
+    /// The results folder cannot change during a run.
+    ResultsDirLocked,
     /// `SetOverrides` took effect.
     OverridesSet {
         scope: crate::overrides::OverrideScope,

@@ -9,7 +9,10 @@
 //! overrides; and what RobotRun manages itself (`VIRTUAL_ENV`, the venv's
 //! `bin` first on `PATH`, `ROBOT_OPTIONS`/`REBOT_OPTIONS` removed, the options
 //! that select tests and place output).
-use crate::config::Config;
+use crate::{
+    config::Config,
+    robot_options::{self, EXTRA_ARGS, Kind, OPTIONS, OUTPUT_DIR, RobotOption},
+};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -65,10 +68,15 @@ pub struct Overrides {
     /// More Robot options, checked like `robot.extra_args`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub extra_args: Vec<String>,
+    /// The other options of `robot_options::OPTIONS`, by key: a flag is `on`
+    /// or `off`, a single value has one item.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub options: BTreeMap<String, Vec<String>>,
 }
 
-/// Robot's log levels, for `loglevel` (`LEVEL` or `LEVEL:DEFAULT`).
-const LOG_LEVELS: [&str; 6] = ["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "NONE"];
+/// A flag's values in `Overrides::options` and in a `SettingRow`.
+pub const ON: &str = "on";
+pub const OFF: &str = "off";
 
 /// Variables RobotRun sets or removes itself; overriding them would change the
 /// confirmed plan or the selected environment.
@@ -95,6 +103,55 @@ impl Overrides {
             + self.pythonpath.len()
             + self.listeners.len()
             + self.extra_args.len()
+            + self.options.values().map(Vec::len).sum::<usize>()
+    }
+
+    /// What this layer has for an option, whichever field holds it: nothing,
+    /// one value (`on` or `off` for a flag) or a list. Variables are
+    /// `NAME:VALUE`, unmasked.
+    pub fn values(&self, option: &RobotOption) -> Vec<String> {
+        let one = |value: &Option<String>| value.iter().cloned().collect();
+        match option.key {
+            "variables" => (self.variables.iter())
+                .map(|(name, value)| format!("{name}:{value}"))
+                .collect(),
+            "loglevel" => one(&self.loglevel),
+            "logTitle" => one(&self.log_title),
+            "reportTitle" => one(&self.report_title),
+            "splitLog" => (self.split_log.iter())
+                .map(|&on| if on { ON } else { OFF }.to_owned())
+                .collect(),
+            "include" => self.include.clone(),
+            "exclude" => self.exclude.clone(),
+            "pythonpath" => self.pythonpath.clone(),
+            "listeners" => self.listeners.clone(),
+            EXTRA_ARGS => self.extra_args.clone(),
+            key => self.options.get(key).cloned().unwrap_or_default(),
+        }
+    }
+
+    /// Replace what this layer has for an option; no values: nothing here.
+    /// Variables are edited one by one, in `variables`.
+    pub fn set_values(&mut self, option: &RobotOption, values: Vec<String>) {
+        let one = |values: Vec<String>| values.into_iter().next();
+        match option.key {
+            "variables" => {}
+            "loglevel" => self.loglevel = one(values),
+            "logTitle" => self.log_title = one(values),
+            "reportTitle" => self.report_title = one(values),
+            "splitLog" => self.split_log = one(values).map(|value| value == ON),
+            "include" => self.include = values,
+            "exclude" => self.exclude = values,
+            "pythonpath" => self.pythonpath = values,
+            "listeners" => self.listeners = values,
+            EXTRA_ARGS => self.extra_args = values,
+            key if values.is_empty() => {
+                self.options.remove(key);
+            }
+            key => {
+                self.options.insert(key.to_owned(), values);
+            }
+        }
     }
 
     /// Refuse what cannot be applied safely, with a message naming the entry.
@@ -115,40 +172,30 @@ impl Overrides {
                 bail!("The value of Robot variable {name} cannot contain NUL bytes");
             }
         }
-        if let Some(level) = &self.loglevel {
-            let valid = level.split(':').count() <= 2
-                && level
-                    .split(':')
-                    .all(|part| LOG_LEVELS.contains(&part.trim().to_ascii_uppercase().as_str()));
-            if !valid {
-                bail!(
-                    "Invalid log level {level:?}; use {} or LEVEL:DEFAULT",
-                    LOG_LEVELS.join(", ")
-                );
+        for key in self.options.keys() {
+            let Some(option) = robot_options::by_key(key) else {
+                bail!("RobotRun knows no Robot option {key:?}");
+            };
+            if let Kind::Managed(why) = option.kind {
+                bail!("RobotRun manages {}. {why}", option.flag());
             }
         }
-        for (what, value) in [
-            ("log title", &self.log_title),
-            ("report title", &self.report_title),
-        ] {
-            if value
-                .as_deref()
-                .is_some_and(|v| v.is_empty() || has_control(v))
-            {
-                bail!("The {what} must be a non-empty line of text");
+        for option in OPTIONS {
+            if ["variables", EXTRA_ARGS].contains(&option.key) {
+                continue;
             }
-        }
-        for (what, list) in [
-            ("include", &self.include),
-            ("exclude", &self.exclude),
-            ("Python path", &self.pythonpath),
-            ("listener", &self.listeners),
-        ] {
-            if list
-                .iter()
-                .any(|item| item.trim().is_empty() || has_control(item))
-            {
-                bail!("Every {what} entry must be a non-empty line of text");
+            let values = self.values(option);
+            if option.kind != Kind::List && values.len() > 1 {
+                bail!("{} takes one value", option.flag());
+            }
+            for value in &values {
+                if option.kind == Kind::Flag {
+                    if ![ON, OFF].contains(&value.as_str()) {
+                        bail!("{} is {ON} or {OFF}, not {value:?}", option.flag());
+                    }
+                } else {
+                    option.check_value(value)?;
+                }
             }
         }
         crate::execution::tags::TagSelection::new(&self.include, &self.exclude)?;
@@ -157,17 +204,21 @@ impl Overrides {
     }
 
     /// The Robot arguments this layer adds after the lower layers' (Robot uses
-    /// the last value of a single-value option).
+    /// the last value of a single-value option). Flags are `apply`'s, the
+    /// options with a list in `Config` go there.
     fn robot_args(&self) -> Vec<String> {
         let mut args = vec![];
-        if let Some(level) = &self.loglevel {
-            args.extend(["--loglevel".into(), level.trim().to_ascii_uppercase()]);
-        }
-        if let Some(title) = &self.log_title {
-            args.extend(["--logtitle".into(), title.clone()]);
-        }
-        if let Some(title) = &self.report_title {
-            args.extend(["--reporttitle".into(), title.clone()]);
+        for option in OPTIONS {
+            if option.kind == Kind::Flag || !option.in_extra_args() {
+                continue;
+            }
+            for value in self.values(option) {
+                let value = match option.key {
+                    "loglevel" => value.trim().to_ascii_uppercase(),
+                    _ => value,
+                };
+                args.extend(option.args(&value));
+            }
         }
         args.extend(self.extra_args.iter().cloned());
         args
@@ -198,11 +249,6 @@ fn check_env_name(name: &str) -> Result<()> {
 /// Relative Python paths are inside `project_dir`.
 pub fn apply(config: &Config, layers: &[&Overrides], project_dir: &Path) -> Config {
     let mut config = config.clone();
-    // `--splitlog` is a flag: the highest layer that says decides.
-    let split_log = layers.iter().rev().find_map(|layer| layer.split_log);
-    if split_log == Some(false) {
-        config.extra_args.retain(|arg| arg != "--splitlog");
-    }
     for layer in layers {
         for (name, value) in &layer.variables {
             config.variables.push(format!("{name}:{value}"));
@@ -222,8 +268,15 @@ pub fn apply(config: &Config, layers: &[&Overrides], project_dir: &Path) -> Conf
         config.include_tags.extend(layer.include.iter().cloned());
         config.exclude_tags.extend(layer.exclude.iter().cloned());
     }
-    if split_log == Some(true) && !config.extra_args.iter().any(|arg| arg == "--splitlog") {
-        config.extra_args.push("--splitlog".into());
+    // Of a flag, the highest layer that says decides.
+    for option in OPTIONS.iter().filter(|option| option.kind == Kind::Flag) {
+        let flag = option.flag();
+        let said = (layers.iter().rev()).find_map(|layer| layer.values(option).pop());
+        match said.as_deref() {
+            Some(ON) if !config.extra_args.contains(&flag) => config.extra_args.push(flag),
+            Some(OFF) => config.extra_args.retain(|arg| *arg != flag),
+            _ => {}
+        }
     }
     config.env = env_changes(layers);
     config
@@ -474,13 +527,18 @@ pub fn environment(
         .collect()
 }
 
-/// One Robot setting as each layer has it, for the overrides panel. Values are
-/// display strings; sensitive variable values are masked.
+/// One Robot option as each layer has it, for the settings. Values are display
+/// strings; sensitive variable values are masked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingRow {
     pub key: &'static str,
     pub label: &'static str,
+    /// `--loglevel`; empty for "Other Robot options".
+    pub option: String,
+    pub help: &'static str,
+    pub group: &'static str,
+    pub kind: Kind,
     /// From `[robot]` of the configuration and the command line.
     pub base: Vec<String>,
     pub persistent: Vec<String>,
@@ -491,148 +549,50 @@ pub struct SettingRow {
     pub list: bool,
 }
 
-/// Every overridable Robot setting with its value per layer.
+/// Every Robot option with its value per layer, in the table's order. One
+/// RobotRun manages has none, but for the results folder.
 pub fn settings(config: &Config, persistent: &Overrides, run: &Overrides) -> Vec<SettingRow> {
-    fn scalar(
-        key: &'static str,
-        label: &'static str,
-        base: Option<String>,
-        pick: impl Fn(&Overrides) -> Option<String>,
-        persistent: &Overrides,
-        run: &Overrides,
-    ) -> SettingRow {
-        let (p, r) = (pick(persistent), pick(run));
-        let effective = r.clone().or_else(|| p.clone()).or_else(|| base.clone());
-        SettingRow {
-            key,
-            label,
-            base: base.into_iter().collect(),
-            persistent: p.into_iter().collect(),
-            run: r.into_iter().collect(),
-            effective: effective.into_iter().collect(),
-            list: false,
-        }
-    }
-    fn list(
-        key: &'static str,
-        label: &'static str,
-        base: Vec<String>,
-        pick: impl Fn(&Overrides) -> Vec<String>,
-        persistent: &Overrides,
-        run: &Overrides,
-    ) -> SettingRow {
-        let (p, r) = (pick(persistent), pick(run));
-        let effective = base.iter().chain(&p).chain(&r).cloned().collect();
-        SettingRow {
-            key,
-            label,
-            base,
-            persistent: p,
-            run: r,
-            effective,
-            list: true,
-        }
-    }
-    let base_option = |option: &str| option_value(&config.extra_args, option);
-    let variables = |layer: &Overrides| {
-        (layer.variables.iter())
-            .map(|(name, value)| masked_variable(&format!("{name}:{value}")))
-            .collect()
+    let shown = |option: &RobotOption, values: Vec<String>| match option.key {
+        "variables" => values.iter().map(|v| masked_variable(v)).collect(),
+        _ => values,
     };
-    let split = |on: Option<bool>| on.map(|on| if on { "on" } else { "off" }.to_owned());
-    let base_split = config.extra_args.iter().any(|arg| arg == "--splitlog");
-    let mut rows = vec![
-        list(
-            "variables",
-            "Robot variables",
-            config
-                .variables
-                .iter()
-                .map(|v| masked_variable(v))
-                .collect(),
-            variables,
-            persistent,
-            run,
-        ),
-        scalar(
-            "loglevel",
-            "Log level",
-            base_option("--loglevel"),
-            |layer| layer.loglevel.clone(),
-            persistent,
-            run,
-        ),
-        scalar(
-            "logTitle",
-            "Log title",
-            base_option("--logtitle"),
-            |layer| layer.log_title.clone(),
-            persistent,
-            run,
-        ),
-        scalar(
-            "reportTitle",
-            "Report title",
-            base_option("--reporttitle"),
-            |layer| layer.report_title.clone(),
-            persistent,
-            run,
-        ),
-        scalar(
-            "splitLog",
-            "Split log",
-            split(Some(base_split)),
-            |layer| split(layer.split_log),
-            persistent,
-            run,
-        ),
-        list(
-            "include",
-            "Include tags",
-            config.include_tags.clone(),
-            |layer| layer.include.clone(),
-            persistent,
-            run,
-        ),
-        list(
-            "exclude",
-            "Exclude tags",
-            config.exclude_tags.clone(),
-            |layer| layer.exclude.clone(),
-            persistent,
-            run,
-        ),
-        list(
-            "pythonpath",
-            "Python paths",
-            config
-                .python_paths
-                .iter()
-                .map(|p| p.display().to_string())
-                .collect(),
-            |layer| layer.pythonpath.clone(),
-            persistent,
-            run,
-        ),
-        list(
-            "listeners",
-            "Listeners",
-            config.listeners.clone(),
-            |layer| layer.listeners.clone(),
-            persistent,
-            run,
-        ),
-        list(
-            "extraArgs",
-            "Other Robot options",
-            config.extra_args.clone(),
-            |layer| layer.extra_args.clone(),
-            persistent,
-            run,
-        ),
-    ];
+    let mut rows: Vec<SettingRow> = (OPTIONS.iter())
+        .map(|option| {
+            let base = shown(option, base_values(config, option));
+            let (persistent, run) = (
+                shown(option, persistent.values(option)),
+                shown(option, run.values(option)),
+            );
+            let list = option.kind == Kind::List;
+            let effective = if list {
+                [&base[..], &persistent, &run].concat()
+            } else {
+                [&run, &persistent, &base]
+                    .into_iter()
+                    .find(|values| !values.is_empty())
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            SettingRow {
+                key: option.key,
+                label: option.label,
+                option: option.flag(),
+                help: option.help,
+                group: option.group.title(),
+                kind: option.kind,
+                base,
+                persistent,
+                run,
+                effective,
+                list,
+            }
+        })
+        .collect();
     // Variables of the same name: the effective list shows the last value only.
-    let effective = &mut rows[0].effective;
+    let Some(row) = rows.iter_mut().find(|row| row.key == "variables") else {
+        return rows;
+    };
+    let effective = &mut row.effective;
     let mut seen = BTreeSet::new();
     let mut kept: Vec<String> = effective
         .iter()
@@ -650,18 +610,51 @@ pub fn settings(config: &Config, persistent: &Overrides, run: &Overrides) -> Vec
     rows
 }
 
-/// The value of the last `option` in `args` (`--x v` or `--x=v`).
-fn option_value(args: &[String], option: &str) -> Option<String> {
-    let mut value = None;
+/// What the configuration has for an option.
+fn base_values(config: &Config, option: &RobotOption) -> Vec<String> {
+    let paths = |paths: &[PathBuf]| {
+        paths
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect()
+    };
+    match option.key {
+        "variables" => config.variables.clone(),
+        "include" => config.include_tags.clone(),
+        "exclude" => config.exclude_tags.clone(),
+        "pythonpath" => paths(&config.python_paths),
+        "listeners" => config.listeners.clone(),
+        EXTRA_ARGS => config.extra_args.clone(),
+        OUTPUT_DIR => vec![config.output_dir.display().to_string()],
+        _ => {
+            let flag = option.flag();
+            let mut values = match option.kind {
+                Kind::Managed(_) => vec![],
+                Kind::Flag if config.extra_args.contains(&flag) => vec![ON.to_owned()],
+                Kind::Flag => vec![OFF.to_owned()],
+                _ => option_values(&config.extra_args, &flag),
+            };
+            if option.kind != Kind::List {
+                // Robot uses the last one.
+                values.drain(..values.len().saturating_sub(1));
+            }
+            values
+        }
+    }
+}
+
+/// The values of `option` in `args` (`--x v` or `--x=v`), in order.
+fn option_values(args: &[String], option: &str) -> Vec<String> {
+    let mut values = vec![];
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         if arg == option {
-            value = iter.next().cloned();
+            values.extend(iter.next().cloned());
         } else if let Some(rest) = arg.strip_prefix(option).and_then(|r| r.strip_prefix('=')) {
-            value = Some(rest.to_owned());
+            values.push(rest.to_owned());
         }
     }
-    value
+    values
 }
 
 #[cfg(test)]

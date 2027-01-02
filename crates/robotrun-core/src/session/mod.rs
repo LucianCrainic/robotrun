@@ -186,6 +186,9 @@ pub struct Restore {
     pub state_warning: Option<String>,
     /// Environment discovery to start; `None` discovers nothing.
     pub discovery: Option<DiscoveryInput>,
+    /// The project's own results folder (`ProjectState::results_dir`),
+    /// resolved; `None`: the configuration's.
+    pub results_dir: Option<PathBuf>,
     /// Startup notices to show (e.g. `ProjectConfigIgnored`).
     pub notices: Vec<Notice>,
     /// Why the configured `robot.command` may not run, when discovery picks
@@ -275,6 +278,9 @@ pub struct Session {
     environment: ActiveEnvironment,
     environment_warning: Option<String>,
     environment_selection: environments::Selection,
+    /// Where the configuration keeps runs, for when the project's own results
+    /// folder is taken back.
+    configured_output_dir: PathBuf,
     // State (`state.rs`)
     state: ProjectState,
     state_path: Option<PathBuf>,
@@ -303,6 +309,7 @@ impl Session {
         let matching = compiled.matching(&project);
         let tree = TestTree::new(&project, &matching);
         let environment = environments::initial_environment(&config);
+        let configured_output_dir = config.output_dir.clone();
         Self {
             project,
             config,
@@ -341,6 +348,7 @@ impl Session {
             environment,
             environment_warning: None,
             environment_selection: Default::default(),
+            configured_output_dir,
             state: ProjectState::default(),
             state_path: None,
         }
@@ -354,10 +362,14 @@ impl Session {
             state,
             state_warning,
             discovery,
+            results_dir,
             notices,
             command_warning,
             live_runs,
         } = restore;
+        if let Some(dir) = results_dir {
+            self.config.output_dir = dir;
+        }
         let mut effects = self.restore_state(state_path, state, state_warning, notices, now);
         effects.extend(self.restore_environments(discovery, command_warning, now));
         effects.extend(self.restore_history(now));
@@ -478,6 +490,7 @@ impl Session {
                 effects.extend(self.save_state());
                 return effects;
             }
+            Command::SetResultsDir { dir } => return self.set_results_dir(dir),
             Command::SetOverrides { scope, overrides } => {
                 return self.set_overrides(scope, *overrides);
             }
@@ -596,6 +609,7 @@ impl Session {
                 notify(Notice::RefreshFailed { error })
             }
             event @ (CoreEvent::HistoryScanned(_)
+            | CoreEvent::ResultsDirResolved { .. }
             | CoreEvent::RunLoaded { .. }
             | CoreEvent::RunRecorded { .. }
             | CoreEvent::RunsDeleted { .. }
@@ -1066,7 +1080,7 @@ impl Session {
                 PlanKind::Merge { .. } => return notify(Notice::NoPreviousRun),
             }
         } else {
-            previous.fresh_run()
+            previous.fresh_run_in(&self.history_dir())
         };
         match next {
             Ok(next) => {

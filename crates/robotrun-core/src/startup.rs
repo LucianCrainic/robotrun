@@ -1,7 +1,14 @@
 //! Project opening shared by every front-end.
 use crate::{
-    config::Config, dirs::Dirs, discovery, environments::DiscoveryInput, execution::runner,
-    model::Project, protocol::Notice, session::Restore, state::StateStore,
+    config::{Config, resolve_history_dir},
+    dirs::Dirs,
+    discovery,
+    environments::DiscoveryInput,
+    execution::runner,
+    model::Project,
+    protocol::Notice,
+    session::Restore,
+    state::StateStore,
 };
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
@@ -72,17 +79,32 @@ pub fn restore(project: &Project, config: &Config, dirs: &Dirs) -> Restore {
         };
         (Default::default(), Some(format!("{NO_HOME}{unread}")))
     };
+    let project_dir = project_dir(&project.root);
+    let mut notices: Vec<_> = ignored_project_config(&project.root, config)
+        .into_iter()
+        .collect();
+    let results_dir = (state.results_dir.as_deref())
+        .filter(|_| !config.output_dir_override)
+        .and_then(|dir| {
+            let working_dir = config.working_dir.as_deref().unwrap_or(&project_dir);
+            resolve_history_dir(Path::new(dir), &project_dir, working_dir, dirs)
+                .map_err(|error| {
+                    notices.push(Notice::ResultsDirInvalid {
+                        error: format!("{error:#}"),
+                    });
+                })
+                .ok()
+        });
     let environments = &config.environments;
     let discovery = (environments.auto_detect || !environments.search_paths.is_empty())
-        .then(|| DiscoveryInput::from_env(&project_dir(&project.root), environments, dirs));
+        .then(|| DiscoveryInput::from_env(&project_dir, environments, dirs));
     Restore {
         state_path: known.then(|| store.path().to_path_buf()),
         state,
         state_warning,
         discovery,
-        notices: ignored_project_config(&project.root, config)
-            .into_iter()
-            .collect(),
+        notices,
+        results_dir,
         // Filled by the front end (async): `command_warning`.
         command_warning: None,
         // Runs a previous RobotRun left are found and adopted (ADR 0003 D5).

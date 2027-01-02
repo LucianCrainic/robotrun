@@ -14,7 +14,7 @@ use robotrun_core::{
         prune_candidates, read_meta, run_dir_name, scan, write_meta,
     },
     model::{Project, Suite, Test},
-    protocol::{Command, CoreEvent, Effect},
+    protocol::{Command, CoreEvent, Effect, Notice},
     session::{Restore, Session, Verdict},
     state::ProjectState,
 };
@@ -1852,4 +1852,126 @@ async fn sidecar_writes_of_one_run_land_in_the_order_requested() {
             "trial {trial}"
         );
     }
+}
+
+// ---- the project's results folder ----
+
+fn resolved(dir: &str, path: &Path) -> CoreEvent {
+    CoreEvent::ResultsDirResolved {
+        dir: dir.into(),
+        result: Ok(path.to_owned()),
+    }
+}
+
+#[test]
+fn runs_go_to_the_results_folder_of_the_project() {
+    let (directory, mut s) = plain(Config::default());
+    s.restore(
+        Restore {
+            state_path: Some(directory.path().join("state.toml")),
+            ..Restore::default()
+        },
+        Instant::now(),
+    );
+    let default = history_dir(&s);
+    ev(
+        &mut s,
+        CoreEvent::HistoryScanned(Ok(vec![loaded(entry("run-a", 1), &[Status::Pass])])),
+    );
+    let command = Command::SetResultsDir {
+        dir: Some("~/results".into()),
+    };
+    let effects = s.apply(command, Instant::now());
+    assert!(
+        matches!(&effects[..], [Effect::ResolveResultsDir { dir, .. }] if dir == "~/results"),
+        "{effects:?}"
+    );
+    assert_eq!(s.results_dir(), (default.clone(), None), "not yet known");
+
+    let elsewhere = s.project().root.join("elsewhere");
+    let effects = s.handle(resolved("~/results", &elsewhere), Instant::now());
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::SaveState { .. }))
+    );
+    assert!(
+        (effects.iter()).any(|e| matches!(e, Effect::ScanHistory { dir } if *dir == elsewhere))
+    );
+    assert_eq!(s.state().results_dir.as_deref(), Some("~/results"));
+    assert_eq!(s.results_dir(), (elsewhere.clone(), Some("~/results")));
+    assert!(s.history().is_empty(), "the other folder's runs are gone");
+
+    // A run goes there, and the folder stays until that run is recorded.
+    start_all(&mut s);
+    let plan = s.run().last_plan.as_ref().unwrap();
+    assert!(plan.output_dir.starts_with(&elsewhere));
+    let locked = ["Notify(ResultsDirLocked)"];
+    assert_eq!(cmd(&mut s, Command::SetResultsDir { dir: None }), locked);
+    assert_eq!(ev(&mut s, resolved("late", &default)), locked);
+
+    let (_directory, mut s) = restored();
+    let default = history_dir(&s);
+    ev(&mut s, resolved("x", &elsewhere));
+    cmd(&mut s, Command::SetResultsDir { dir: None });
+    assert_eq!(s.results_dir(), (default, None));
+    assert_eq!(s.state().results_dir, None);
+}
+
+#[test]
+fn a_results_folder_that_cannot_be_used_changes_nothing() {
+    let (_directory, mut s) = restored();
+    let before = history_dir(&s);
+    let effects = s.handle(
+        CoreEvent::ResultsDirResolved {
+            dir: "/etc/hosts".into(),
+            result: Err("/etc/hosts is a file".into()),
+        },
+        Instant::now(),
+    );
+    assert!(
+        matches!(&effects[..], [Effect::Notify(Notice::ResultsDirInvalid { error })] if error.contains("file")),
+        "{effects:?}"
+    );
+    assert_eq!(s.results_dir(), (before, None));
+}
+
+#[tokio::test]
+async fn the_engine_says_where_a_results_folder_is() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    fs::write(root.join("file"), "").unwrap();
+    let (engine, mut events) = Engine::spawn();
+    for (dir, expected) in [
+        ("results", Ok(root.join("results"))),
+        ("file/results", Err("is a file")),
+        (".", Err("project directory")),
+    ] {
+        engine.execute(Effect::ResolveResultsDir {
+            dir: dir.into(),
+            project_dir: root.clone(),
+            working_dir: root.clone(),
+        });
+        let event = tokio::time::timeout(Duration::from_secs(10), events.recv());
+        match (event.await.unwrap().unwrap(), expected) {
+            (
+                CoreEvent::ResultsDirResolved {
+                    result: Ok(path), ..
+                },
+                Ok(expected),
+            ) => {
+                assert_eq!(path, expected);
+            }
+            (
+                CoreEvent::ResultsDirResolved {
+                    result: Err(error), ..
+                },
+                Err(part),
+            ) => {
+                assert!(error.contains(part), "{error}");
+            }
+            (event, _) => panic!("{dir}: {event:?}"),
+        }
+    }
+    assert!(!root.join("results").exists(), "made by the first run");
 }

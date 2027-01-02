@@ -5,6 +5,7 @@ import { ArrowDown, ArrowRight, ArrowUp, Download, Eye, EyeOff, MonitorPlay, Rot
 import { keyParts } from "../../keys";
 import { DEFAULTS, type Dock, DOCKS, PANE_NAMES, type PaneId, PANES, type Prefs, resetLayout, resetPrefs, sanitizePrefs, setPrefs, usePrefs } from "../../prefs";
 import { setView, toast, useStore } from "../../store";
+import { RobotOptionsSection } from "../RobotOptions";
 import { RunEnvironmentSection } from "../RunEnvironment";
 import { DOCK_ICONS, DOCK_NAMES, docked, movePane, setPaneHidden, shiftPane } from "../Workspace";
 import { Row, Section, Segmented, Switch } from "./controls";
@@ -73,7 +74,7 @@ export function Page({ section, onLeaveEditor }: { section: SectionId; onLeaveEd
     <div className="set-stack">
       <PageHead section={section} />
       {section === "layout" && <Panes />}
-      {section === "environment" ? <RunEnvironmentSection /> : <SettingRows section={section} />}
+      {section === "environment" ? <RunEnvironmentSection /> : section === "robot" ? <RobotOptionsSection /> : <SettingRows section={section} />}
       {section === "appearance" && <ThemeGallery />}
       {section === "shortcuts" && <Shortcuts />}
       {section === "advanced" && <Advanced />}

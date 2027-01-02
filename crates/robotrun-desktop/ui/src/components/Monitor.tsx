@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Expand, Minimize, Settings, X } from "lucide-react";
 import { Logo } from "./Logo";
 import type { ProjectView, Sections } from "../protocol";
-import { elapsedMs, estimate, familiesOf, finishes, phase, type Finish, useNow, useTiles } from "../derive";
+import { elapsedMs, familiesOf, finishes, phase, type Finish, useNow, useTiles } from "../derive";
 import { clock, coarse, frontDialog, plural, setView, toast, useStore } from "../store";
 import { MONITOR_STRIP, setPrefs, usePrefs } from "../prefs";
 import { errorText, fullscreenState, onFullscreenChange, setFullscreen as setWindowFullscreen } from "../desktop";
@@ -27,7 +27,6 @@ export function Monitor() {
   const now = useNow(true, 1000);
   const run = s.run;
   const elapsed = elapsedMs(s, now);
-  const eta = estimate(s, elapsed, now);
   const { role, text } = phase(s);
   const done = run.passed + run.failed + run.skipped;
   const total = run.planned;
@@ -163,12 +162,7 @@ export function Monitor() {
           <Big role="skip" label="Skipped" value={run.skipped} />
           <Big role="idle" label="Remaining" value={Math.max(0, total - done)} />
           <Big role="running" label={run.active ? "Elapsed" : "Duration"} value={coarse(elapsed)} />
-          <Big
-            role="running"
-            label={eta ? `Ends ≈ ${clock(eta.at)}` : "Pace"}
-            value={eta ? coarse(eta.left) : rate(timeline, elapsed)}
-            caption={eta ? `${perMinuteLabel(eta.perMinute)}` : undefined}
-          />
+          <Big role="running" label="Pace" value={rate(timeline, elapsed)} />
         </div>
         <div className="mon-progress">
           {total > 0 && (
@@ -236,7 +230,7 @@ function rate(timeline: Finish[], elapsed: number) {
   return perMinuteLabel((timeline.length / elapsed) * 60_000);
 }
 
-function Big(props: { role: string; label: string; value: number | string; caption?: string; loud?: boolean }) {
+function Big(props: { role: string; label: string; value: number | string; loud?: boolean }) {
   return (
     <div className={`mon-kpi role-${props.role} ${props.loud ? "loud" : ""} ${props.value === 0 ? "zero" : ""}`}>
       <div className="mon-kpi-label">
@@ -244,7 +238,6 @@ function Big(props: { role: string; label: string; value: number | string; capti
         {props.label}
       </div>
       <div className="mon-kpi-value">{props.value}</div>
-      {props.caption && <div className="mon-kpi-caption">{props.caption}</div>}
     </div>
   );
 }

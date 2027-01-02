@@ -64,6 +64,7 @@ fn the_monitor_shows_the_run_at_a_glance_when_wide() {
     }
     // The big percentage: 2 of 3 is 66%.
     assert!(text.contains("█▄▄█ █▄▄█ %"), "{text}");
+    assert!(!text.contains("ETA"), "no estimate during a run\n{text}");
     let (_directory, mut app) = state(State::MonitorFinished);
     let text = screen(&mut app, 120, 35);
     for expected in [

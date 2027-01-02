@@ -4,6 +4,7 @@ use crate::{
     execution::tags::TagSelection,
     filter::CompiledFilter,
     model::{Project, Test, normalize},
+    robot_options::{Kind, OPTIONS},
 };
 use anyhow::{Context, Result, bail};
 use std::{
@@ -77,8 +78,12 @@ impl ExecutionPlan {
             .output_dir
             .parent()
             .context("Execution output directory has no parent")?;
+        self.fresh_run_in(parent)
+    }
+    /// `fresh_run` with its results in `folder`: it may have changed since.
+    pub fn fresh_run_in(&self, folder: &Path) -> Result<Self> {
         let mut next = self.clone();
-        next.output_dir = unique_output_dir(parent)?;
+        next.output_dir = unique_output_dir(folder)?;
         let option = next
             .args
             .iter()
@@ -239,7 +244,10 @@ pub fn plan(
     let output_dir = unique_output_dir(&output_root)?;
     let included_paths: HashSet<PathBuf> = tests.iter().map(|test| test.path.clone()).collect();
     audit_parseinclude_paths(&project.root, &included_paths)?;
-    let patterns = test_patterns(project, &tests, &included_paths)?;
+    // In another language, a file can hold tests that discovery did not see.
+    let translated =
+        (config.extra_args.iter()).any(|arg| arg == "--language" || arg.starts_with("--language="));
+    let patterns = test_patterns(project, &tests, &included_paths, translated)?;
     let mut args = Vec::new();
     let program = if let Some(python) = &config.python {
         args.extend(["-m".into(), "robot".into()]);
@@ -353,7 +361,8 @@ pub fn plan(
 /// files hold nothing else, and a complete suite needs one, `Suite.*`. (Not
 /// `--suite`: Robot runs only tests matching both it and `--test`.) Either
 /// would also run a test discovery did not see, so both need every included
-/// file to be exact; otherwise each test is named.
+/// file to be exact, and no `--language` (`translated`); otherwise each test
+/// is named.
 ///
 /// Only a test named on its own can bring in others that share its name, so
 /// only such a test is refused: one duplicate name does not block the runs
@@ -362,6 +371,7 @@ fn test_patterns(
     project: &Project,
     tests: &[&Test],
     included: &HashSet<PathBuf>,
+    translated: bool,
 ) -> Result<Vec<String>> {
     let selected: HashSet<&str> = tests.iter().map(|test| test.id.as_str()).collect();
     // Robot's --test matches both a short and a fully qualified name, ignoring
@@ -387,9 +397,10 @@ fn test_patterns(
         }
         Ok(escape_selector(&full))
     };
-    if !included
-        .iter()
-        .all(|path| project.exact_files.contains(path))
+    if translated
+        || !included
+            .iter()
+            .all(|path| project.exact_files.contains(path))
     {
         return tests.iter().map(|test| name(test)).collect();
     }
@@ -484,52 +495,37 @@ fn resolve(base: &Path, path: &Path) -> PathBuf {
 /// Only complete, documented non-selection options are accepted. Robot accepts
 /// abbreviations; a denylist cannot safely cover those or argument files.
 pub fn validate_extra_args(args: &[String]) -> Result<()> {
-    const VALUES: &[&str] = &[
-        "--loglevel",
-        "--console",
-        "--consolewidth",
-        "--consolecolors",
-        "--consolemarkers",
-        "--maxassignlength",
-        "--maxerrorlines",
-        "--reporttitle",
-        "--logtitle",
-        "--tagdoc",
-        "--tagstatinclude",
-        "--tagstatexclude",
-        "--tagstatcombine",
-        "--tagstatlink",
-        "--removekeywords",
-        "--flattenkeywords",
-    ];
-    const FLAGS: &[&str] = &["--splitlog", "--nostatusrc"];
+    let accepted = |name: &str| {
+        let name = name.strip_prefix("--")?;
+        (OPTIONS.iter()).find(|option| option.name == name && option.in_extra_args())
+    };
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
-        if FLAGS.contains(&arg.as_str()) {
-            i += 1;
-            continue;
-        }
-        if let Some((option, value)) = arg.split_once('=') {
-            if VALUES.contains(&option) && !value.is_empty() {
-                validate_extra_value(option, value)?;
+        let (name, value) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (arg.as_str(), None),
+        };
+        match (accepted(name), value) {
+            (Some(option), None) if option.kind == Kind::Flag => i += 1,
+            (Some(option), Some(value)) if option.kind != Kind::Flag && !value.is_empty() => {
+                option.check_safe(value)?;
                 i += 1;
-                continue;
             }
-        } else if VALUES.contains(&arg.as_str()) {
-            let value = args
-                .get(i + 1)
-                .with_context(|| format!("Missing value for {arg}"))?;
-            if value.starts_with('-') || value.is_empty() {
-                bail!("Missing or invalid value for {arg}");
+            (Some(option), None) => {
+                let value = args
+                    .get(i + 1)
+                    .with_context(|| format!("Missing value for {arg}"))?;
+                if value.starts_with('-') || value.is_empty() {
+                    bail!("Missing or invalid value for {arg}");
+                }
+                option.check_safe(value)?;
+                i += 2;
             }
-            validate_extra_value(arg, value)?;
-            i += 2;
-            continue;
+            _ => bail!(
+                "Unsupported additional Robot argument '{arg}'. Use complete safe long options; selection, input files, listeners, argument files and output paths are managed by RobotRun"
+            ),
         }
-        bail!(
-            "Unsupported additional Robot argument '{arg}'. Use complete safe long options; selection, input files, listeners, argument files and output paths are managed by RobotRun"
-        );
     }
     Ok(())
 }
@@ -671,15 +667,6 @@ fn compact_selection(
     );
     *args = direct;
     Ok(Some((path, content)))
-}
-
-fn validate_extra_value(option: &str, value: &str) -> Result<()> {
-    if option == "--console" && !["verbose", "dotted", "quiet", "none"].contains(&value) {
-        bail!(
-            "Custom Robot console classes are not supported because they can alter the confirmed selection. Use verbose, dotted, quiet or none"
-        );
-    }
-    Ok(())
 }
 
 #[cfg(test)]

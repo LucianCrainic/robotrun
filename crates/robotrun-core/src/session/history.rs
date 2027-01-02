@@ -169,6 +169,10 @@ impl Session {
         match event {
             CoreEvent::HistoryScanned(Ok(entries)) => self.history_scanned(entries),
             CoreEvent::HistoryScanned(Err(error)) => notify(Notice::HistoryFailed { error }),
+            CoreEvent::ResultsDirResolved { dir, result } => match result {
+                Ok(resolved) => self.use_results_dir(Some(dir), resolved),
+                Err(error) => notify(Notice::ResultsDirInvalid { error }),
+            },
             CoreEvent::RunLoaded { id, results } => self.run_loaded(&id, results),
             CoreEvent::RunRecorded { id, result } => self.run_recorded(&id, result),
             CoreEvent::RunsDeleted { ids, errors, prune } => {
@@ -364,17 +368,89 @@ impl Session {
         if output.is_absolute() {
             return output.clone();
         }
+        self.working_dir().join(output)
+    }
+
+    /// The opened directory, or the one of an opened file.
+    pub(super) fn project_dir(&self) -> PathBuf {
         let root = &self.project.root;
-        let base = if root.is_dir() {
+        if root.is_dir() {
             root.clone()
         } else {
             root.parent().map(Path::to_path_buf).unwrap_or_default()
-        };
-        let cwd = match &self.config.working_dir {
+        }
+    }
+
+    /// Where Robot runs.
+    fn working_dir(&self) -> PathBuf {
+        let base = self.project_dir();
+        match &self.config.working_dir {
             Some(directory) => base.join(directory),
             None => base,
-        };
-        cwd.join(output)
+        }
+    }
+
+    /// The folder that gets a new folder per run, and what the project's own
+    /// setting for it is (`None`: the configuration's).
+    pub fn results_dir(&self) -> (PathBuf, Option<&str>) {
+        (self.history_dir(), self.state.results_dir.as_deref())
+    }
+
+    /// `SetResultsDir`: only the engine can tell where a folder really is.
+    pub(super) fn set_results_dir(&mut self, dir: Option<String>) -> Vec<Effect> {
+        if self.results_dir_locked() {
+            return notify(Notice::ResultsDirLocked);
+        }
+        let dir = dir.filter(|dir| !dir.trim().is_empty());
+        match dir {
+            Some(dir) => vec![Effect::ResolveResultsDir {
+                dir,
+                project_dir: self.project_dir(),
+                working_dir: self.working_dir(),
+            }],
+            None if self.state.results_dir.is_none() => vec![],
+            None => self.use_results_dir(None, self.configured_output_dir.clone()),
+        }
+    }
+
+    /// A run belongs to the folder it was started in until it is recorded.
+    fn results_dir_locked(&self) -> bool {
+        self.busy() || self.finalizing > 0 || !self.unrecorded.is_empty()
+    }
+
+    /// Keep runs in `resolved` from now on, and show the ones already there.
+    fn use_results_dir(&mut self, dir: Option<String>, resolved: PathBuf) -> Vec<Effect> {
+        // A run may have started while the engine looked.
+        if self.results_dir_locked() {
+            return notify(Notice::ResultsDirLocked);
+        }
+        self.state.results_dir = dir;
+        let mut effects = self.save_state();
+        effects.push(Effect::Notify(Notice::ResultsDirSet {
+            dir: resolved.clone(),
+        }));
+        if self.config.output_dir == resolved {
+            return effects;
+        }
+        self.config.output_dir = resolved;
+        self.history.clear();
+        self.viewed = None;
+        self.pending_delete = None;
+        self.live_runs.clear();
+        // Its sources are in the other folder.
+        if (self.review.as_ref()).is_some_and(|review| self.is_merge_review(&review.plan)) {
+            self.review = None;
+        }
+        effects.extend(self.replan_review());
+        if self.history_enabled {
+            effects.push(Effect::ScanHistory {
+                dir: self.history_dir(),
+            });
+        }
+        if self.finds_live_runs {
+            effects.push(self.discover_live_runs());
+        }
+        effects
     }
 
     fn entry_mut(&mut self, id: &str) -> Option<&mut HistoryEntry> {

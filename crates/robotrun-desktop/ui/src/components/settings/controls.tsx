@@ -3,6 +3,7 @@
 // always readable before it changes.
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { type LucideIcon, Minus, Plus, RotateCcw } from "lucide-react";
+import { Select } from "../Menu";
 
 export function Section(props: { id?: string; title?: string; intro?: ReactNode; children?: ReactNode; actions?: ReactNode }) {
   return (
@@ -23,6 +24,8 @@ export function Section(props: { id?: string; title?: string; intro?: ReactNode;
 
 export function Row(props: {
   label: string;
+  /** What it is called elsewhere: `--loglevel`. */
+  tag?: string;
   hint?: ReactNode;
   children?: ReactNode;
   id?: string;
@@ -35,6 +38,7 @@ export function Row(props: {
       <div className="text">
         <div className="label">
           {props.label}
+          {props.tag && <code>{props.tag}</code>}
           {props.reset && (
             <button className="row-reset" title={props.reset.title} aria-label={`${props.label}: ${props.reset.title}`} onClick={props.reset.onReset}>
               <RotateCcw size={11} /> Reset
@@ -115,27 +119,35 @@ export function Segmented<T extends string>(props: {
   );
 }
 
-export function Select<T extends string>(props: {
-  value: T;
-  options: readonly (readonly [T, string])[];
-  onChange: (value: T) => void;
+/** A line of text that applies when it is left, or on Enter. */
+export function TextField(props: {
+  value: string;
   label: string;
+  onCommit: (value: string) => void;
   describedBy?: string;
+  placeholder?: string;
+  numeric?: boolean;
+  mono?: boolean;
 }) {
+  const [value, setValue] = useState(props.value);
+  useEffect(() => setValue(props.value), [props.value]);
   return (
-    <select
-      className="field set-select"
-      value={props.value}
-      aria-label={props.label}
-      aria-describedby={props.describedBy}
-      onChange={(event) => props.onChange(event.target.value as T)}
-    >
-      {props.options.map(([value, label]) => (
-        <option key={value} value={value}>
-          {label}
-        </option>
-      ))}
-    </select>
+    <label className="field text-field">
+      <input
+        className={props.mono ? "mono" : undefined}
+        value={value}
+        inputMode={props.numeric ? "numeric" : undefined}
+        aria-label={props.label}
+        aria-describedby={props.describedBy}
+        placeholder={props.placeholder}
+        title={value || undefined}
+        autoComplete="off"
+        spellCheck={false}
+        onChange={(event) => setValue(event.target.value)}
+        onBlur={() => value !== props.value && props.onCommit(value)}
+        onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
+      />
+    </label>
   );
 }
 

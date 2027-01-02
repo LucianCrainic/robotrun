@@ -187,7 +187,9 @@ pub fn state(state: State) -> (TempDir, App) {
         }
         State::Overrides | State::OverrideInput => {
             key(&mut app, KeyCode::Char('E'));
-            key(&mut app, KeyCode::Down);
+            key(&mut app, KeyCode::Char('/'));
+            typing(&mut app, "--logtitle");
+            key(&mut app, KeyCode::Enter);
             key(&mut app, KeyCode::Enter);
             typing(&mut app, "My log");
             key(&mut app, KeyCode::Enter);

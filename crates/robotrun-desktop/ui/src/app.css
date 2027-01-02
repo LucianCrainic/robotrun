@@ -1817,10 +1817,6 @@ button.chip:hover {
   background: var(--fail-soft);
   border-color: color-mix(in srgb, var(--fail) 55%, transparent);
 }
-.mon-kpi-caption {
-  color: var(--muted);
-  font-size: clamp(11px, 0.75vw, 13px);
-}
 .mon-progress {
   grid-column: 1 / -1;
   position: relative;
@@ -2171,9 +2167,11 @@ button.chip:hover {
   box-shadow: 0 12px 32px var(--shadow);
   display: flex;
   flex-direction: column;
+  overflow-y: auto;
   animation: fade 0.08s ease-out;
 }
 .menu button {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2225,6 +2223,47 @@ button.chip:hover {
   height: 1px;
   margin: 4px 2px;
   background: var(--border);
+}
+
+/* ---- a choice from a list ---- */
+.menu.choices {
+  min-width: 120px;
+  max-width: min(320px, calc(100vw - 16px));
+}
+.menu .blank {
+  visibility: hidden;
+}
+.select {
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.select svg {
+  flex: none;
+  color: var(--muted);
+}
+.select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.field.select {
+  max-width: 220px;
+  justify-content: space-between;
+}
+.field.select:hover {
+  border-color: var(--border-strong);
+}
+/* In a chip: the chip's box, the choice a little stronger than its name. */
+.select.inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 100%;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: none;
+  font-weight: 600;
 }
 
 /* ---- notification center (title bar) ---- */
@@ -2587,6 +2626,17 @@ button.chip:hover {
   gap: 8px;
   font-weight: 500;
 }
+.set-row .label code {
+  color: var(--subtle);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: 400;
+  /* The two dashes of an option stay two dashes. */
+  font-variant-ligatures: none;
+}
+.text-field {
+  width: 220px;
+}
 /* Only a changed setting has one. */
 .row-reset {
   display: inline-flex;
@@ -2739,13 +2789,7 @@ button.chip:hover {
   color: var(--text);
   font-weight: 600;
 }
-.set-select {
-  color: var(--text);
-  max-width: 220px;
-  cursor: pointer;
-}
-.settings-pane button:focus-visible,
-.set-select:focus-visible {
+.settings-pane button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -3258,19 +3302,6 @@ kbd {
   font-weight: 600;
   white-space: nowrap;
 }
-.rerun-chip {
-  gap: 5px;
-  cursor: pointer;
-}
-.rerun-chip select {
-  border: none;
-  background: none;
-  color: var(--text);
-  font: inherit;
-  font-weight: 600;
-  padding: 0;
-  cursor: pointer;
-}
 
 /* ---- welcome page and the suite form ---- */
 .welcome {
@@ -3673,6 +3704,30 @@ kbd {
 .list-editor .field {
   width: 160px;
   height: 26px;
+}
+.list-editor .chip,
+.list-editor .tag {
+  min-width: 0;
+  max-width: 100%;
+}
+.options-filter + .hint {
+  padding: 0 2px;
+}
+.results-folder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  width: 340px;
+  max-width: 100%;
+}
+.results-folder .text-field {
+  flex: 1 1 240px;
+}
+.results-folder .hint {
+  width: 100%;
+  overflow-wrap: anywhere;
 }
 .list-editor .tag .chip-x {
   margin-left: 2px;

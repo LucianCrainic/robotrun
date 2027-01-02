@@ -583,9 +583,12 @@ fn history(session: &Session) -> Value {
             })
         })
         .collect();
+    let (dir, setting) = session.results_dir();
     json!({
         "entries": session.history().iter().map(history_entry).collect::<Vec<_>>(),
         "live": live,
+        // Where each run gets its folder, and what the project sets for it.
+        "folder": { "dir": dir, "setting": setting },
     })
 }
 

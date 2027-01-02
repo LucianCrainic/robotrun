@@ -238,15 +238,15 @@ changed right there. A setting that differs from its default carries a
   running test, and how the test map groups, orders and sizes its squares.
 - **Runs & console.** Whether a run is reviewed first (when it is not, a run
   with problems still stops at the review), what shows when it starts and
-  ends, line wrapping, automatic reruns and the Python environment.
-- **Run environment.** What the next run, or every run, gets on top of the
-  configuration: environment variables (the inherited ones listed with
-  where each effective value comes from, set, unset or reset one by one),
-  Robot variables, log level, log and report titles, split log, include
-  and exclude tags, Python paths, listeners and extra arguments. *Next
-  run* overrides are used once and never saved; *every run* overrides are
-  kept in the project state. **Clear changes** removes either layer, or
-  both. Values whose names suggest a secret are never shown or sent back to
+  ends, line wrapping, automatic reruns, the Python environment and the
+  folder where the suite's results go.
+- **Robot options** and **Environment variables.** What the next run, or
+  every run, gets on top of the configuration: every option of `robot`,
+  with what it does (the ones RobotRun manages say why), and environment
+  variables (the inherited ones listed with where each effective value comes
+  from, set, unset or reset one by one). *Next run* overrides are used once
+  and never saved; *every run* overrides are kept in the project state.
+  **Clear changes** removes either layer, or both. Values whose names suggest a secret are never shown or sent back to
   the window. The run review lists the overrides a run uses. See
   [Execution overrides](../../docs/configuration.md#execution-overrides).
 - **Monitor** and **Notifications.** The monitor's cards; which pop-up

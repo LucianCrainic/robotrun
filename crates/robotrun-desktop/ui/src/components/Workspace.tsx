@@ -4,7 +4,7 @@
 // them — or is hidden. Panes sharing a dock split it (a column stacks them, a
 // strip sets them side by side). A pane moves by dragging its grip onto a
 // dock, or from the grip's menu; both write the layout to the preferences.
-import { createContext, Fragment, type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import { createContext, Fragment, type ReactNode, useContext, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowLeft,
@@ -26,6 +26,7 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { Explorer } from "./Explorer";
 import { Failures } from "./Failures";
 import { Gutter } from "./Gutter";
+import { Menu } from "./Menu";
 import { Tabs } from "./Tabs";
 
 export const DOCK_NAMES: Record<Dock, string> = { left: "Left", top: "Top", bottom: "Bottom", right: "Right" };
@@ -335,71 +336,6 @@ export function PaneGrip() {
           </button>
         </Menu>
       )}
-    </div>
-  );
-}
-
-/** A small popup menu under `anchor`; closes on Escape, a click outside or
- * a choice. */
-export function Menu(props: {
-  anchor: React.RefObject<HTMLElement | null>;
-  onClose: () => void;
-  children: ReactNode;
-  align?: "left" | "right";
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
-  const close = useRef(props.onClose);
-  close.current = props.onClose;
-  useEffect(() => {
-    const anchor = props.anchor.current?.getBoundingClientRect();
-    const menu = ref.current?.getBoundingClientRect();
-    if (!anchor || !menu) return;
-    const left =
-      props.align === "left"
-        ? Math.min(anchor.left, window.innerWidth - menu.width - 8)
-        : Math.max(8, anchor.right - menu.width);
-    const below = anchor.bottom + 4;
-    const top = below + menu.height > window.innerHeight - 8 ? Math.max(8, anchor.top - menu.height - 4) : below;
-    setPosition({ top, left });
-    ref.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
-  }, [props.anchor, props.align]);
-  useEffect(() => {
-    const onDown = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (!ref.current?.contains(target) && !props.anchor.current?.contains(target)) close.current();
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        close.current();
-        props.anchor.current?.focus();
-      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        event.preventDefault();
-        const items = [...(ref.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
-        const at = items.indexOf(document.activeElement as HTMLButtonElement);
-        const next = items[(at + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length];
-        next?.focus();
-      }
-    };
-    window.addEventListener("pointerdown", onDown, true);
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      window.removeEventListener("pointerdown", onDown, true);
-      window.removeEventListener("keydown", onKey, true);
-    };
-  }, [props.anchor]);
-  return (
-    <div
-      ref={ref}
-      className="menu"
-      role="menu"
-      style={position ? { top: position.top, left: position.left } : { visibility: "hidden", top: 0, left: 0 }}
-      onClick={(event) => {
-        if ((event.target as HTMLElement).closest("button")) close.current();
-      }}
-    >
-      {props.children}
     </div>
   );
 }
