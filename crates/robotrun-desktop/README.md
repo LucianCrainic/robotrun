@@ -169,8 +169,9 @@ median and 90th-percentile test time, the longest test, the share of the run
 spent in tests, and a histogram of test durations), the slowest tests,
 progress per suite file with the failing suites first, and the pass/fail
 trend of recent runs. The header shows the automatic-rerun setting, and
-which rerun is running. Each card can be hidden in Settings → Monitor. `F`
-toggles full screen and `Esc` closes it. While it is open it keeps the
+which rerun is running. Each card can be hidden in Settings → Monitor. `Esc`
+closes it. It fills the window: the title bar's full screen button, or `F`,
+works for the workspace and the monitor alike. While it is open it keeps the
 screen awake (Screen Wake Lock) and hides an idle pointer.
 
 ### Rerunning failures automatically

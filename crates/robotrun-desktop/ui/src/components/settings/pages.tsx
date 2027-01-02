@@ -235,7 +235,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
       ["mod+K", "Search tests, or settings while they are open"],
       ["mod+shift+enter", "Switch the room for the tabs: normal, tall, full"],
       ["M", "Open or close the monitor"],
-      ["F", "Full screen, in the monitor"],
+      ["F", "Enter or leave full screen"],
       ["mod+,", "Open or close settings"],
       ["?", "Show these shortcuts"],
       ["esc", "Close a dialog, settings or the monitor"],

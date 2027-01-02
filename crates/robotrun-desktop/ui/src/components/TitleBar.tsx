@@ -2,12 +2,14 @@ import { useRef, useState } from "react";
 import {
   ChevronsUpDown,
   CircleCheck,
+  Expand,
   FolderOpen,
   Plus,
   Eye,
   EyeOff,
   LayoutDashboard,
   Loader2,
+  Minimize,
   Monitor,
   MonitorPlay,
   Moon,
@@ -26,6 +28,7 @@ import { Menu } from "./Menu";
 import { DOCK_ICONS, DOCK_NAMES, setPaneHidden } from "./Workspace";
 import { openSuite } from "./Suites";
 import { keyLabel } from "../keys";
+import { toggleFullscreen, useFullscreen } from "../desktop";
 import { NotificationCenter } from "./Notifications";
 
 /** `/work/.env/bin/python` → `.env`; a bare program stays as it is. */
@@ -86,7 +89,7 @@ export function TitleBar() {
       </div>
       <button
         className="btn sm monitor-btn"
-        title="Monitor mode: a full-screen live dashboard for long runs (M)"
+        title="Monitor mode: a live dashboard for long runs (M)"
         onClick={() => setView({ monitor: true })}
       >
         <MonitorPlay size={14} /> Monitor
@@ -112,10 +115,23 @@ export function TitleBar() {
       </div>
       <NotificationCenter />
       <PanesButton />
+      <FullscreenButton />
       <button className="icon-btn" title={`Settings (${keyLabel("mod+,")})`} aria-label="Settings" onClick={() => setView({ settings: true })}>
         <Settings size={16} />
       </button>
     </div>
+  );
+}
+
+/** Full screen or a window, for the workspace and the monitor alike. */
+function FullscreenButton() {
+  const fullscreen = useFullscreen();
+  const Icon = fullscreen ? Minimize : Expand;
+  const label = fullscreen ? "Leave full screen" : "Full screen";
+  return (
+    <button className="icon-btn" title={`${label} (F)`} aria-label={label} onClick={() => void toggleFullscreen()}>
+      <Icon size={16} />
+    </button>
   );
 }
 

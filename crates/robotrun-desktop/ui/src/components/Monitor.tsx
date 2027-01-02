@@ -4,16 +4,15 @@
 // now, the failures as they land, and the pace of the run over time.
 //
 // Open it with the title bar's monitor button, `M`, or `#monitor` in the URL
-// (a second browser window on a wall screen). Esc leaves, F goes full screen.
-// It keeps the screen awake while open, where the browser allows it.
+// (a second browser window on a wall screen). Esc leaves. It fills the window,
+// which the title bar's button or F makes full screen. It keeps the screen awake while open, where the browser allows it.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Expand, Minimize, Settings, X } from "lucide-react";
+import { Settings, X } from "lucide-react";
 import { Logo } from "./Logo";
 import type { ProjectView, Sections } from "../protocol";
 import { elapsedMs, familiesOf, finishes, phase, type Finish, useNow, useTiles } from "../derive";
-import { clock, coarse, frontDialog, plural, setView, toast, useStore } from "../store";
+import { clock, coarse, frontDialog, plural, setView, useStore } from "../store";
 import { MONITOR_STRIP, setPrefs, usePrefs } from "../prefs";
-import { errorText, fullscreenState, onFullscreenChange, setFullscreen as setWindowFullscreen } from "../desktop";
 import { perMinuteNumber, Slowest, Stats, Suites, Trend } from "./MonitorInsights";
 import { type HeatGroup, HeatMap } from "./HeatMap";
 import { ProgressBar } from "./ProgressBar";
@@ -41,36 +40,8 @@ export function Monitor() {
   const strip = MONITOR_STRIP.some((card) => cards[card]);
   const decided = run.passed + run.failed;
   const timeline = useMemo(() => finishes(s), [s.timeline, s.results, s.run.viewedId, s.run.active, s.run.viewingActive]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [fullscreen, setFullscreen] = useState(false);
   const idleCursor = useIdleCursor();
   useWakeLock(wakeLock);
-
-  const changeFullscreen = (next: boolean) => {
-    setWindowFullscreen(next)
-      .then(() => setFullscreen(next))
-      .catch((error: unknown) => toast(`Could not ${next ? "enter" : "leave"} full screen: ${errorText(error)}`, true));
-  };
-  const closeMonitor = () => {
-    if (fullscreen) changeFullscreen(false);
-    setView({ monitor: false });
-  };
-
-  // Follow full screen entered or left outside the monitor (the browser's
-  // Escape, the window manager).
-  useEffect(() => {
-    let active = true;
-    const sync = () => {
-      fullscreenState()
-        .then((value) => active && setFullscreen(value))
-        .catch(() => {});
-    };
-    const stop = onFullscreenChange(sync);
-    sync();
-    return () => {
-      active = false;
-      stop();
-    };
-  }, []);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -78,15 +49,13 @@ export function Monitor() {
       if (event.defaultPrevented || useStore.getState().settings || frontDialog(useStore.getState())) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key === "Escape") {
-        // The desktop app's window leaves full screen first, as a browser does.
         event.preventDefault();
-        if (fullscreen) changeFullscreen(false);
-        else closeMonitor();
-      } else if (event.key.toLowerCase() === "f") changeFullscreen(!fullscreen);
+        setView({ monitor: false });
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [fullscreen]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []);
 
   const runningTest = run.active ? s.statuses.running : null;
   const title = (() => {
@@ -131,13 +100,10 @@ export function Monitor() {
         </div>
         <div className="spacer" />
         <div className="mon-clock">{clock(now, true)}</div>
-        <button className="icon-btn" title={fullscreen ? "Leave full screen (F)" : "Full screen (F)"} onClick={() => changeFullscreen(!fullscreen)}>
-          {fullscreen ? <Minimize size={16} /> : <Expand size={16} />}
-        </button>
         <button className="icon-btn" title="Monitor settings" aria-label="Monitor settings" onClick={() => setView({ settings: true, settingsSection: "monitor" })}>
           <Settings size={16} />
         </button>
-        <button className="icon-btn" title="Close monitor (Esc)" onClick={closeMonitor}>
+        <button className="icon-btn" title="Close monitor (Esc)" onClick={() => setView({ monitor: false })}>
           <X size={16} />
         </button>
       </header>
