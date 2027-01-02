@@ -1,8 +1,10 @@
-# Checks every change on macOS and Linux. The release workflows require it to
+# Checks every change on Linux, macOS and Windows. The release workflows require it to
 # have passed on the commit they release (scripts/release.sh).
 #
 #   rust    fmt, clippy and the tests, against the oldest and newest
 #           supported Robot Framework
+#   windows the same for the engine and the desktop app: the terminal app does
+#           not support Windows (ADR 0004)
 #   ui      the desktop app's UI type-checks, builds and passes its browser tests
 #   checks  crate boundaries, scripts, workflows and versions
 name: CI
@@ -61,6 +63,32 @@ jobs:
         run: cargo check --locked -p robotrun-desktop --no-default-features --features web --bin robotrun-web
       - run: cargo package --locked --list -p robotrun-core
       - run: cargo package --locked --list -p robotrun
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the oldest and the newest supported Robot Framework
+        run: |
+          for robot in 7.0.1 7.5.1; do
+            python -m venv "$RUNNER_TEMP/rf-$robot"
+            "$RUNNER_TEMP/rf-$robot/Scripts/python" -m pip install "robotframework==$robot"
+          done
+      - run: cargo clippy -p robotrun-core -p robotrun-desktop --all-targets --all-features --locked -- -D warnings
+      - name: Test with Robot Framework 7.0.1
+        run: ROBOTRUN_TEST_PYTHON="$(cygpath -w "$RUNNER_TEMP/rf-7.0.1/Scripts/python.exe")" cargo test -p robotrun-core -p robotrun-desktop --all-features --locked --no-fail-fast
+      - name: Test with Robot Framework 7.5.1
+        run: ROBOTRUN_TEST_PYTHON="$(cygpath -w "$RUNNER_TEMP/rf-7.5.1/Scripts/python.exe")" cargo test -p robotrun-core -p robotrun-desktop --all-features --locked --no-fail-fast
 
   ui:
     runs-on: ubuntu-latest
