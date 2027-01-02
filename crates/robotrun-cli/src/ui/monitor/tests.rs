@@ -64,6 +64,7 @@ fn the_monitor_shows_the_run_at_a_glance_when_wide() {
     }
     // The big percentage: 2 of 3 is 66%.
     assert!(text.contains("█▄▄█ █▄▄█ %"), "{text}");
+    assert!(!text.contains("ETA"), "no estimate during a run\n{text}");
     let (_directory, mut app) = state(State::MonitorFinished);
     let text = screen(&mut app, 120, 35);
     for expected in [
@@ -319,6 +320,20 @@ fn an_unfinished_run_never_fills_its_gauge() {
     let gauge = text.lines().find(|row| row.starts_with(" ━")).unwrap();
     assert!(gauge.contains("━╸"), "{text}");
     assert!(text.contains("█▀▀█ █▀▀█"), "99%\n{text}");
+}
+
+#[test]
+fn the_gauge_keeps_a_failure_where_it_happened() {
+    let (_directory, mut app) = run_all(1, 20);
+    // The tenth test fails, the next five pass.
+    progressed(&mut app, 20, 0..15);
+    let buffer = draw(&mut app, 82, 24);
+    let row = (0..24).find(|&y| buffer[(1, y)].symbol() == "━").unwrap();
+    let failed: Vec<u16> = (1..81)
+        .filter(|&x| buffer[(x, row)].fg == theme::FAIL)
+        .collect();
+    assert_eq!(failed, [37, 38, 39, 40]);
+    assert_eq!(buffer[(41, row)].fg, theme::PASS);
 }
 
 #[test]

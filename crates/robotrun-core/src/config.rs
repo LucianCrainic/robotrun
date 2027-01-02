@@ -119,8 +119,11 @@ pub struct Config {
     pub python: Option<String>,
     /// `robot.working_dir`, resolved; `Some` after `load`.
     pub working_dir: Option<PathBuf>,
-    /// `history.dir`, resolved.
+    /// `history.dir`, resolved; the project's own results folder once
+    /// `Session` knows it (`ProjectState::results_dir`).
     pub output_dir: PathBuf,
+    /// `--output-dir` was given: it wins over the remembered results folder.
+    pub output_dir_override: bool,
     /// `robot.pythonpath`, resolved.
     pub python_paths: Vec<PathBuf>,
     pub variables: Vec<String>,
@@ -261,6 +264,26 @@ fn key_at(text: &str, offset: usize) -> Option<String> {
         }
     }
     Some(out)
+}
+
+/// Where runs are kept for `dir`, as `history.dir`, `--output-dir` or a
+/// project's results folder gives it: `{project}` and `~` are replaced, and a
+/// relative path is inside the project.
+pub fn resolve_history_dir(
+    dir: &Path,
+    project_dir: &Path,
+    working_dir: &Path,
+    dirs: &Dirs,
+) -> Result<PathBuf> {
+    let dir = match dir.to_str() {
+        Some(text) if text.contains("{project}") => {
+            PathBuf::from(text.replace("{project}", &project_key(project_dir)))
+        }
+        _ => dir.to_path_buf(),
+    };
+    let resolved = project_dir.join(expand_tilde(&dir, &dirs.home));
+    check_history_dir(&dir, &resolved, project_dir, working_dir)?;
+    Ok(resolved)
 }
 
 /// `history.dir` (`raw`, resolved to `resolved`) must be a directory of its
@@ -509,6 +532,7 @@ impl Default for Config {
             // Unresolved, for embedders and tests: `load` gives the real
             // default, under the home directory.
             output_dir: PathBuf::from(".robotrun/results"),
+            output_dir_override: false,
             python_paths: vec![],
             variables: vec![],
             extra_args: vec![],
@@ -626,20 +650,11 @@ impl Config {
             Some(dir) => dir.clone(),
             None => PathBuf::from(history.dir),
         };
-        let history_dir = match history_dir.to_str() {
-            Some(dir) if dir.contains("{project}") => {
-                PathBuf::from(dir.replace("{project}", &project_key(project_dir)))
-            }
-            _ => history_dir,
-        };
-        let output_dir = anchor(&history_dir);
-        if let Err(error) = check_history_dir(&history_dir, &output_dir, project_dir, &working_dir)
-        {
-            return Err(match &overrides.output_dir {
+        let output_dir = resolve_history_dir(&history_dir, project_dir, &working_dir, dirs)
+            .map_err(|error| match &overrides.output_dir {
                 Some(dir) => anyhow!("Invalid --output-dir {}: {error:#}", dir.display()),
                 None => in_file("history", "dir", error),
-            });
-        }
+            })?;
         let python_paths = (robot.pythonpath.iter())
             .chain(&overrides.python_paths)
             .map(|path| anchor(path))
@@ -667,6 +682,7 @@ impl Config {
             python,
             working_dir: Some(working_dir),
             output_dir,
+            output_dir_override: overrides.output_dir.is_some(),
             python_paths,
             variables,
             extra_args,

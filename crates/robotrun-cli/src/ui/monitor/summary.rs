@@ -181,9 +181,8 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &App, data: &Data, area: Rect, 
         counts(app, data, width)
     });
     rows.push(Line::from(if data.active || data.done() > 0 {
-        chrome::gauge_spans(
-            (data.pass, data.fail, data.skip),
-            total,
+        chrome::gauge_of_cells(
+            &app.session.progress_cells(width),
             width,
             // The leading edge pulses only while the run is alive.
             if data.active {
@@ -248,12 +247,8 @@ fn counts(app: &App, data: &Data, width: usize) -> Line<'static> {
             tile("Duration", "", elapsed, theme::info(), TIME, 1)
         });
     }
-    // Both stay for as long as the run does, known or not: a number that
+    // It stays for as long as the run does, known or not: a number that
     // comes or goes would change how the others fit.
-    if data.active {
-        let eta = data.eta().map_or("—".into(), whole);
-        tiles.push(tile("ETA", "ETA", eta, theme::info(), TIME, 2));
-    }
     let pace = data.pace();
     if data.active || pace.is_some() {
         let pace = pace.unwrap_or("—".into());

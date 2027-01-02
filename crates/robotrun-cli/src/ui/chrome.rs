@@ -19,7 +19,7 @@ use ratatui::{
 };
 use robotrun_core::{
     environments::{ActiveEnvironment, EnvReason, Probe},
-    execution::Scope,
+    execution::{Scope, results::Status},
     history::HistoryEntry,
     protocol::FilterField,
     session::Verdict,
@@ -653,6 +653,30 @@ pub fn gauge_spans(
             used = end;
         }
     }
+    spans.extend(gauge_rest(used, width, elapsed));
+    spans
+}
+
+/// The gauge of `gauge_spans`, each cell in the hue of the tests that ran
+/// there: a failure stays where it happened.
+pub fn gauge_of_cells(cells: &[Status], width: usize, elapsed: Duration) -> Vec<Span<'static>> {
+    let mut spans: Vec<_> = (cells.chunk_by(|a, b| a == b))
+        .map(|part| {
+            let color = match part[0] {
+                Status::Pass => theme::PASS,
+                Status::Fail => theme::FAIL,
+                Status::Skip => theme::SKIP,
+            };
+            Span::styled("━".repeat(part.len()), theme::fg(color))
+        })
+        .collect();
+    spans.extend(gauge_rest(cells.len(), width, elapsed));
+    spans
+}
+
+/// What is left of a gauge after its `used` cells.
+fn gauge_rest(used: usize, width: usize, elapsed: Duration) -> Vec<Span<'static>> {
+    let mut spans = vec![];
     if used < width {
         // The leading edge pulses, so a long test still reads as alive.
         let pulse = (elapsed.as_millis() / 400).is_multiple_of(2);

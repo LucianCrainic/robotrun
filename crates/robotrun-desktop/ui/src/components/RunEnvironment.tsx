@@ -1,19 +1,19 @@
-// The "Run environment" settings page (ADR 0003 D2): environment variables
-// and Robot Framework settings that RobotRun applies to the test process only,
-// in two layers: the next run (kept in memory, taken by the next run you
+// The "Environment variables" settings page (ADR 0003 D2), and what it shares
+// with the Robot Framework options (RobotOptions.tsx): both apply to the test
+// process only, in two layers: the next run (kept in memory, taken by the next run you
 // start) and every run (saved with the project). Nothing here changes the
 // virtual environment, a project file or RobotRun's own environment.
 //
 // The host masks sensitive values (names with PASSWORD, TOKEN, SECRET, KEY…):
 // they arrive as MASK and can be sent back as MASK to keep them, so a secret
 // is never shown again once saved.
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Eye, EyeOff, Lock, Plus, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { MASK, type EnvEntryView, type OverrideScope, type Overrides, type SettingRow } from "../protocol";
 import { command, send, useStore } from "../store";
 import { Row, Section, Segmented, Switch } from "./settings/controls";
 
-const SCOPE_NAMES: Record<OverrideScope, string> = { run: "Next run", persistent: "Every run" };
+export const SCOPE_NAMES: Record<OverrideScope, string> = { run: "Next run", persistent: "Every run" };
 const ORIGIN_NAMES: Record<EnvEntryView["origin"], string> = {
   inherited: "Inherited",
   persistent: "Every run",
@@ -35,7 +35,7 @@ export function looksSensitive(name: string): boolean {
 }
 
 /** A copy of `layer` changed by `edit`, sent as the scope's new layer. */
-function update(scope: OverrideScope, layer: Overrides, edit: (next: Required<Overrides>) => void) {
+export function update(scope: OverrideScope, layer: Overrides, edit: (next: Required<Overrides>) => void) {
   const next: Required<Overrides> = {
     env: { ...(layer.env ?? {}) },
     unsetEnv: [...(layer.unsetEnv ?? [])],
@@ -49,12 +49,25 @@ function update(scope: OverrideScope, layer: Overrides, edit: (next: Required<Ov
     pythonpath: [...(layer.pythonpath ?? [])],
     listeners: [...(layer.listeners ?? [])],
     extraArgs: [...(layer.extraArgs ?? [])],
+    options: { ...(layer.options ?? {}) },
   };
   edit(next);
   command({ kind: "setOverrides", scope, overrides: next });
 }
 
+export interface LayerProps {
+  scope: OverrideScope;
+  layer: Overrides;
+  rows: SettingRow[];
+}
+
 export function RunEnvironmentSection() {
+  return <ScopedPage>{({ scope, layer }) => <EnvironmentVariables scope={scope} layer={layer} />}</ScopedPage>;
+}
+
+/** What both pages start with: the layer that is edited, and the way to
+ * clear it. */
+export function ScopedPage({ children }: { children: (props: LayerProps) => ReactNode }) {
   const overrides = useStore((s) => s.s?.overrides);
   const configured = useStore((s) => s.configured);
   const [scope, setScope] = useState<OverrideScope>("run");
@@ -89,7 +102,7 @@ export function RunEnvironmentSection() {
           />
         </Row>
         {counts.run + counts.persistent > 0 && (
-          <Row label="Clear changes" hint="Runs then use your configuration as it is.">
+          <Row label="Clear changes" hint="Environment variables and Robot Framework options. Runs then use your configuration as it is.">
             {counts.run > 0 && (
               <button className="btn sm" onClick={() => command({ kind: "resetOverrides", scope: "run" })}>
                 <RotateCcw size={13} /> Next run
@@ -113,8 +126,7 @@ export function RunEnvironmentSection() {
         run, which wins over the <span className="mono">[robot]</span> configuration.
         {overrides.active && " The run in progress already took its next-run changes."}
       </p>
-      <EnvironmentVariables scope={scope} layer={layer} />
-      <RobotSettings scope={scope} layer={layer} rows={overrides.settings} />
+      {children({ scope, layer, rows: overrides.settings })}
     </>
   );
 }
@@ -325,157 +337,7 @@ function ValueEditor(props: { initial: string; sensitive: boolean; onDone: (valu
   );
 }
 
-// ---- Robot Framework settings ----
-
-const LIST_KEYS = ["include", "exclude", "pythonpath", "listeners", "extraArgs"] as const;
-type ListKey = (typeof LIST_KEYS)[number];
-const LIST_HINTS: Record<ListKey, string> = {
-  include: "Tag patterns (smoke, req-*, fooANDbar, NOTwip): only matching tests run. RobotRun resolves them, so the review lists exactly the tests that run.",
-  exclude: "Tag patterns: matching tests are left out.",
-  pythonpath: "Extra module search paths, absolute or relative to the project.",
-  listeners: "Listener classes or modules, with arguments after ':' (MyListener.py:arg).",
-  extraArgs: "More Robot options, one per entry: --consolewidth=120, --removekeywords=passed, --nostatusrc… Selection and output options stay RobotRun's.",
-};
-const LOG_LEVELS = ["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "NONE"];
-
-function RobotSettings(props: { scope: OverrideScope; layer: Overrides; rows: SettingRow[] }) {
-  const { scope, layer, rows } = props;
-  const row = (key: string) => rows.find((r) => r.key === key);
-  const effective = (key: string) => {
-    const r = row(key);
-    return r && r.effective.length ? r.effective.join(r.list ? ", " : "") : "default";
-  };
-  const scalar = (key: "loglevel" | "logTitle" | "reportTitle", value: string | null) =>
-    update(scope, layer, (next) => {
-      next[key] = value && value.trim() ? value.trim() : null;
-    });
-  return (
-    <Section
-      id="setting-robotOptions"
-      title="Robot Framework options"
-      intro={`For the ${SCOPE_NAMES[scope].toLowerCase()}. A single value replaces the configured one; lists add to it.`}
-    >
-      <Row label="Variables" hint={`--variable NAME:VALUE. Now: ${effective("variables")}`}>
-        {null}
-      </Row>
-      <KeyValues
-        entries={layer.variables ?? {}}
-        onChange={(variables) => update(scope, layer, (next) => void (next.variables = variables))}
-      />
-      <Row label="Log level" hint={`--loglevel. Now: ${effective("loglevel")}`}>
-        <select
-          className="field"
-          value={layer.loglevel ?? ""}
-          aria-label="Log level"
-          onChange={(event) => scalar("loglevel", event.target.value || null)}
-        >
-          <option value="">Not overridden</option>
-          {LOG_LEVELS.map((level) => (
-            <option key={level} value={level}>
-              {level}
-            </option>
-          ))}
-          {LOG_LEVELS.filter((level) => level !== "NONE").map((level) => (
-            <option key={`${level}:INFO`} value={`${level}:INFO`}>
-              {level} (INFO shown)
-            </option>
-          ))}
-        </select>
-      </Row>
-      <Row label="Log title" hint={`--logtitle. Now: ${effective("logTitle")}`}>
-        <TextSetting value={layer.logTitle ?? ""} label="Log title" onCommit={(value) => scalar("logTitle", value)} />
-      </Row>
-      <Row label="Report title" hint={`--reporttitle. Now: ${effective("reportTitle")}`}>
-        <TextSetting value={layer.reportTitle ?? ""} label="Report title" onCommit={(value) => scalar("reportTitle", value)} />
-      </Row>
-      <Row label="Split log" hint={`--splitlog: the log in parts, for large runs. Now: ${effective("splitLog")}`}>
-        <Segmented
-          label="Split log"
-          value={layer.splitLog === true ? "on" : layer.splitLog === false ? "off" : "inherit"}
-          onChange={(value) =>
-            update(scope, layer, (next) => {
-              next.splitLog = value === "inherit" ? null : value === "on";
-            })
-          }
-          options={[
-            ["inherit", "Not overridden"],
-            ["on", "On"],
-            ["off", "Off"],
-          ]}
-        />
-      </Row>
-      {LIST_KEYS.map((key) => (
-        <Row key={key} label={row(key)?.label ?? key} hint={LIST_HINTS[key]}>
-          <ListEditor
-            items={layer[key] ?? []}
-            base={row(key)?.base ?? []}
-            label={row(key)?.label ?? key}
-            onChange={(items) => update(scope, layer, (next) => void (next[key] = items))}
-          />
-        </Row>
-      ))}
-    </Section>
-  );
-}
-
-function TextSetting(props: { value: string; label: string; onCommit: (value: string) => void }) {
-  const [value, setValue] = useState(props.value);
-  useEffect(() => setValue(props.value), [props.value]);
-  return (
-    <label className="field">
-      <input
-        value={value}
-        aria-label={props.label}
-        placeholder="Not overridden"
-        onChange={(event) => setValue(event.target.value)}
-        onBlur={() => value !== props.value && props.onCommit(value)}
-        onKeyDown={(event) => event.key === "Enter" && (event.target as HTMLInputElement).blur()}
-      />
-    </label>
-  );
-}
-
-function ListEditor(props: { items: string[]; base: string[]; label: string; onChange: (items: string[]) => void }) {
-  const [draft, setDraft] = useState("");
-  const add = () => {
-    const item = draft.trim();
-    if (!item) return;
-    props.onChange([...props.items, item]);
-    setDraft("");
-  };
-  return (
-    <div className="list-editor">
-      {props.base.map((item, index) => (
-        <span key={`base-${index}`} className="chip" title="From the configuration">
-          {item}
-        </span>
-      ))}
-      {props.items.map((item, index) => (
-        <span key={index} className="tag mono">
-          {item}
-          <button
-            className="chip-x"
-            aria-label={`Remove ${item}`}
-            onClick={() => props.onChange(props.items.filter((_, i) => i !== index))}
-          >
-            <X size={11} />
-          </button>
-        </span>
-      ))}
-      <form
-        className="field"
-        onSubmit={(event) => {
-          event.preventDefault();
-          add();
-        }}
-      >
-        <input className="mono" value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Add…" aria-label={`Add to ${props.label}`} spellCheck={false} />
-      </form>
-    </div>
-  );
-}
-
-function KeyValues(props: { entries: Record<string, string>; onChange: (entries: Record<string, string>) => void }) {
+export function KeyValues(props: { entries: Record<string, string>; onChange: (entries: Record<string, string>) => void }) {
   const names = Object.keys(props.entries);
   return (
     <div className="env-table kv">

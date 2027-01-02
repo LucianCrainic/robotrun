@@ -297,6 +297,7 @@ impl<L: Launch> Actor<L> {
                 });
             }
             effect @ (Effect::ScanHistory { .. }
+            | Effect::ResolveResultsDir { .. }
             | Effect::LoadRun { .. }
             | Effect::RecordRun { .. }
             | Effect::UpdateRunMeta { .. }

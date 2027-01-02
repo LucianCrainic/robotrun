@@ -122,6 +122,10 @@ pub enum WireCommand {
     SetRerunFailed {
         attempts: u32,
     },
+    /// `null`: the configuration's folder again.
+    SetResultsDir {
+        dir: Option<String>,
+    },
     /// Masked values (`overrides::MASK`) keep what the layer has: the host
     /// restores them before the session sees the layer.
     SetOverrides {
@@ -210,6 +214,7 @@ impl WireCommand {
             W::CloseReview => Command::CloseReview,
             W::ConfirmRun => Command::ConfirmRun,
             W::SetRerunFailed { attempts } => Command::SetRerunFailed { attempts },
+            W::SetResultsDir { dir } => Command::SetResultsDir { dir },
             W::SetOverrides { scope, overrides } => Command::SetOverrides { scope, overrides },
             W::ResetOverrides { scope } => Command::ResetOverrides { scope },
             W::AttachRun { id } => Command::AttachRun { id },

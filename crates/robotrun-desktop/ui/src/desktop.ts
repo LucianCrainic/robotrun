@@ -3,18 +3,48 @@
 // no new tab for a `target="_blank"` link, so there full screen and a run's
 // log and report go through Tauri commands. In a browser (robotrun-web) the
 // web APIs and the link itself do the same.
-import type { MouseEvent } from "react";
+import { type MouseEvent, useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { toast } from "./store";
 
-export async function fullscreenState(): Promise<boolean> {
+async function fullscreenState(): Promise<boolean> {
   return isTauri() ? invoke<boolean>("fullscreen_state") : !!document.fullscreenElement;
 }
 
-export async function setFullscreen(fullscreen: boolean): Promise<void> {
+async function setFullscreen(fullscreen: boolean): Promise<void> {
   if (isTauri()) return invoke("set_fullscreen", { fullscreen });
   if (fullscreen) await document.documentElement.requestFullscreen();
   else if (document.fullscreenElement) await document.exitFullscreen();
+}
+
+/** Enters or leaves full screen. */
+export async function toggleFullscreen() {
+  try {
+    await setFullscreen(!(await fullscreenState()));
+  } catch (error) {
+    toast(`Could not change full screen: ${errorText(error)}`, true);
+  }
+}
+
+/** Whether the window is full screen, however it got there (the button, the
+ * browser's Escape, the window manager). */
+export function useFullscreen(): boolean {
+  const [fullscreen, setShown] = useState(false);
+  useEffect(() => {
+    let active = true;
+    const sync = () => {
+      fullscreenState()
+        .then((value) => active && setShown(value))
+        .catch(() => {});
+    };
+    const stop = onFullscreenChange(sync);
+    sync();
+    return () => {
+      active = false;
+      stop();
+    };
+  }, []);
+  return fullscreen;
 }
 
 /** Whether this page is the desktop app's window (not a browser tab). */
@@ -36,7 +66,7 @@ export async function setInterfaceScale(percent: number): Promise<void> {
 
 /** Calls `handler` when the window may have entered or left full screen:
  * the browser says so; the desktop app's window only resizes. */
-export function onFullscreenChange(handler: () => void): () => void {
+function onFullscreenChange(handler: () => void): () => void {
   const target: EventTarget = isTauri() ? window : document;
   const event = isTauri() ? "resize" : "fullscreenchange";
   target.addEventListener(event, handler);

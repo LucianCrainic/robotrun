@@ -162,17 +162,17 @@ cd crates/robotrun-desktop && pnpm build && pnpm test
 
 For long runs left on a screen: the title bar's **Monitor** button, `M`, or
 `http://127.0.0.1:<port>/#monitor` in a second browser window. It shows the
-whole suite as a heat map sized to fit the screen, progress and the expected
-end time, the test running now, the failures as they land, the pace over
-time, and the latest results. Under the heat map, a strip adds statistics
-(pass rate, throughput, median and 90th-percentile test time, the longest
-test, the share of the run spent in tests, and a histogram of test
-durations), the slowest tests, progress per suite file with the failing
-suites first, and the pass/fail trend of recent runs. The header shows the
-automatic-rerun setting, and which rerun is running. Each card can be hidden
-in Settings → Monitor. `F` toggles full screen and `Esc` closes it.
-While it is open it keeps the screen awake (Screen Wake Lock) and hides an
-idle pointer.
+whole suite as a heat map sized to fit the screen, progress, the test
+running now, the failures as they land, the pace over time, and the latest
+results. Under the heat map, a strip adds statistics (pass rate, throughput,
+median and 90th-percentile test time, the longest test, the share of the run
+spent in tests, and a histogram of test durations), the slowest tests,
+progress per suite file with the failing suites first, and the pass/fail
+trend of recent runs. The header shows the automatic-rerun setting, and
+which rerun is running. Each card can be hidden in Settings → Monitor. `Esc`
+closes it. It fills the window: the title bar's full screen button, or `F`,
+works for the workspace and the monitor alike. While it is open it keeps the
+screen awake (Screen Wake Lock) and hides an idle pointer.
 
 ### Rerunning failures automatically
 
@@ -238,15 +238,15 @@ changed right there. A setting that differs from its default carries a
   running test, and how the test map groups, orders and sizes its squares.
 - **Runs & console.** Whether a run is reviewed first (when it is not, a run
   with problems still stops at the review), what shows when it starts and
-  ends, line wrapping, automatic reruns and the Python environment.
-- **Run environment.** What the next run, or every run, gets on top of the
-  configuration: environment variables (the inherited ones listed with
-  where each effective value comes from, set, unset or reset one by one),
-  Robot variables, log level, log and report titles, split log, include
-  and exclude tags, Python paths, listeners and extra arguments. *Next
-  run* overrides are used once and never saved; *every run* overrides are
-  kept in the project state. **Clear changes** removes either layer, or
-  both. Values whose names suggest a secret are never shown or sent back to
+  ends, line wrapping, automatic reruns, the Python environment and the
+  folder where the suite's results go.
+- **Robot options** and **Environment variables.** What the next run, or
+  every run, gets on top of the configuration: every option of `robot`,
+  with what it does (the ones RobotRun manages say why), and environment
+  variables (the inherited ones listed with where each effective value comes
+  from, set, unset or reset one by one). *Next run* overrides are used once
+  and never saved; *every run* overrides are kept in the project state.
+  **Clear changes** removes either layer, or both. Values whose names suggest a secret are never shown or sent back to
   the window. The run review lists the overrides a run uses. See
   [Execution overrides](../../docs/configuration.md#execution-overrides).
 - **Monitor** and **Notifications.** The monitor's cards; which pop-up

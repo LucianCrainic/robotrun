@@ -212,13 +212,16 @@ the layer; below 16 rows the two intro lines go.
 │ Next run: used by the next run you start (and its automatic reruns), then     │
 │ cleared; never saved.                                                         │
 │ ROBOT SETTINGS                                                                │
+│   Which tests run                                                             │
+│    Include tags            smoke                                   every run  │
+│   Log and report                                                              │
 │    Log level               default                                            │
 │ ▌● Log title               Nightly                                 next run   │
-│    Include tags            smoke                                   every run  │
 │ ROBOT VARIABLES                                                               │
 │  ● PASSWORD                ••••••                                  next run   │
 │ ENVIRONMENT VARIABLES                                                         │
 │    HOME                    /Users/me                               inherited  │
+│ --logtitle The title of log.html.                                             │
 │ next run: Nightly                                                             │
 ╰───────────────────────────────────────────────────────────────────────────────╯
  RUN ENV  Enter edit  Tab next run / every run  a add variable  Esc close  ? help
@@ -229,7 +232,11 @@ the layer; below 16 rows the two intro lines go.
   next run, managed). The bottom line lists both layers' values for the cursor row.
 - `Enter` opens a text field at the bottom (prefilled, lists as shell words, a secret
   empty and masked while typing); a refused value keeps it open with the reason in red.
-- `/` filters the variables by name, `o` only overridden rows, `x` resets the row in the
+- The settings are every option of `robot`, in groups (core's `robot_options`). Under the
+  list: the option's name and what it does. An option RobotRun manages reads *set by
+  RobotRun*, and `Enter` says why. A flag cycles on, off, not set.
+- *Results folder* is the project's own (`Command::SetResultsDir`), whichever layer is edited.
+- `/` filters the options and the variables, `o` only overridden rows, `x` resets the row in the
   layer, `u` unsets an environment variable, `C` clears the layer, `X` both.
 
 ## 7. Layout modes
@@ -273,7 +280,7 @@ the desktop app's monitor. The header and footer stay. Below the header:
  Running · 1 failure                                                        █▀▀▀ █  █
  6 of 11 tests · Whole project                                              ▀▀▀█ ▀▀▀█
  ⠹ T02-TC03 Literal * Question ?  1s  T02 Data Validation                   ▄▄▄█    █ %
- Passed 4    Failed 1    Skipped 1    Remaining 5    Elapsed 12s      ETA 10s
+ Passed 4    Failed 1    Skipped 1    Remaining 5    Elapsed 12s
  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸─────────────────────────────────────────
 
 ╭─ Tests 11 ────────────────────────────────╮╭─ Failures 1 ────────────────────────────╮
@@ -289,10 +296,10 @@ the desktop app's monitor. The header and footer stay. Below the header:
   as the largest value it can take; the percentage is on the right, flush with the gauge's
   end, so 9 → 10 → 100 % pushes nothing. A test checks this from 38 × 12 to 220 × 60.
 - The summary: the verdict, the scope or which automatic rerun it is, the test running now,
-  the counts, elapsed time, an estimate from the pace so far, tests per minute. Below
-  60 × 20 it is four rows with a plain percentage; narrow rows swap the names of the counts
-  for their glyphs, then drop the least important. The gauge is full only when every test
-  is done.
+  the counts, elapsed time, tests per minute. Below 60 × 20 it is four rows with a plain
+  percentage; narrow rows swap the names of the counts for their glyphs, then drop the
+  least important. The gauge is full only when every test is done,
+  and a failure is red at the point of the run where it happened.
 - The map has one cell per planned test (every test before a run), a line per suite file
   with its numbers when that fits, one block otherwise. Each status has its own glyph, so
   it reads without color. What does not fit scrolls and follows the running test, whose

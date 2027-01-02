@@ -76,14 +76,13 @@ How Robot Framework is started.
 | `extra_args` | list of strings | `[]` | Extra Robot options, one argument per item, e.g. `["--loglevel", "DEBUG"]`. |
 | `working_dir` | path | `""` | The directory Robot runs in; empty means the project root. Must exist. |
 
-`extra_args` accepts only complete long options that do not change which tests run or
-where output goes: `--loglevel`, `--console`, `--consolewidth`, `--consolecolors`,
-`--consolemarkers`, `--maxassignlength`, `--maxerrorlines`, `--reporttitle`,
-`--logtitle`, `--tagdoc`, `--tagstatinclude`, `--tagstatexclude`, `--tagstatcombine`,
-`--tagstatlink`, `--removekeywords`, `--flattenkeywords` (each with a value, as two items
-or as `--option=value`), and the flags `--splitlog` and `--nostatusrc`. Anything else is
-refused when a run is reviewed: selection, input files, listeners, argument files and
-output paths are managed by RobotRun.
+`extra_args` accepts complete long options, with a value as two items or as
+`--option=value`. An option that could change which tests run or where output goes is
+refused when a run is reviewed, because RobotRun manages it: selecting tests, input files,
+output paths, `--argumentfile`, `--prerunmodifier`, `--parser` and a custom `--console`
+class. `--variable`, `--pythonpath` and `--listener`, `--include` and `--exclude` have a
+place of their own: the keys above, or the [overrides](#execution-overrides). The apps list
+every option of `robot`, with what it does and why RobotRun manages the ones you cannot set.
 
 ## `[environments]`
 
@@ -144,7 +143,15 @@ Where runs are kept. See also the [run sidecar](#run-sidecar-robotrun-runtoml).
 | `dir` | path | `"~/.robotrun/{project}"` | The directory that holds one `run-YYYYMMDD-HHMMSS-NNNN` directory per run (local time). By default every project's runs are kept in one `~/.robotrun` folder, a directory per project, and nothing is written into the project. Relative paths are inside the project; absolute paths and `~/…` are used as given. `{project}` is replaced by the project's name and a hash of its full path, like the [state file](#per-project-state) name (`<name>-<8 hex digits>`, e.g. `api-596d2cdc`), so one absolute `dir` can serve every project, e.g. `"~/robot-runs/{project}"`, and two projects with the same directory name do not share runs. It must be a directory of its own: an empty `dir`, or one that is the project directory, the working directory or the current directory, is an error. |
 | `keep` | integer ≥ 0 | `100` | How many runs to keep. Checked when a run starts: the oldest runs are deleted so that, with the new run, at most `keep` remain. Only runs with a readable sidecar are deleted this way: pinned runs, merged runs, the sources of merged runs, runs without a sidecar and runs whose sidecar cannot be read are never deleted and do not count. A merge does not count either. `0` keeps every run. |
 
-Without `{project}`, an absolute `dir` is shared: every project then lists the same runs.
+Without `{project}`, an absolute `dir` is shared: every project then lists the same runs, and
+`keep` counts them together.
+
+You can also set the folder for one project in the apps: **Results folder** in the GUI's
+*Settings → Runs & console*, or in the TUI's run environment editor (`E`). It takes the same
+paths as `dir`, is kept in the [project state](#per-project-state), is shared by both apps,
+and replaces `dir` for that project. `--output-dir` wins over it when RobotRun starts. Runs
+made before the change stay in the old folder; History lists the runs of the new one. The
+folder cannot be changed during a run.
 
 Only directories with a name RobotRun gives its runs are runs: `run-YYYYMMDD-HHMMSS-NNNN`,
 and `run-<digits>-<digits>` from earlier versions. Anything else in `dir`, such as your own
@@ -210,7 +217,7 @@ Reserved for the experimental desktop GUI. Its contents are not read or checked 
 | `--robot <command>` | `robot.command` | Also skips automatic environment selection for the session. Cannot be combined with `--python`. |
 | `--python <interpreter>` | (no file key) | Runs `<interpreter> -m robot` (and `-m robot.rebot` for merges); skips automatic environment selection for the session. |
 | `--working-dir <dir>` | `robot.working_dir` | |
-| `--output-dir <dir>` | `history.dir` | `{project}` works here too. |
+| `--output-dir <dir>` | `history.dir`, and the project's own results folder | `{project}` works here too. |
 | `--pythonpath <dir>` | adds to `robot.pythonpath` | Repeatable. |
 | `-v`, `--variable <name:value>` | adds to `robot.variables` | Repeatable. |
 | `--robot-arg <arg>` | adds to `robot.extra_args` | Repeatable, one argument each, e.g. `--robot-arg=--loglevel --robot-arg=DEBUG`. |
@@ -255,10 +262,15 @@ environment = "/home/me/project/.venv/bin/python"
 results_reset = false
 collapsed = ["dir:/home/me/project/tests/api"]
 rerun_failed = 2
+results_dir = "~/robot-runs/{project}"
 
 [overrides]
 loglevel = "DEBUG:INFO"
 include = ["smoke"]
+
+[overrides.options]
+dryrun = ["on"]
+consolewidth = ["120"]
 
 [overrides.env]
 BASE_URL = "https://staging.example.test"
@@ -276,6 +288,7 @@ detail_tab = "history"
 | `results_reset` | `true` after `X` (reset results) until the next run or until you view a run. |
 | `collapsed` | Collapsed explorer nodes (`dir:<path>` or `suite:<path>`); everything else is expanded. |
 | `rerun_failed` | How many times a run's failures are rerun automatically when it ends (`A` in the TUI, the rerun menu in the GUI); absent means never. The chain ends in a `rebot --merge` of its runs. At most 5. |
+| `results_dir` | The project's own [results folder](#history), as you typed it; absent when it uses `history.dir`. |
 | `[overrides]` | The persistent [execution overrides](#execution-overrides); absent when there are none. |
 | `[frontends.tui]` | The TUI's view: `layout` (only after you choose one), `split`, and `detail_tab` (`source`, `output` or `history`). Zoom is not remembered. |
 
@@ -344,9 +357,9 @@ name (see [`[history]`](#history)).
 
 Overrides change what a run gets without touching the project, its files, the virtual
 environment, your shell or the system: they apply only to the Robot process RobotRun
-starts. They are set in the GUI's *Settings → Run environment* or the TUI's run
-environment editor (`E` from the explorer), in two layers (`Tab` switches between them
-in the TUI):
+starts. They are set in the GUI's *Settings → Robot options* and *Environment variables*,
+or the TUI's run environment editor (`E` from the explorer), in two layers (`Tab` switches
+between them in the TUI):
 
 - **Every run** (persistent): saved in the [project state](#per-project-state), until
   you clear them.
@@ -354,10 +367,12 @@ in the TUI):
   reruns use them too); then they are gone. Quitting forgets them.
 
 What can be overridden: environment variables (set to a value, or removed from what the
-run inherits), Robot variables (`--variable`), the log level (`--loglevel`), the log
-and report titles, `--splitlog`, include and exclude tag patterns, Python paths
-(`--pythonpath`; relative paths are inside the project), listeners (`--listener`) and
-extra arguments (checked like [`robot.extra_args`](#robot)). `ROBOT_OPTIONS`,
+run inherits), Robot variables (`--variable`), and every option of `robot` that does not
+change the reviewed plan behind your back. Both apps list all of Robot's options, grouped
+and described; the ones RobotRun manages, such as `--test`, `--output` or
+`--prerunmodifier`, are listed with the reason and cannot be set. A flag is on, off or not
+set, so *next run* can turn off what *every run* turns on. Extra arguments, for anything
+else, are checked like [`robot.extra_args`](#robot). `ROBOT_OPTIONS`,
 `REBOT_OPTIONS` and `VIRTUAL_ENV` cannot be overridden: RobotRun manages them (the first
 two are always removed, so the reviewed command is what runs).
 
@@ -387,7 +402,7 @@ an environment variable) as `NAME=value`, `u` removes an inherited environment v
 from the run, `x` resets the row in the layer being edited, `C` clears that layer and
 `X` clears both, restoring the original environment. Lists (tags, Python paths,
 listeners, extra arguments) are typed as shell words: `smoke 'NOT slow'` is two
-patterns. `/` filters the variables by name, `o` shows only the overridden rows. A value
+patterns. `/` filters the options and the variables, `o` shows only the overridden rows. A value
 the run would refuse (an unknown log level, an unclosed quote) keeps the field open with
 the reason.
 

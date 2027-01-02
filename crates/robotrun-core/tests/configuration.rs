@@ -4,7 +4,10 @@ use robotrun_core::{
     config::{Accent, Config, ConfigFile, ConfigOverrides, DEFAULT_FILE, IconStyle},
     dirs::Dirs,
     environments::EnvSource,
-    state::StateStore,
+    model::Project,
+    protocol::Notice,
+    startup,
+    state::{ProjectState, StateStore},
 };
 use std::path::{Path, PathBuf};
 
@@ -983,4 +986,44 @@ zoom = 1.5
         "{printed}"
     );
     toml::from_str::<toml::Table>(&printed).unwrap();
+}
+#[test]
+fn a_remembered_results_folder_is_used_unless_the_command_line_names_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let dirs = dirs(temp.path());
+    let root = project(temp.path());
+    let store = StateStore::for_project(&dirs, &root);
+    let remember = |dir: &str| {
+        let state = ProjectState {
+            results_dir: Some(dir.into()),
+            ..ProjectState::default()
+        };
+        StateStore::save(store.path(), &state).unwrap();
+    };
+    let restored = |overrides: &ConfigOverrides| {
+        let config = load_with(&root, &dirs, overrides).unwrap();
+        let project = Project {
+            root: root.clone(),
+            ..Project::default()
+        };
+        startup::restore(&project, &config, &dirs)
+    };
+    remember("~/runs/{project}");
+    let restore = restored(&ConfigOverrides::default());
+    let expected = dirs.home.join("runs").join(project_key(&dirs, &root));
+    assert_eq!(restore.results_dir, Some(expected));
+    let flag = ConfigOverrides {
+        output_dir: Some("/tmp/flag".into()),
+        ..ConfigOverrides::default()
+    };
+    assert_eq!(restored(&flag).results_dir, None);
+    // One that no longer works is said, and the configuration's is used.
+    remember(".");
+    let restore = restored(&ConfigOverrides::default());
+    assert_eq!(restore.results_dir, None);
+    assert!(
+        (restore.notices.iter()).any(|n| matches!(n, Notice::ResultsDirInvalid { .. })),
+        "{:?}",
+        restore.notices
+    );
 }

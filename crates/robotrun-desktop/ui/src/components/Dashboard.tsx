@@ -14,10 +14,11 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import type { ProjectView } from "../protocol";
-import { artifactUrl, countRoles, elapsedMs, estimate, familiesOf, latestEntry, phase, useNow, useTiles, viewingOlder } from "../derive";
-import { ago, clock, coarse, command, duration, plural, revealTest, setView, timestamp, useStore } from "../store";
+import { artifactUrl, countRoles, elapsedMs, familiesOf, latestEntry, phase, useNow, useTiles, viewingOlder } from "../derive";
+import { ago, coarse, command, duration, plural, revealTest, setView, timestamp, useStore } from "../store";
 import { type MapCell, setPrefs, usePrefs } from "../prefs";
 import { openArtifact } from "../desktop";
+import { ProgressBar } from "./ProgressBar";
 import { PaneGrip } from "./Workspace";
 import { HeatMap } from "./HeatMap";
 import { TestTip } from "./TestTip";
@@ -78,7 +79,6 @@ export function Dashboard() {
   // As in Monitor: a skipped test neither passed nor failed.
   const decided = run.passed + run.failed;
   const rate = decided > 0 ? Math.round((run.passed / decided) * 100) : null;
-  const eta = estimate(s, elapsed, now);
   const pct = total > 0 ? Math.round((done / total) * 100) : 0;
   const artifacts = run.artifacts;
 
@@ -148,26 +148,11 @@ export function Dashboard() {
             role="running"
             label="Duration"
             value={duration(elapsed)}
-            caption={
-              run.active
-                ? eta === null
-                  ? "estimating…"
-                  : `≈ ${coarse(eta.left)} left · ends ${clock(eta.at)}`
-                : "last run"
-            }
+            caption={run.active ? "so far" : "last run"}
           />
         </div>
         <div>
-          <div className="progress">
-            {total > 0 && (
-              <>
-                <div className="role-pass role-dot" style={{ width: `${(run.passed / total) * 100}%` }} />
-                <div className="role-fail role-dot" style={{ width: `${(run.failed / total) * 100}%` }} />
-                <div className="role-skip role-dot" style={{ width: `${(run.skipped / total) * 100}%` }} />
-                {run.active && remaining > 0 && <div className="edge" />}
-              </>
-            )}
-          </div>
+          <ProgressBar run={run} className="progress" />
           <div className="progress-caption">
             <span>
               {done} of {plural(total, "test")} finished
