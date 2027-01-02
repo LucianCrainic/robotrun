@@ -18,6 +18,7 @@ import { artifactUrl, countRoles, elapsedMs, familiesOf, latestEntry, phase, use
 import { ago, coarse, command, duration, plural, revealTest, setView, timestamp, useStore } from "../store";
 import { type MapCell, setPrefs, usePrefs } from "../prefs";
 import { openArtifact } from "../desktop";
+import { ProgressBar } from "./ProgressBar";
 import { PaneGrip } from "./Workspace";
 import { HeatMap } from "./HeatMap";
 import { TestTip } from "./TestTip";
@@ -151,16 +152,7 @@ export function Dashboard() {
           />
         </div>
         <div>
-          <div className="progress">
-            {total > 0 && (
-              <>
-                <div className="role-pass role-dot" style={{ width: `${(run.passed / total) * 100}%` }} />
-                <div className="role-fail role-dot" style={{ width: `${(run.failed / total) * 100}%` }} />
-                <div className="role-skip role-dot" style={{ width: `${(run.skipped / total) * 100}%` }} />
-                {run.active && remaining > 0 && <div className="edge" />}
-              </>
-            )}
-          </div>
+          <ProgressBar run={run} className="progress" />
           <div className="progress-caption">
             <span>
               {done} of {plural(total, "test")} finished

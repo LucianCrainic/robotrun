@@ -181,9 +181,8 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &App, data: &Data, area: Rect, 
         counts(app, data, width)
     });
     rows.push(Line::from(if data.active || data.done() > 0 {
-        chrome::gauge_spans(
-            (data.pass, data.fail, data.skip),
-            total,
+        chrome::gauge_of_cells(
+            &app.session.progress_cells(width),
             width,
             // The leading edge pulses only while the run is alive.
             if data.active {

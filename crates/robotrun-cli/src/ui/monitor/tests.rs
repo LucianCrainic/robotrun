@@ -323,6 +323,20 @@ fn an_unfinished_run_never_fills_its_gauge() {
 }
 
 #[test]
+fn the_gauge_keeps_a_failure_where_it_happened() {
+    let (_directory, mut app) = run_all(1, 20);
+    // The tenth test fails, the next five pass.
+    progressed(&mut app, 20, 0..15);
+    let buffer = draw(&mut app, 82, 24);
+    let row = (0..24).find(|&y| buffer[(1, y)].symbol() == "━").unwrap();
+    let failed: Vec<u16> = (1..81)
+        .filter(|&x| buffer[(x, row)].fg == theme::FAIL)
+        .collect();
+    assert_eq!(failed, [37, 38, 39, 40]);
+    assert_eq!(buffer[(41, row)].fg, theme::PASS);
+}
+
+#[test]
 fn the_map_follows_the_running_test_and_reads_without_color() {
     let (_directory, mut app) = run_all(40, 30);
     progressed(&mut app, 30, 0..1000);

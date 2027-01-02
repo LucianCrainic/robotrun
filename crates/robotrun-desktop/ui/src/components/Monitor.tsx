@@ -14,8 +14,9 @@ import { elapsedMs, familiesOf, finishes, phase, type Finish, useNow, useTiles }
 import { clock, coarse, frontDialog, plural, setView, toast, useStore } from "../store";
 import { MONITOR_STRIP, setPrefs, usePrefs } from "../prefs";
 import { errorText, fullscreenState, onFullscreenChange, setFullscreen as setWindowFullscreen } from "../desktop";
-import { perMinuteLabel, Slowest, Stats, Suites, Trend } from "./MonitorInsights";
+import { perMinuteNumber, Slowest, Stats, Suites, Trend } from "./MonitorInsights";
 import { type HeatGroup, HeatMap } from "./HeatMap";
+import { ProgressBar } from "./ProgressBar";
 import { TestTip } from "./TestTip";
 
 export function Monitor() {
@@ -162,18 +163,9 @@ export function Monitor() {
           <Big role="skip" label="Skipped" value={run.skipped} />
           <Big role="idle" label="Remaining" value={Math.max(0, total - done)} />
           <Big role="running" label={run.active ? "Elapsed" : "Duration"} value={coarse(elapsed)} />
-          <Big role="running" label="Pace" value={rate(timeline, elapsed)} />
+          <Big role="running" label="Pace /min" value={rate(timeline, elapsed)} />
         </div>
-        <div className="mon-progress">
-          {total > 0 && (
-            <>
-              <div className="role-pass role-dot" style={{ width: `${(run.passed / total) * 100}%` }} />
-              <div className="role-fail role-dot" style={{ width: `${(run.failed / total) * 100}%` }} />
-              <div className="role-skip role-dot" style={{ width: `${(run.skipped / total) * 100}%` }} />
-              {run.active && <div className="edge" />}
-            </>
-          )}
-        </div>
+        <ProgressBar run={run} className="mon-progress" />
       </section>
 
       <main className={`mon-body ${side ? "" : "solo"}`}>
@@ -227,7 +219,7 @@ export function Monitor() {
 
 function rate(timeline: Finish[], elapsed: number) {
   if (timeline.length < 2 || elapsed <= 0) return "—";
-  return perMinuteLabel((timeline.length / elapsed) * 60_000);
+  return perMinuteNumber((timeline.length / elapsed) * 60_000);
 }
 
 function Big(props: { role: string; label: string; value: number | string; loud?: boolean }) {

@@ -298,7 +298,8 @@ the desktop app's monitor. The header and footer stay. Below the header:
 - The summary: the verdict, the scope or which automatic rerun it is, the test running now,
   the counts, elapsed time, tests per minute. Below 60 × 20 it is four rows with a plain
   percentage; narrow rows swap the names of the counts for their glyphs, then drop the
-  least important. The gauge is full only when every test is done.
+  least important. The gauge is full only when every test is done,
+  and a failure is red at the point of the run where it happened.
 - The map has one cell per planned test (every test before a run), a line per suite file
   with its numbers when that fits, one block otherwise. Each status has its own glyph, so
   it reads without color. What does not fit scrolls and follows the running test, whose

@@ -53,3 +53,15 @@ test("the monitor's side panels keep their content in a short window", async ({ 
   );
   expect(spilling).toEqual([]);
 });
+
+test("the progress bar keeps a failure where it happened", async ({ app, page }) => {
+  app.reports({ First: "PASS", Second: "FAIL", Third: "PASS" });
+  await runAll(page);
+  await expect(page.getByText("3 of 3 tests finished")).toBeVisible();
+  const order = (bar: string) =>
+    page.locator(`${bar} > .role-dot`).evaluateAll((parts) => parts.map((part) => /role-(pass|fail|skip)/.exec(part.className)?.[1]));
+  expect(await order(".progress")).toEqual(["pass", "fail", "pass"]);
+  await page.getByTitle(/^Monitor mode/).click();
+  await expect(page.locator(".mon-progress")).toBeVisible();
+  expect(await order(".mon-progress")).toEqual(["pass", "fail", "pass"]);
+});

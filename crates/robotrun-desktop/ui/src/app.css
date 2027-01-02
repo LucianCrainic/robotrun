@@ -808,6 +808,11 @@ button.chip:hover {
   height: 100%;
   transition: width 0.25s ease;
 }
+/* One failure among thousands of tests is still seen. */
+.progress > .role-fail,
+.mon-progress > .role-fail {
+  min-width: 3px;
+}
 .progress .edge {
   width: 24px;
   background: var(--accent);

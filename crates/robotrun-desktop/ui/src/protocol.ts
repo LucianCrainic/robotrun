@@ -87,6 +87,8 @@ export interface Sections {
     rerunFailed: number;
     rerunAttempt: number;
     viewingActive: boolean;
+    /** The progress bar: `parts` of the `cells` wide bar, in run order. */
+    bar: { cells: number; parts: ["P" | "F" | "S", number][] };
     viewedId: string | null;
     resultsReset: boolean;
     refreshing: boolean;

@@ -162,17 +162,16 @@ cd crates/robotrun-desktop && pnpm build && pnpm test
 
 For long runs left on a screen: the title bar's **Monitor** button, `M`, or
 `http://127.0.0.1:<port>/#monitor` in a second browser window. It shows the
-whole suite as a heat map sized to fit the screen, progress and the expected
-end time, the test running now, the failures as they land, the pace over
-time, and the latest results. Under the heat map, a strip adds statistics
-(pass rate, throughput, median and 90th-percentile test time, the longest
-test, the share of the run spent in tests, and a histogram of test
-durations), the slowest tests, progress per suite file with the failing
-suites first, and the pass/fail trend of recent runs. The header shows the
-automatic-rerun setting, and which rerun is running. Each card can be hidden
-in Settings → Monitor. `F` toggles full screen and `Esc` closes it.
-While it is open it keeps the screen awake (Screen Wake Lock) and hides an
-idle pointer.
+whole suite as a heat map sized to fit the screen, progress, the test
+running now, the failures as they land, the pace over time, and the latest
+results. Under the heat map, a strip adds statistics (pass rate, throughput,
+median and 90th-percentile test time, the longest test, the share of the run
+spent in tests, and a histogram of test durations), the slowest tests,
+progress per suite file with the failing suites first, and the pass/fail
+trend of recent runs. The header shows the automatic-rerun setting, and
+which rerun is running. Each card can be hidden in Settings → Monitor. `F`
+toggles full screen and `Esc` closes it. While it is open it keeps the
+screen awake (Screen Wake Lock) and hides an idle pointer.
 
 ### Rerunning failures automatically
 
